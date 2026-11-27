@@ -18,7 +18,7 @@ async function withSandboxMetadata<
     const managed = isSessionSandbox(sandbox.config);
     const role: SandboxRole = managed
       ? config?.managedBy === "agent-conversation" &&
-        config.scope === "agent" &&
+        config.scope === "session" &&
         config.readOnly !== true &&
         config.migrationArchive !== true
         ? "runtime"

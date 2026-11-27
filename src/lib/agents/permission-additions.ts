@@ -165,14 +165,6 @@ export function agentPermissionAdditions(
   )
     environmentChanges.push("snapshot");
   if (
-    oldEnv &&
-    Object.entries(env.resourceLimits).some(
-      ([key, value]) =>
-        value > oldEnv.resourceLimits[key as keyof typeof env.resourceLimits],
-    )
-  )
-    environmentChanges.push("limits");
-  if (
     next.runtimeKind === "omp" &&
     (previous?.runtimeKind !== "omp" ||
       previous.ompConfigChecksum !== next.ompConfigChecksum)

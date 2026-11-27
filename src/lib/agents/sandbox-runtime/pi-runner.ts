@@ -410,7 +410,6 @@ export async function runPiSdk(
       lspPackageRoot: lspRuntime?.directory,
       cwd: workdir,
       workspaceRoot,
-      sharedDir: "/workspace/shared",
       agentDir: stateRoot,
       sessionsDir: `${stateRoot}/sessions/${runtimeSessionId}`,
       statePath: `${stateRoot}/sessions/${runtimeSessionId}.json`,

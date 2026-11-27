@@ -76,10 +76,11 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
 - Public Agent endpoints must not expose container APIs/dashboards, runtime
   tokens, provider keys, or MCP runtime tokens. Agent containers must not receive
   Postgres access, user-level ToolPlane tokens, unrelated credentials, or another
-  Agent's writable volume. Conversations of one Agent share its container and use
-  separate working directories; this is not a security boundary against native shell.
-  An MCP explicitly configured with `installCfg.runInAgentSandbox` exposes its own
-  environment to that Agent sandbox. Keep secrets out of public responses,
+  session's writable volume. Each conversation (or unbound local A2A context) owns
+  one gVisor (`runsc`) sandbox; sessions share nothing, and sharing goes through an
+  explicitly attached external sandbox. Legacy Agent-wide sandboxes are read-only
+  archives. An MCP configured with `installCfg.runInAgentSandbox` is rejected with
+  `MCP_AGENT_SANDBOX_UNSUPPORTED`. Keep secrets out of public responses,
   Deployment/Sandbox JSON and Docker inspect environment. See
   `src/lib/agents/runtime-grant.ts`, `src/lib/process/session-mcp.ts` and
   [runtime operations](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS). Retired runtime history is read-only; do not restore
@@ -173,7 +174,7 @@ sandboxes, and agents. Route groups do not appear in URLs:
 | Auth | `src/lib/auth/request-user.ts`, `session.ts`, `tokens.ts` |
 | Toolkit retirement and client registration | `src/lib/toolkits/cutover.ts`; [runtime operations](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS); `src/lib/plugins/installs.ts`. Legacy execution/tokens are retired; conversion does not grant new authority. |
 | GitHub Plugin Center | `src/lib/plugins/github.ts`, `indexer.ts`, `sources.ts`; [GitHub plugin center](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#user-content-github-插件中心). Catalog contents only come from indexed fixed GitHub commits; preserve immutable pins and workspace-private authoring/uploads. No manual catalog publish/ZIP/npm intake paths. |
-| Agent revisions and turns | `src/lib/agents/revisions.ts`, `src/lib/agents/execution/pi-executor.ts`, `conversation-sandbox.ts`; Pi (`pi-sdk`) is the only executable kernel. OMP and other retired runtimes retain read-only history. Sessions pin applied revisions and own separate directories in one persistent sandbox per Agent; package pins remain conversation/context-scoped. |
+| Agent revisions and turns | `src/lib/agents/revisions.ts`, `src/lib/agents/execution/pi-executor.ts`, `conversation-sandbox.ts`; Pi (`pi-sdk`) is the only executable kernel. OMP and other retired runtimes retain read-only history. Each session pins its applied revision and owns a separate gVisor sandbox (stopped after 15 idle minutes, reclaimed after 7 idle days with Pi state preserved); package pins remain conversation/context-scoped. |
 | Assistant chat and tools | `src/lib/chat/assistants.ts`, `threads.ts`, `admission.ts`, `run-control.ts`, `tools.ts`; independent Assistant revisions and durable Runs, remote MCP only, no Agent/Skill/package/stdio/A2A execution. |
 | Agent chat and tools | `src/app/api/v1/agents/[agentId]/chat/route.ts`; `src/lib/agents/resolve.ts`, `tools.ts`, `mutations.ts` |
 | Console JSON requests | `src/lib/client/api.ts`; use `apiRequest` and a translated fallback. Native `fetch` is reserved for stream, upload, and binary paths listed in `scripts/check-invariants.mjs`. |
@@ -188,7 +189,7 @@ MCP deployments run real processes/containers. Reconcile persisted deployment
 status with supervisor live state; observability comes from `LogEvent` (see
 [observability](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/OBSERVABILITY)).
 Agent chat uses the AI SDK UI message stream through `ui-stream.ts`; execution
-uses the pinned Pi revision and its session directory in an Agent-owned sandbox. Preserve
+uses the pinned Pi revision in that session's own sandbox. Preserve
 conversation ownership, immutable artifacts, live authorization narrowing,
 tool-source deduplication, and A2A depth/cycle guards. Assistant Run persistence,
 confirmation recovery and subscription lifecycles remain separate.

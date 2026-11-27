@@ -25,13 +25,6 @@ import {
   sessionMcpPackageLaunch,
   validateSessionMcpRuntimeImage,
 } from "./mcp-runtime-image";
-import { agentSandboxCompanionArgs } from "./sandbox";
-import {
-  dockerSandboxRuntimeUser,
-  sandboxContainerName,
-  sandboxVolumeName,
-} from "@/lib/sandboxes/runtime";
-import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
 
@@ -166,6 +159,8 @@ async function resolveSessionMcp(
     (requestedToolName !== undefined && !allowed.has(requestedToolName))
   )
     throw new Error("MCP_TOOL_FORBIDDEN");
+  if (mcpRunsInAgentSandbox(deployment))
+    throw new Error("MCP_AGENT_SANDBOX_UNSUPPORTED");
   const { spec } = await resolveMcpConnectionSpawnSpec({
     workspaceId: context.workspaceId,
     deploymentId,
@@ -178,8 +173,6 @@ async function resolveSessionMcp(
       spec.args[0] !== "run")
   )
     throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
-  const inAgentSandbox =
-    spec.kind === "bridge" && mcpRunsInAgentSandbox(deployment);
   if (spec.kind === "bridge") {
     assertSessionMcpRecipePinned(deployment);
     if (!grant.runtimeImageDigest)
@@ -199,42 +192,16 @@ async function resolveSessionMcp(
         spec.args.length - imageIndex - 1,
         ...launch.args,
       );
-    if (inAgentSandbox) {
-      // Explicit user opt-in: the Agent sandbox shares this process, its files
-      // and its environment (including credentials).
-      const sandbox = await ensureAgentConversationSandbox({
-        workspaceId: context.workspaceId,
-        agentId: context.agentId,
-        conversationId: context.conversationId,
-        contextId: context.a2aContextId,
-      });
-      spec.args = agentSandboxCompanionArgs(
-        spec.args,
-        imageIndex,
-        {
-          container: sandboxContainerName(sandbox.sandboxId),
-          volume: sandboxVolumeName(sandbox.sandboxId),
-          user: await dockerSandboxRuntimeUser(sandbox.sandboxId),
-        },
-        spec.configWorkingDirectory === true,
-      );
-    }
   }
   const processId =
     spec.kind === "remote"
       ? deploymentId
-      : sessionMcpProcessId(context, deploymentId, inAgentSandbox);
-  // Placement is a live deployment setting: retire the sidecar from the other
-  // placement so a toggle takes effect on the next request.
-  const otherPlacement = sessionMcpProcessId(
-    context,
-    deploymentId,
-    !inAgentSandbox,
-  );
-  if (spec.kind === "bridge" && liveMcpRuntimeSnapshot(otherPlacement))
-    await stopProcess(otherPlacement);
-  // Only the recipe's explicit environment is delivered. Unless the user opted
-  // into Agent-sandbox placement, the spawn builder never adds a work mount.
+      : sessionMcpProcessId(context, deploymentId);
+  if (spec.kind === "bridge") {
+    // Retire any companion surviving from before the session sandbox cutover.
+    const oldCompanion = sessionMcpProcessId(context, deploymentId, true);
+    if (liveMcpRuntimeSnapshot(oldCompanion)) await stopProcess(oldCompanion);
+  }
   await startProcess(processId, spec, {
     workspaceId: context.workspaceId,
     configSourceDeploymentId: deploymentId,

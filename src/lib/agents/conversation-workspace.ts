@@ -34,6 +34,10 @@ export async function getConversationWorkspaceSandbox(input: {
     },
   });
   return sandbox
-    ? { ...sandbox, name: conversation.title ?? sandbox.name }
+    ? {
+        ...sandbox,
+        name: conversation.title ?? sandbox.name,
+        readOnly: mapping.readOnly === true,
+      }
     : null;
 }

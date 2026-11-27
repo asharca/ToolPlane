@@ -65,7 +65,6 @@ export type SpawnSpec =
       sandboxKind: "docker" | "connector" | "ssh";
       image?: string;
       volumeName?: string;
-      resourceLimits?: SandboxResourceLimits;
       network: McpNetwork;
       env: Record<string, string>;
       connector?: SandboxConnectorConfig;
@@ -381,7 +380,6 @@ function readSandboxCfg(installCfg: unknown): {
   kind: "docker" | "connector" | "ssh";
   image?: string;
   volumeName?: string;
-  resourceLimits?: SandboxResourceLimits;
   network: McpNetwork;
   env: Record<string, string>;
   connector?: SandboxConnectorConfig;
@@ -392,7 +390,6 @@ function readSandboxCfg(installCfg: unknown): {
     kind?: string;
     image?: string;
     volumeName?: string;
-    resourceLimits?: SandboxResourceLimits;
     network?: string;
     env?: Record<string, string>;
     allowSudo?: boolean;
@@ -412,7 +409,6 @@ function readSandboxCfg(installCfg: unknown): {
     kind,
     image: c.image,
     volumeName: c.volumeName,
-    resourceLimits: c.resourceLimits,
     network: c.network === "none" ? "none" : "isolated",
     env: c.env ?? {},
     connector: connector ?? undefined,
@@ -464,7 +460,6 @@ export function resolveSpawnSpec(
       env: cfg.env,
       ...(cfg.image ? { image: cfg.image } : {}),
       ...(cfg.volumeName ? { volumeName: cfg.volumeName } : {}),
-      ...(cfg.resourceLimits ? { resourceLimits: cfg.resourceLimits } : {}),
       ...(cfg.connector ? { connector: cfg.connector } : {}),
       ...(cfg.allowSudo ? { allowSudo: true } : {}),
     };

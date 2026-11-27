@@ -1,6 +1,5 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type {
   A2AContext,
   A2AEntryBinding,
@@ -29,28 +28,26 @@ import {
   initializeDockerSessionWorkspace,
   createDockerVolume,
   digestDockerVolume,
+  capturePiSessionState,
+  restorePiSessionState,
   removeDockerSandboxRuntimeStrict,
-  removeDockerSessionWorkspace,
   removeDockerVolumeStrict,
   sandboxVolumeName,
   stopDockerSandboxContainer,
 } from "@/lib/sandboxes/runtime";
 import {
-  agentExecutionBusy,
+  AgentExecutionBusyError,
+  withAgentExecutionLease,
   withAgentMaintenanceLease,
 } from "./agent-execution-gate";
-import {
-  sandboxExecutionBusy,
-  serializeSandboxStep,
-  withSandboxSessionLease,
-} from "./sandbox-execution-gate";
+import { sandboxExecutionBusy } from "./sandbox-execution-gate";
 import { requireAgentRevision } from "./revisions";
 import { resolveAgentEnvironmentCredentials } from "./environment-credentials";
 import { stopSessionMcp } from "@/lib/process/session-mcp";
 import { agentSessionWorkspaceRoot } from "./session-paths";
 import { materializeConversationAttachments } from "@/lib/attachments/work";
-import { stopAgentSessionRuntime } from "./sandbox-runtime";
-import { AgentRevisionConfigSchema } from "./revision-types";
+import { sandboxRuntimeStateRoot } from "./sandbox-runtime";
+import { logSystemEvent } from "@/lib/observability/system";
 import { conversationEntryFilter, entryConversationIds } from "./entry-kinds";
 
 export type AgentConversationSandboxInput = {
@@ -62,12 +59,13 @@ export type AgentConversationSandboxInput = {
 export type AgentConversationSandbox = {
   sandboxId: string;
   deploymentId: string;
+  readOnly?: boolean;
   workspaceRoot: string;
   workingDirectory: string;
   conversationId?: string;
   contextId?: string;
 };
-type ManagedConfig = {
+type ManagedConfig = Prisma.JsonObject & {
   managedBy: string;
   agentId: string;
   sourceSandboxId: string;
@@ -79,6 +77,7 @@ type AgentSessionBinding = {
 };
 import {
   beginAgentConversationSandboxAccess,
+  recordSandboxActivity,
   frozenSandboxes,
   sandboxAccesses as accesses,
 } from "@/lib/sandboxes/activity";
@@ -93,6 +92,7 @@ function managed(config: Prisma.JsonValue | null): ManagedConfig | null {
   )
     return null;
   return {
+    ...config,
     managedBy: config.managedBy,
     agentId: config.agentId,
     sourceSandboxId: config.sourceSandboxId,
@@ -162,6 +162,13 @@ async function binding(
       managed(sandbox.config)?.agentId !== input.agentId)
   )
     throw new Error("Conversation sandbox binding is invalid.");
+  const config = sandbox?.config as Record<string, unknown> | null;
+  if (
+    config?.scope === "session" &&
+    (config.ownerKind !== (conversation ? "conversation" : "context") ||
+      config.ownerId !== (conversation?.id ?? context?.id))
+  )
+    throw new Error("Conversation sandbox binding is invalid.");
   return { conversation, context, sandbox };
 }
 
@@ -194,17 +201,23 @@ export async function findAgentConversationSandbox(
   const found = await binding(db, input);
   if (!found.sandbox) return null;
   const result = mapping(input, found, found.sandbox);
-  // Before migration, history/file readers must still see the original volume root.
-  if (
-    (found.sandbox.config as Record<string, unknown> | null)?.scope !== "agent"
-  )
+  const config = found.sandbox.config as Record<string, unknown>;
+  if (config.scope !== "session" && config.scope !== "agent")
     return {
       ...result,
+      readOnly: true,
       workspaceRoot: "/workspace",
       workingDirectory: "/workspace",
     };
-  return result;
+  return config.scope === "agent" || config.readOnly === true
+    ? { ...result, readOnly: true }
+    : result;
 }
+
+const SANDBOX_BIND_TX_OPTIONS = {
+  maxWait: 30_000,
+  timeout: 60_000,
+} as const;
 
 export async function ensureAgentConversationSandbox(
   input: AgentConversationSandboxInput & { signal?: AbortSignal },
@@ -221,6 +234,10 @@ export async function ensureAgentConversationSandbox(
     session.agentRevisionId,
   );
   const environment = revision.config.environment;
+  const ownerKind = initial.conversation ? "conversation" : "context";
+  const checkpointOwner = initial.conversation
+    ? { conversationId: session.id }
+    : { contextId: session.id };
   const authorize = () =>
     resolveAgentEnvironmentCredentials({
       ...input,
@@ -233,6 +250,11 @@ export async function ensureAgentConversationSandbox(
     await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
     const current = await binding(tx, input);
+    if (
+      (current.conversation?.id ?? current.context?.id) !== session.id ||
+      Boolean(current.conversation) !== (ownerKind === "conversation")
+    )
+      throw new Error("Session owner changed.");
     for (const owner of [current.conversation, current.context]) {
       if (
         owner &&
@@ -242,6 +264,14 @@ export async function ensureAgentConversationSandbox(
         throw new Error("Session revision changed.");
     }
     const oldConfig = current.sandbox?.config as Record<string, unknown> | null;
+    if (
+      current.conversation &&
+      Array.isArray(oldConfig?.pendingWorkspaceDeletes) &&
+      oldConfig.pendingWorkspaceDeletes.includes(current.conversation.id)
+    )
+      throw new Error(
+        "Conversation sandbox deletion requires recovery; its saved mapping was retained.",
+      );
     if (oldConfig?.readOnly === true && oldConfig?.migrationArchive !== true)
       throw new Error("Historical Agent sessions are read-only.");
     if (
@@ -251,14 +281,12 @@ export async function ensureAgentConversationSandbox(
     )
       throw new Error("Session sandbox revision does not match.");
     const existing = await tx.sandbox.findFirst({
-      where: {
-        workspaceId: input.workspaceId,
-        AND: [
-          { config: { path: ["managedBy"], equals: "agent-conversation" } },
-          { config: { path: ["agentId"], equals: input.agentId } },
-          { config: { path: ["scope"], equals: "agent" } },
-        ],
-      },
+      where: sessionSandboxWhere(
+        input.workspaceId,
+        input.agentId,
+        ownerKind,
+        session.id,
+      ),
       include: { deployment: true },
     });
     if (existing) {
@@ -268,32 +296,15 @@ export async function ensureAgentConversationSandbox(
         typeof config?.agentRevisionId !== "string"
       )
         throw new Error("Historical Agent sessions are read-only.");
-      if (
-        current.conversation &&
-        Array.isArray(config?.pendingWorkspaceDeletes) &&
-        config.pendingWorkspaceDeletes.includes(current.conversation.id)
-      )
-        throw new Error(
-          "Conversation sandbox deletion requires recovery; its saved mapping was retained.",
-        );
-      const pin = await tx.agentRevision.findFirst({
-        where: { id: config.agentRevisionId, agentId: input.agentId },
-        select: { config: true },
-      });
-      if (!pin) throw new Error("AGENT_SHARED_ENVIRONMENT_CONFLICT");
-      const pinned = AgentRevisionConfigSchema.parse(pin.config);
-      if (
-        pinned.runtimeKind !== revision.config.runtimeKind ||
-        !isDeepStrictEqual(pinned.environment, environment)
-      )
-        throw new Error("AGENT_SHARED_ENVIRONMENT_CONFLICT");
+      if (config.agentRevisionId !== revision.id)
+        throw new Error("Session sandbox revision does not match.");
       return existing;
     }
     const id = randomUUID();
     const deployment = await tx.deployment.create({
       data: {
         workspaceId: input.workspaceId,
-        name: `Agent sandbox: ${input.agentId}`,
+        name: `Session sandbox: ${session.id}`,
         source: "sandbox",
         sourceRef: environment.image,
         status: "copying",
@@ -303,7 +314,6 @@ export async function ensureAgentConversationSandbox(
           image: environment.image,
           network: environment.network,
           volumeName: sandboxVolumeName(id),
-          resourceLimits: environment.resourceLimits,
           piVersion: environment.piVersion,
         },
       },
@@ -313,14 +323,16 @@ export async function ensureAgentConversationSandbox(
         id,
         workspaceId: input.workspaceId,
         deploymentId: deployment.id,
-        name: `Agent ${input.agentId}`,
+        name: `Session ${session.id}`,
         slug: `agent-${id}`,
         kind: "docker",
         image: environment.image,
         network: environment.network,
         config: {
           managedBy: "agent-conversation",
-          scope: "agent",
+          scope: "session",
+          ownerKind,
+          ownerId: session.id,
           agentId: input.agentId,
           sourceSandboxId: revision.config.sandboxTemplateId ?? "revision",
           agentRevisionId: revision.id,
@@ -328,15 +340,16 @@ export async function ensureAgentConversationSandbox(
       },
       include: { deployment: true },
     });
-  });
+  }, SANDBOX_BIND_TX_OPTIONS);
   const initializeSession = async (
     sandbox: { id: string },
     current: AgentSessionBinding,
     destination: AgentConversationSandbox,
   ) => {
-    let source:
-      | { volumeName: string; checksum: string; sourceSandboxId?: string }
-      | undefined;
+    const checkpoint = await db.piSessionCheckpoint.findUnique({
+      where: checkpointOwner,
+    });
+    let source: Parameters<typeof initializeDockerSessionWorkspace>[2];
     if (current.sandbox) {
       const old = current.sandbox;
       if (
@@ -358,12 +371,19 @@ export async function ensureAgentConversationSandbox(
         finalStatus: "stopped",
       });
       await stopDockerSandboxContainer(old.id);
-      source = {
-        volumeName: sandboxVolumeName(old.id),
-        checksum: await digestDockerVolume(sandboxVolumeName(old.id)),
-        sourceSandboxId: old.id,
-      };
-    } else if (environment.initialSnapshot) {
+      const volumeName = sandboxVolumeName(old.id);
+      source =
+        (old.config as Record<string, unknown>).scope === "agent"
+          ? {
+              volumeName,
+              directory: destination.workspaceRoot.slice("/workspace/".length),
+            }
+          : {
+              volumeName,
+              checksum: await digestDockerVolume(volumeName),
+              sourceSandboxId: old.id,
+            };
+    } else if (!checkpoint && environment.initialSnapshot) {
       const snapshot = environment.initialSnapshot;
       const frozen = await db.sandboxSnapshot.findFirst({
         where: {
@@ -394,17 +414,33 @@ export async function ensureAgentConversationSandbox(
       destination.workspaceRoot.slice("/workspace/".length),
       source,
     );
-    if (current.conversation && !current.sandbox)
+    if (checkpoint)
+      await restorePiSessionState(
+        sandboxVolumeName(sandbox.id),
+        sandboxRuntimeStateRoot(
+          "pi-sdk",
+          input.agentId,
+          destination.workspaceRoot,
+        ),
+        checkpoint.archive,
+      );
+    if (current.conversation)
       await materializeConversationAttachments({
         workspaceId: input.workspaceId,
         conversationId: current.conversation.id,
         volumeName: sandboxVolumeName(sandbox.id),
         workspaceRoot: destination.workspaceRoot,
+        ...(current.sandbox ? { preserveExisting: true } : {}),
       });
     await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
       const latest = await binding(tx, input);
+      if (
+        (latest.conversation?.id ?? latest.context?.id) !== session.id ||
+        Boolean(latest.conversation) !== (ownerKind === "conversation")
+      )
+        throw new Error("Session owner changed.");
       for (const owner of [latest.conversation, latest.context]) {
         if (
           owner &&
@@ -443,9 +479,10 @@ export async function ensureAgentConversationSandbox(
             workspaceId: input.workspaceId,
             agentId: input.agentId,
             targetKind: "local",
-            ...(current.sandbox
-              ? { sandboxId: current.sandbox.id }
-              : { sandboxId: null }),
+            OR: [
+              { sandboxId: null },
+              ...(current.sandbox ? [{ sandboxId: current.sandbox.id }] : []),
+            ],
             entryBindings: {
               some: conversationEntryFilter({
                 conversation: latest.conversation.id,
@@ -488,7 +525,13 @@ export async function ensureAgentConversationSandbox(
         },
         data: { sandboxId: sandbox.id },
       });
-      if (current.sandbox) {
+      if (checkpoint)
+        await tx.piSessionCheckpoint.delete({ where: { id: checkpoint.id } });
+      if (
+        current.sandbox &&
+        (current.sandbox.config as Record<string, unknown>).migrationArchive !==
+          true
+      ) {
         const config = current.sandbox.config as Record<
           string,
           Prisma.JsonValue
@@ -506,7 +549,7 @@ export async function ensureAgentConversationSandbox(
           },
         });
       }
-    });
+    }, SANDBOX_BIND_TX_OPTIONS);
   };
   const bindExistingOwners = async () =>
     db.$transaction(async (tx) => {
@@ -533,12 +576,14 @@ export async function ensureAgentConversationSandbox(
           where: { id: latest.context.id },
           data: { sandboxId: allocated.id },
         });
-    });
-  // Reusing a live shared environment is not a disruptive lifecycle mutation.
-  // A new conversation/context only publishes its own workspace subtree, so it
-  // holds its session lease instead of pausing the Agent's other sessions.
+      if (latest.context && !latest.context.sandboxId)
+        await tx.piSessionPackageSet.updateMany({
+          where: { contextId: latest.context.id },
+          data: { sandboxId: allocated.id },
+        });
+    }, SANDBOX_BIND_TX_OPTIONS);
   if (
-    (!initial.sandbox || initial.sandbox.id === allocated.id) &&
+    initial.sandbox?.id === allocated.id &&
     allocated.deployment.status === "running" &&
     liveStatus(allocated.deploymentId) === "running" &&
     // A lifecycle operation (start, stop, delete) is running: wait in its queue.
@@ -548,29 +593,9 @@ export async function ensureAgentConversationSandbox(
     try {
       await assertDockerVolumeExists(sandboxVolumeName(allocated.id));
       await authorize();
-      let bound = true;
-      if (initial.sandbox) await bindExistingOwners();
-      else
-        bound = await withSandboxSessionLease(allocated.id, session.id, () =>
-          // Binding writes lock the Agent row; queue them instead of racing
-          // other new sessions for the connection pool.
-          serializeSandboxStep(`session-init:${allocated.id}`, async () => {
-            const current = await binding(db, input);
-            if (!current.sandbox)
-              await initializeSession(
-                allocated,
-                current,
-                mapping(input, current, allocated),
-              );
-            else if (current.sandbox.id === allocated.id)
-              await bindExistingOwners();
-            // A legacy volume migration stops its source; leave it to the queue.
-            else return false;
-            return true;
-          }),
-        );
+      await bindExistingOwners();
       input.signal?.throwIfAborted();
-      if (bound && liveStatus(allocated.deploymentId) === "running")
+      if (liveStatus(allocated.deploymentId) === "running")
         return mapping(input, initial, allocated);
     } finally {
       release();
@@ -595,6 +620,7 @@ export async function ensureAgentConversationSandbox(
         [
           "copy_failed",
           "deleting",
+          "reclaiming",
           "restoring",
           "restore_failed",
           "restore_cleanup_required",
@@ -606,27 +632,23 @@ export async function ensureAgentConversationSandbox(
       }
       await assertDockerVolumeExists(sandboxVolumeName(sandbox.id));
       const current = await binding(db, input);
-      const config = sandbox.config as Record<string, unknown> | null;
-      if (
-        current.conversation &&
-        Array.isArray(config?.pendingWorkspaceDeletes) &&
-        config.pendingWorkspaceDeletes.includes(current.conversation.id)
-      )
-        throw new Error(
-          "Conversation sandbox deletion requires recovery; its saved mapping was retained.",
-        );
       const destination = mapping(input, current, sandbox);
       if (current.sandbox?.id !== sandbox.id) {
-        if (current.sandbox)
-          await enqueueSandboxOperation(
+        if (current.sandbox) {
+          const published = await enqueueSandboxOperation(
             input.workspaceId,
             current.sandbox.id,
-            () => initializeSession(sandbox, current, destination),
+            async () => {
+              await initializeSession(sandbox, current, destination);
+              return true;
+            },
           );
-        else await initializeSession(sandbox, current, destination);
+          if (!published) throw new Error("Workspace is being deleted.");
+        } else await initializeSession(sandbox, current, destination);
       } else {
         await bindExistingOwners();
       }
+      input.signal?.throwIfAborted();
       const environmentVariables = await authorize();
       if (liveStatus(sandbox.deploymentId) !== "running") {
         const deployment = await db.deployment.findUniqueOrThrow({
@@ -642,10 +664,7 @@ export async function ensureAgentConversationSandbox(
           workspaceId: input.workspaceId,
         });
       }
-      accesses.set(sandbox.id, {
-        active: accesses.get(sandbox.id)?.active ?? 0,
-        usedAt: Date.now(),
-      });
+      await recordSandboxActivity(sandbox.id);
       return destination;
     },
   );
@@ -686,6 +705,7 @@ export async function stopAgentSandboxSessionMcp(
 async function removeManagedSandbox(
   sandboxId: string,
   workspaceId: string,
+  options: { reclaimBefore?: number; cleanup?: () => Promise<void> } = {},
 ): Promise<void> {
   const result = await enqueueSandboxOperation(
     workspaceId,
@@ -695,6 +715,7 @@ async function removeManagedSandbox(
         where: { id: sandboxId, workspaceId },
         include: {
           snapshots: true,
+          deployment: true,
           workSessions: {
             where: {
               status: { in: ["queued", "running"] },
@@ -707,8 +728,8 @@ async function removeManagedSandbox(
         },
       });
       if (!sandbox) return true;
-      if (!managed(sandbox.config))
-        throw new Error("Not a managed conversation sandbox.");
+      const config = managed(sandbox.config);
+      if (!config) throw new Error("Not a managed conversation sandbox.");
       if (accesses.get(sandbox.id)?.active)
         throw new Error(
           "Conversation sandbox has active file or terminal access.",
@@ -720,29 +741,139 @@ async function removeManagedSandbox(
         throw new Error(
           "Conversation sandbox still has queued or active work; cancel it before deletion.",
         );
-      await db.deployment.update({
-        where: { id: sandbox.deploymentId },
-        data: { status: "deleting" },
-      });
-      await stopAgentSandboxSessionMcp(sandbox.id, workspaceId);
-      await killProcess(sandbox.deploymentId, {
-        preventRestart: true,
-        finalStatus: "deleting",
-      });
+      const reclaim = options.reclaimBefore !== undefined;
+      const status = reclaim ? "reclaiming" : "deleting";
+      const continuing = sandbox.deployment.status === status;
+      const lastActivity = Math.max(
+        sandbox.lastActiveAt.getTime(),
+        accesses.get(sandboxId)?.usedAt ?? 0,
+      );
+      if (
+        !continuing &&
+        options.reclaimBefore !== undefined &&
+        lastActivity >= options.reclaimBefore
+      )
+        return true;
+      if (
+        !continuing &&
+        (liveStatus(sandbox.deploymentId) === "running" ||
+          sandbox.deployment.status === "running")
+      ) {
+        if (!(await terminalIdle(sandbox.deploymentId))) {
+          if (reclaim) {
+            await recordSandboxActivity(sandboxId);
+            return true;
+          }
+          throw new Error("Conversation sandbox has active terminal sessions.");
+        }
+      }
+      if (reclaim && !continuing) {
+        if (
+          config.scope !== "session" ||
+          typeof config.ownerId !== "string" ||
+          (config.ownerKind !== "conversation" &&
+            config.ownerKind !== "context")
+        )
+          throw new Error("Invalid session sandbox owner.");
+        const identity =
+          config.ownerKind === "conversation"
+            ? { conversationId: config.ownerId }
+            : { a2aContextId: config.ownerId };
+        const checkpointOwner =
+          config.ownerKind === "conversation"
+            ? { conversationId: config.ownerId }
+            : { contextId: config.ownerId };
+        await stopAgentSandboxSessionMcp(sandboxId, workspaceId);
+        await killProcess(sandbox.deploymentId, {
+          preventRestart: true,
+          finalStatus: "stopped",
+        });
+        await stopDockerSandboxContainer(sandboxId);
+        const archive = await capturePiSessionState(
+          sandboxVolumeName(sandboxId),
+          sandboxRuntimeStateRoot(
+            "pi-sdk",
+            config.agentId,
+            agentSessionWorkspaceRoot(identity),
+          ),
+        );
+        await db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${config.agentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+          const current = await binding(tx, {
+            workspaceId,
+            agentId: config.agentId,
+            conversationId: identity.conversationId,
+            contextId: identity.a2aContextId,
+          });
+          if (current.sandbox?.id !== sandboxId)
+            throw new Error("Session sandbox binding changed during reclaim.");
+          await tx.piSessionCheckpoint.upsert({
+            where: checkpointOwner,
+            create: { ...checkpointOwner, archive },
+            update: { archive },
+          });
+          await tx.deployment.update({
+            where: { id: sandbox.deploymentId },
+            data: { status },
+          });
+        });
+      } else {
+        if (
+          options.cleanup &&
+          config.scope === "session" &&
+          config.ownerKind === "conversation"
+        ) {
+          await db.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+            await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${config.agentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+            await tx.sandbox.update({
+              where: { id: sandboxId },
+              data: {
+                config: {
+                  ...config,
+                  deleteConversation: true,
+                } as Prisma.InputJsonValue,
+              },
+            });
+            await tx.deployment.update({
+              where: { id: sandbox.deploymentId },
+              data: { status },
+            });
+          });
+        } else {
+          await db.deployment.update({
+            where: { id: sandbox.deploymentId },
+            data: { status },
+          });
+        }
+        await stopAgentSandboxSessionMcp(sandbox.id, workspaceId);
+        await killProcess(sandbox.deploymentId, {
+          preventRestart: true,
+          finalStatus: status,
+        });
+      }
       for (const snapshot of sandbox.snapshots)
         await removeDockerVolumeStrict(snapshot.volumeName);
       await removeDockerSandboxRuntimeStrict(
         sandbox.id,
         sandboxVolumeName(sandbox.id),
       );
+      await options.cleanup?.();
       await db.$transaction(async (tx) => {
-        // Delete owners, never detach a surviving conversation and allow a later
-        // turn to recreate an empty workspace after partially successful cleanup.
-        await tx.conversation.deleteMany({
-          where: { sandboxId: sandbox.id, agent: { workspaceId } },
+        await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${config.agentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+        await tx.conversation.updateMany({
+          where: { sandboxId, agentId: config.agentId },
+          data: { sandboxId: null },
         });
-        await tx.a2AContext.deleteMany({
-          where: { sandboxId: sandbox.id, workspaceId },
+        await tx.a2AContext.updateMany({
+          where: { sandboxId, agentId: config.agentId, workspaceId },
+          data: { sandboxId: null },
+        });
+        await tx.piSessionPackageSet.updateMany({
+          where: { sandboxId },
+          data: { sandboxId: null },
         });
         await tx.deployment.delete({ where: { id: sandbox.deploymentId } });
       });
@@ -757,6 +888,7 @@ export async function deleteAgentConversationSandboxes(
   input: { workspaceId: string; agentId: string; conversationId?: string },
   afterCleanup?: () => Promise<void>,
 ): Promise<void> {
+  assertRuntimeOwner();
   await withAgentMaintenanceLease(input.agentId, () =>
     trackRuntimeOperation(async () => {
       if (input.conversationId) {
@@ -815,114 +947,25 @@ export async function deleteAgentConversationSandboxes(
                 agentRevisionId: context.agentRevisionId,
               });
         }
-        if (found.sandbox && conversation) {
-          const sandbox = found.sandbox;
-          const result = await enqueueSandboxOperation(
+        // Include unpublished provisioning attempts. The archive itself is retained.
+        const owned = await db.sandbox.findFirst({
+          where: sessionSandboxWhere(
             input.workspaceId,
-            sandbox.id,
-            async () => {
-              const row = await db.sandbox.findFirstOrThrow({
-                where: { id: sandbox.id, workspaceId: input.workspaceId },
-              });
-              const config = row.config as Record<string, Prisma.JsonValue>;
-              if (config.scope !== "agent") {
-                // A legacy volume is an indivisible recovery source; deleting one
-                // owner cannot discard another Context's retained work/history.
-                await killProcess(sandbox.deploymentId, {
-                  preventRestart: true,
-                  finalStatus: "stopped",
-                });
-                await stopDockerSandboxContainer(sandbox.id);
-                await db.sandbox.update({
-                  where: { id: sandbox.id },
-                  data: {
-                    config: {
-                      ...config,
-                      readOnly: true,
-                      migrationArchive: true,
-                      retainedUntilAgentDeletion: true,
-                    } as Prisma.InputJsonValue,
-                  },
-                });
-                await cleanup();
-                return true;
-              }
-              if (liveStatus(sandbox.deploymentId) === "running") {
-                const port = livePort(sandbox.deploymentId);
-                if (!port)
-                  throw new Error(
-                    "Cannot prove conversation terminal idleness.",
-                  );
-                const response = await fetch(
-                  `http://127.0.0.1:${port}/terminal/activity`,
-                  { signal: AbortSignal.timeout(5000) },
-                );
-                if (
-                  !response.ok ||
-                  ((await response.json()) as { active?: unknown }).active !== 0
-                )
-                  throw new Error(
-                    "Conversation sandbox has active terminal sessions.",
-                  );
-              }
-              const pending = new Set(
-                Array.isArray(config.pendingWorkspaceDeletes)
-                  ? config.pendingWorkspaceDeletes.filter(
-                      (id): id is string => typeof id === "string",
-                    )
-                  : [],
-              );
-              pending.add(conversation.id);
-              await db.sandbox.update({
-                where: { id: sandbox.id },
-                data: {
-                  config: {
-                    ...config,
-                    pendingWorkspaceDeletes: [...pending],
-                  } as Prisma.InputJsonValue,
-                },
-              });
-              await stopAgentSessionRuntime({
-                workspaceId: input.workspaceId,
-                agentId: input.agentId,
-                sandboxId: sandbox.id,
-                conversationId: conversation.id,
-              });
-              await removeDockerSessionWorkspace(
-                sandboxVolumeName(sandbox.id),
-                agentSessionWorkspaceRoot({
-                  conversationId: conversation.id,
-                }).slice("/workspace/".length),
-              );
-              await cleanup();
-              pending.delete(conversation.id);
-              await db.sandbox.update({
-                where: { id: sandbox.id },
-                data: {
-                  config: {
-                    ...config,
-                    pendingWorkspaceDeletes: [...pending],
-                  } as Prisma.InputJsonValue,
-                },
-              });
-              return true;
-            },
-          );
-          if (!result) throw new Error("Workspace is being deleted.");
-        } else await cleanup();
+            input.agentId,
+            "conversation",
+            input.conversationId,
+          ),
+          select: { id: true },
+        });
+        if (owned)
+          await removeManagedSandbox(owned.id, input.workspaceId, { cleanup });
+        else await cleanup();
         return;
       }
       const sandboxes = await db.sandbox.findMany({
         where: {
           workspaceId: input.workspaceId,
           config: { path: ["managedBy"], equals: "agent-conversation" },
-          ...(input.conversationId
-            ? {
-                conversations: {
-                  some: { id: input.conversationId, agentId: input.agentId },
-                },
-              }
-            : {}),
         },
       });
       for (const sandbox of sandboxes)
@@ -945,12 +988,13 @@ export async function deleteAgentContextSandbox(input: {
       workspaceId: input.workspaceId,
       agentId: input.agentId,
     },
-    include: {
-      sandbox: { include: { conversations: true, a2aContexts: true } },
-    },
+    include: { sandbox: true },
   });
-  if (!context?.sandbox) return;
-  if (managed(context.sandbox.config)?.agentId !== input.agentId)
+  if (!context) return;
+  if (
+    context.sandbox &&
+    managed(context.sandbox.config)?.agentId !== input.agentId
+  )
     throw new Error("Invalid context sandbox.");
   if (context.agentRevisionId)
     await stopSessionMcp({
@@ -959,19 +1003,85 @@ export async function deleteAgentContextSandbox(input: {
       a2aContextId: context.id,
       agentRevisionId: context.agentRevisionId,
     });
-  // Releasing a Context must never remove the Agent's shared volume or detach
-  // another identity. Its historical mapping remains available to readers.
+  const owned = await db.sandbox.findFirst({
+    where: sessionSandboxWhere(
+      input.workspaceId,
+      input.agentId,
+      "context",
+      context.id,
+    ),
+    select: { id: true },
+  });
+  if (owned)
+    await withAgentMaintenanceLease(input.agentId, () =>
+      removeManagedSandbox(owned.id, input.workspaceId),
+    );
+}
+
+async function terminalIdle(deploymentId: string) {
+  const port = livePort(deploymentId);
+  if (!port) return false;
+  const response = await fetch(`http://127.0.0.1:${port}/terminal/activity`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) return false;
+  const value: unknown = await response.json();
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "active" in value &&
+    value.active === 0
+  );
+}
+
+function sessionSandboxWhere(
+  workspaceId: string,
+  agentId: string,
+  ownerKind: string,
+  ownerId: string,
+): Prisma.SandboxWhereInput {
+  return {
+    workspaceId,
+    AND: [
+      { config: { path: ["managedBy"], equals: "agent-conversation" } },
+      { config: { path: ["scope"], equals: "session" } },
+      { config: { path: ["agentId"], equals: agentId } },
+      { config: { path: ["ownerKind"], equals: ownerKind } },
+      { config: { path: ["ownerId"], equals: ownerId } },
+    ],
+  };
 }
 
 export async function stopIdleAgentConversationSandboxes(): Promise<void> {
   assertRuntimeOwner();
   const { enabled: autoStopEnabled } = await getAgentSandboxAutoStopSettings();
   const idleBefore = Date.now() - 15 * 60_000;
+  const reclaimBefore = Date.now() - 7 * 24 * 60 * 60_000;
   const sandboxes = await db.sandbox.findMany({
-    where: { config: { path: ["managedBy"], equals: "agent-conversation" } },
+    where: {
+      config: { path: ["managedBy"], equals: "agent-conversation" },
+      OR: [
+        {
+          deployment: {
+            status: { in: ["archiving", "stopping", "reclaiming"] },
+          },
+        },
+        {
+          deployment: { status: "deleting" },
+          config: { path: ["deleteConversation"], equals: true },
+        },
+        {
+          lastActiveAt: { lt: new Date(idleBefore) },
+          deployment: { status: "running" },
+        },
+        {
+          lastActiveAt: { lt: new Date(reclaimBefore) },
+          deployment: { status: { in: ["stopped", "error"] } },
+        },
+      ],
+    },
     include: {
       deployment: true,
-      conversations: true,
       workSessions: {
         where: { status: { in: ["queued", "running"] } },
         take: 1,
@@ -997,58 +1107,141 @@ export async function stopIdleAgentConversationSandboxes(): Promise<void> {
   for (const sandbox of sandboxes) {
     const config = managed(sandbox.config);
     if (
-      !config ||
-      (sandbox.config as Record<string, unknown> | null)?.migrationArchive ===
-        true ||
-      agentExecutionBusy(config.agentId) ||
+      config?.scope === "agent" &&
+      config.readOnly === true &&
+      sandbox.deployment.status === "archiving"
+    ) {
+      await enqueueSandboxOperation(
+        sandbox.workspaceId,
+        sandbox.id,
+        async () => {
+          await stopAgentSandboxSessionMcp(sandbox.id, sandbox.workspaceId);
+          await killProcess(sandbox.deploymentId, {
+            preventRestart: true,
+            finalStatus: "archiving",
+          });
+          await stopDockerSandboxContainer(sandbox.id);
+          await db.deployment.update({
+            where: { id: sandbox.deploymentId },
+            data: { status: "stopped" },
+          });
+        },
+      ).catch((error) =>
+        logSystemEvent("maintenance.sandboxes.archive_failed", {
+          domain: "runtime",
+          deploymentId: sandbox.deploymentId,
+          error,
+        }),
+      );
+      continue;
+    }
+    if (
+      config?.scope !== "session" ||
+      config.readOnly === true ||
+      typeof config.ownerId !== "string" ||
       sandboxExecutionBusy(sandbox.id) ||
       accesses.get(sandbox.id)?.active ||
       sandbox.workSessions.length ||
       sandbox.a2aContexts.some((context) => context.tasks.length > 0)
     )
       continue;
-    await withAgentMaintenanceLease(config.agentId, async () => {
-      if (sandbox.deployment.status === "deleting") {
-        await removeManagedSandbox(sandbox.id, sandbox.workspaceId);
-      } else if (
-        sandbox.deployment.status === "stopping" ||
-        (sandbox.deployment.status === "running" &&
-          autoStopEnabled &&
-          (accesses.get(sandbox.id)?.usedAt ??
-            sandbox.deployment.updatedAt.getTime()) < idleBefore)
-      ) {
-        await enqueueSandboxOperation(
-          sandbox.workspaceId,
-          sandbox.id,
-          async () => {
-            if (accesses.get(sandbox.id)?.active) return;
-            if (sandbox.deployment.status !== "stopping") {
-              const port = livePort(sandbox.deploymentId);
-              if (!port) return;
-              const response = await fetch(
-                `http://127.0.0.1:${port}/terminal/activity`,
-                { signal: AbortSignal.timeout(5000) },
-              );
-              if (!response.ok) return; // Older bridges cannot prove PTY idleness.
-              const activity = (await response.json()) as { active?: unknown };
-              if (activity.active !== 0) return;
-            }
-            await db.deployment.update({
-              where: { id: sandbox.deploymentId },
-              data: { status: "stopping" },
-            });
-            await stopAgentSandboxSessionMcp(sandbox.id, sandbox.workspaceId);
-            await killProcess(sandbox.deploymentId, {
-              finalStatus: "stopping",
-            });
-            await stopDockerSandboxContainer(sandbox.id);
-            await db.deployment.update({
-              where: { id: sandbox.deploymentId },
-              data: { status: "stopped" },
-            });
+    if (
+      sandbox.deployment.status === "deleting" &&
+      config.deleteConversation === true &&
+      config.ownerKind === "conversation"
+    ) {
+      const conversationId = config.ownerId;
+      await withAgentMaintenanceLease(config.agentId, async () => {
+        const work = await db.workSession.findFirst({
+          where: {
+            workspaceId: sandbox.workspaceId,
+            agentId: config.agentId,
+            conversationId,
           },
+          select: { id: true },
+        });
+        if (work) {
+          // Work deletion calls back into this lifecycle module to remove the volume.
+          // Load the Work cleanup path only when recovering its durable delete intent.
+          const { deleteWorkSession } = await import("@/lib/work/sessions");
+          await deleteWorkSession(sandbox.workspaceId, work.id);
+        } else {
+          await deleteAgentConversationSandboxes({
+            workspaceId: sandbox.workspaceId,
+            agentId: config.agentId,
+            conversationId,
+          });
+        }
+      }).catch((error) => {
+        if (!(error instanceof AgentExecutionBusyError))
+          logSystemEvent("maintenance.sandboxes.delete_failed", {
+            domain: "runtime",
+            deploymentId: sandbox.deploymentId,
+            error,
+          });
+      });
+      continue;
+    }
+    await withAgentExecutionLease(
+      { agentId: config.agentId, sessionId: config.ownerId, wait: false },
+      async () => {
+        const usedAt = Math.max(
+          sandbox.lastActiveAt.getTime(),
+          accesses.get(sandbox.id)?.usedAt ?? 0,
         );
-      }
+        if (
+          sandbox.deployment.status === "reclaiming" ||
+          (["running", "stopped", "error"].includes(
+            sandbox.deployment.status,
+          ) &&
+            usedAt < reclaimBefore)
+        ) {
+          await removeManagedSandbox(sandbox.id, sandbox.workspaceId, {
+            reclaimBefore,
+          });
+        } else if (
+          sandbox.deployment.status === "stopping" ||
+          (sandbox.deployment.status === "running" &&
+            autoStopEnabled &&
+            usedAt < idleBefore)
+        ) {
+          await enqueueSandboxOperation(
+            sandbox.workspaceId,
+            sandbox.id,
+            async () => {
+              if (accesses.get(sandbox.id)?.active) return;
+              if (sandbox.deployment.status !== "stopping") {
+                if ((accesses.get(sandbox.id)?.usedAt ?? 0) >= idleBefore)
+                  return;
+                if (!(await terminalIdle(sandbox.deploymentId))) {
+                  await recordSandboxActivity(sandbox.id);
+                  return;
+                }
+              }
+              await db.deployment.update({
+                where: { id: sandbox.deploymentId },
+                data: { status: "stopping" },
+              });
+              await stopAgentSandboxSessionMcp(sandbox.id, sandbox.workspaceId);
+              await killProcess(sandbox.deploymentId, {
+                finalStatus: "stopping",
+              });
+              await stopDockerSandboxContainer(sandbox.id);
+              await db.deployment.update({
+                where: { id: sandbox.deploymentId },
+                data: { status: "stopped" },
+              });
+            },
+          );
+        }
+      },
+    ).catch((error) => {
+      if (!(error instanceof AgentExecutionBusyError))
+        logSystemEvent("maintenance.sandboxes.session_failed", {
+          domain: "runtime",
+          deploymentId: sandbox.deploymentId,
+          error,
+        });
     });
   }
 }

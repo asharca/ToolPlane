@@ -43,6 +43,7 @@ export const GET = withRequestLogging(
             kind: sandbox.kind,
             deploymentId: sandbox.deploymentId,
             status: sandbox.deployment.status,
+            readOnly: work.readOnly || bound?.readOnly === true,
             running:
               effectiveStatus(
                 sandbox.deploymentId,

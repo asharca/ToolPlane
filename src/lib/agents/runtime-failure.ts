@@ -23,6 +23,8 @@ const mcpFailures = defineFailures({
   MCP_REVISION_FORBIDDEN: "this session's configuration is no longer valid",
   MCP_RUNTIME_FILES_CHANGED:
     "its runtime files changed after the Agent was saved; save the Agent configuration again",
+  MCP_AGENT_SANDBOX_UNSUPPORTED:
+    "Agent session sandboxes cannot run MCP companions. Turn off “Run inside the Agent sandbox” for this MCP.",
   MCP_SANDBOX_UNAVAILABLE: "MCP sandbox unavailable.",
   MCP_SESSION_FORBIDDEN: "this session may not access it",
   MCP_SESSION_RECIPE_UNSUPPORTED: "MCP session recipe unsupported.",

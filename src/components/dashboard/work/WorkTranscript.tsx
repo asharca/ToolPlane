@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   Bot,
@@ -65,7 +65,10 @@ import {
   agentTimelineDisplayParts,
 } from "@/lib/agents/turn-timeline";
 import { resolveContextUsage } from "@/lib/context-usage";
-import { formatContentDuration as formatWorkDuration } from "@/lib/conversation/content-blocks";
+import {
+  formatContentDuration as formatWorkDuration,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 import { liveTurnParts } from "@/lib/conversation/content-projection";
 import { WorkTurnTrace } from "./WorkTurnTrace";
 import type {
@@ -292,6 +295,7 @@ export function WorkTranscript({
   messages,
   streamText,
   streamActivities,
+  streamTodos,
   streamBudgetWarning,
   streamRuleTriggers,
   streamStartedAt,
@@ -301,10 +305,12 @@ export function WorkTranscript({
   sessionStartedAt,
   sessionCompletedAt,
   streaming,
+  includeStreamTurn = streaming,
   treeActionsEnabled = false,
   treeActionsDisabled = false,
   treeActionPending = false,
   onTreeAction,
+  turnErrorCard,
 }: {
   workspaceSlug: string;
   agentName: string;
@@ -315,6 +321,7 @@ export function WorkTranscript({
   messages: WorkMessage[];
   streamText: string;
   streamActivities: WorkActivity[];
+  streamTodos?: readonly TodoBlockItem[];
   streamBudgetWarning?: BudgetWarning;
   streamRuleTriggers: StreamRuleTrigger[];
   streamStartedAt?: number;
@@ -324,10 +331,12 @@ export function WorkTranscript({
   sessionStartedAt?: string | null;
   sessionCompletedAt?: string | null;
   streaming: boolean;
+  includeStreamTurn?: boolean;
   treeActionsEnabled?: boolean;
   treeActionsDisabled?: boolean;
   treeActionPending?: boolean;
   onTreeAction?: (action: WorkTreeAction) => Promise<boolean>;
+  turnErrorCard?: ReactNode;
 }) {
   const t = useTranslations("console.work");
   const agentsT = useTranslations("console.agents");
@@ -395,7 +404,7 @@ export function WorkTranscript({
         messageWorkTiming(message)?.startedAt === streamStartedAt,
     );
   const transcript: WorkMessage[] =
-    streaming && !streamPersisted
+    includeStreamTurn && !streamPersisted
       ? [
           ...messages,
           {
@@ -408,6 +417,7 @@ export function WorkTranscript({
             parts: liveTurnParts({
               text: streamText,
               activities: streamActivities,
+              todos: streamTodos,
               budgetWarning: streamBudgetWarning,
               streamRuleTriggers,
               startedAt: streamStartedAt,
@@ -420,12 +430,30 @@ export function WorkTranscript({
 
   if (!transcript.length) {
     return (
-      <div className="flex min-h-52 items-center justify-center px-6 text-sm text-muted-foreground">
-        <Clock3 className="mr-2 size-4" />
-        {t("noMessages")}
+      <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
+        {turnErrorCard ? (
+          turnErrorCard
+        ) : (
+          <div className="flex min-h-52 items-center justify-center px-6 text-sm text-muted-foreground">
+            <Clock3 className="mr-2 size-4" />
+            {t("noMessages")}
+          </div>
+        )}
       </div>
     );
   }
+
+  const lastTranscriptMessage = transcript.at(-1);
+  const errorAttachedToLastAssistant = Boolean(
+    turnErrorCard &&
+      lastTranscriptMessage &&
+      !messageCompaction(lastTranscriptMessage) &&
+      lastTranscriptMessage.role === "assistant" &&
+      !(lastTranscriptMessage.id === "work-stream" && streaming) &&
+      lastTranscriptMessage.parts.some(
+        (part) => part.type === "work-runtime" && part.status === "failed",
+      ),
+  );
 
   return (
     <>
@@ -436,7 +464,7 @@ export function WorkTranscript({
         {transcript.map((message, messageIndex) => {
           if (messageCompaction(message))
             return <CompactionNote key={message.id} message={message} />;
-          const isStreamingMessage = message.id === "work-stream";
+          const isStreamingMessage = message.id === "work-stream" && streaming;
           const advisorPart = message.parts.find(
             (part) => part.type === ADVISOR_SUGGESTIONS_PART,
           );
@@ -517,6 +545,13 @@ export function WorkTranscript({
           const processFailed = message.parts.some(
             (part) => part.type === "work-runtime" && part.status === "failed",
           );
+          const attachTurnErrorHere =
+            errorAttachedToLastAssistant &&
+            messageIndex === transcript.length - 1;
+          const emptyFailedReply =
+            processFailed &&
+            !text &&
+            !message.parts.some((part) => part.type === "file");
           const source =
             message.role === "user"
               ? parseMessagingPromptSource(
@@ -591,12 +626,13 @@ export function WorkTranscript({
                 })
               ) : (
                 <>
-                  <div data-ui="work-process" className="w-full">
+                  <div data-ui="work-process" className="w-full empty:hidden">
                     <ConversationContentBlocks
                       messageId={message.id}
                       parts={message.parts}
                       streaming={isStreamingMessage}
                       activeLabel={t(executionStageKeys[executionStage])}
+                      suppressEmptyProcessFailure={attachTurnErrorHere}
                     />
                   </div>
                   {!rawText ||
@@ -760,6 +796,9 @@ export function WorkTranscript({
               ) : (
                 messageBody
               )}
+              {attachTurnErrorHere ? (
+                <div className="mt-1 w-full">{turnErrorCard}</div>
+              ) : null}
               {message.role === "assistant" ? (
                 <ConversationBudgetWarnings
                   parts={message.parts}
@@ -769,7 +808,8 @@ export function WorkTranscript({
               ) : null}
               {message.role === "assistant" &&
               !isStreamingMessage &&
-              !advisorOnly ? (
+              !advisorOnly &&
+              !(attachTurnErrorHere && emptyFailedReply) ? (
                 <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
                   {text ? (
                     <CopyButton
@@ -779,7 +819,7 @@ export function WorkTranscript({
                       className={messageActionClassName}
                     />
                   ) : null}
-                  {agentId && conversationId ? (
+                  {agentId && conversationId && !emptyFailedReply ? (
                     <AgentMessageFeedback
                       agentId={agentId}
                       conversationId={conversationId}
@@ -814,6 +854,9 @@ export function WorkTranscript({
             </ConversationMessageShell>
           );
         })}
+        {turnErrorCard && !errorAttachedToLastAssistant ? (
+          <div className="w-full">{turnErrorCard}</div>
+        ) : null}
       </MessageGroup>
       <CenterMorphModal
         open={Boolean(treeAction)}

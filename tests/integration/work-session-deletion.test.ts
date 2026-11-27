@@ -110,29 +110,36 @@ async function workFixture(
   });
 }
 
-async function sandboxFixture() {
-  const existing = await db.sandbox.findFirst({
-    where: { workspaceId, config: { path: ["agentId"], equals: agentId } },
-  });
-  if (existing) return existing;
+async function sandboxFixture(work: { id: string; conversationId: string }) {
   const deployment = await db.deployment.create({
     data: { workspaceId, status: "stopped" },
   });
-  return db.sandbox.create({
+  const sandbox = await db.sandbox.create({
     data: {
       workspaceId,
       deploymentId: deployment.id,
-      slug: `shared-${randomUUID()}`,
-      name: "Shared",
+      slug: `session-${randomUUID()}`,
+      name: "Session",
       kind: "docker",
       config: {
         managedBy: "agent-conversation",
-        scope: "agent",
+        scope: "session",
+        ownerKind: "conversation",
+        ownerId: work.conversationId,
         agentId,
         sourceSandboxId: "retained-template",
       },
     },
   });
+  await db.conversation.update({
+    where: { id: work.conversationId },
+    data: { sandboxId: sandbox.id },
+  });
+  await db.workSession.update({
+    where: { id: work.id },
+    data: { sandboxId: sandbox.id },
+  });
+  return sandbox;
 }
 
 function remove(id: string) {
@@ -347,9 +354,9 @@ describe.sequential("Work conversation deletion", () => {
     ).not.toBeNull();
   });
 
-  it("rejects deletion while the shared sandbox has active file or terminal access", async () => {
-    const sandbox = await sandboxFixture();
-    const target = await workFixture({ sandboxId: sandbox.id });
+  it("rejects deletion while the session sandbox has active file or terminal access", async () => {
+    const target = await workFixture();
+    const sandbox = await sandboxFixture(target);
     const release = beginAgentConversationSandboxAccess(sandbox.id);
     try {
       const response = await remove(target.id);
@@ -391,33 +398,30 @@ describe.sequential("Work conversation deletion", () => {
   });
 
   it.skipIf(process.env.SANDBOX_DOCKER_SMOKE !== "1")(
-    "cleans only the target's real Docker workspace and attachment files while retaining the shared container",
+    "deletes the target's real container, volume and attachments and retains its sibling",
     async () => {
-      const sandbox = await sandboxFixture();
-      liveSandboxes.push(sandbox.id);
-      const target = await workFixture({ sandboxId: sandbox.id });
-      const peer = await workFixture({ sandboxId: sandbox.id });
+      const target = await workFixture();
+      const peer = await workFixture();
+      const sandbox = await sandboxFixture(target);
+      const sibling = await sandboxFixture(peer);
+      liveSandboxes.push(sandbox.id, sibling.id);
       const directory = (id: string) =>
         agentSessionWorkspaceRoot({ conversationId: id }).slice(
           "/workspace/".length,
         );
       const volume = sandboxVolumeName(sandbox.id);
-      // A missing saved volume must fail closed and retain deletion intent,
-      // not erase database history or silently recreate an empty workspace.
-      expect((await remove(target.id)).status).toBe(409);
-      expect(
-        await db.workSession.findUnique({ where: { id: target.id } }),
-      ).toMatchObject({ conversationId: target.conversationId });
-      expect(
-        await db.sandbox.findUnique({ where: { id: sandbox.id } }),
-      ).toMatchObject({
-        config: { pendingWorkspaceDeletes: [target.conversationId] },
-      });
+      const peerVolume = sandboxVolumeName(sibling.id);
+      await createDockerVolume(peerVolume);
+      await volumeShell(
+        peerVolume,
+        'mkdir -p "/data/$1"; printf peer > "/data/$1/keep.txt"',
+        [directory(peer.conversationId)],
+      );
       await createDockerVolume(volume);
       await volumeShell(
         volume,
-        'mkdir -p "/data/$1/.toolplane/history" "/data/$2"; printf target > "/data/$1/.toolplane/history/session.jsonl"; printf peer > "/data/$2/keep.txt"; printf shared > /data/shared.txt',
-        [directory(target.conversationId), directory(peer.conversationId)],
+        'mkdir -p "/data/$1/.toolplane/history"; printf target > "/data/$1/.toolplane/history/session.jsonl"',
+        [directory(target.conversationId)],
       );
       await docker([
         "run",
@@ -468,28 +472,22 @@ describe.sequential("Work conversation deletion", () => {
       ).toBeNull();
       expect(
         await db.workSession.findUnique({ where: { id: peer.id } }),
-      ).toMatchObject({ sandboxId: sandbox.id });
+      ).toMatchObject({ sandboxId: sibling.id });
       expect(
         await db.sandbox.findUnique({ where: { id: sandbox.id } }),
-      ).toMatchObject({ config: { pendingWorkspaceDeletes: [] } });
+      ).toBeNull();
       expect(
         await db.deployment.findUnique({ where: { id: sandbox.deploymentId } }),
-      ).toMatchObject({ status: "stopped" });
+      ).toBeNull();
+      await expect(
+        docker(["inspect", sandboxContainerName(sandbox.id)]),
+      ).rejects.toThrow();
+      await expect(docker(["volume", "inspect", volume])).rejects.toThrow();
       expect(
-        await docker([
-          "inspect",
-          "--format",
-          "{{.State.Running}}",
-          sandboxContainerName(sandbox.id),
+        await volumeShell(peerVolume, 'cat "/data/$1/keep.txt"', [
+          directory(peer.conversationId),
         ]),
-      ).toBe("true");
-      expect(
-        await volumeShell(
-          volume,
-          'test ! -e "/data/$1"; cat "/data/$2/keep.txt" /data/shared.txt',
-          [directory(target.conversationId), directory(peer.conversationId)],
-        ),
-      ).toBe("peershared");
+      ).toBe("peer");
       expect(
         await volumeShell(
           workspaceAttachmentVolumeName(workspaceId),

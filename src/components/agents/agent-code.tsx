@@ -69,6 +69,9 @@ function getAgentCodeHighlighter() {
       engine: createJavaScriptRegexEngine(),
       themes: [LIGHT_THEME, DARK_THEME],
       langs: ["bash", "diff", "json", "tsx", "typescript"],
+    }).catch((error) => {
+      agentCodeHighlighter = null;
+      throw error;
     });
   }
   return agentCodeHighlighter;
@@ -95,7 +98,7 @@ function tokenCacheKey(code: string, language: AgentCodeLanguage) {
 
 export function useAgentCodeTokens(code: string, language: AgentCodeLanguage) {
   const key = tokenCacheKey(code, language);
-  const cached = tokenCache.get(key);
+  const cached = language === "text" ? undefined : tokenCache.get(key);
   const [result, setResult] = useState<{
     key: string;
     code: string;
@@ -104,6 +107,7 @@ export function useAgentCodeTokens(code: string, language: AgentCodeLanguage) {
   } | null>(cached ? { key, code, language, lines: cached } : null);
 
   useEffect(() => {
+    if (language === "text" || !code) return;
     const current = tokenCache.get(key);
     if (current) {
       setResult({ key, code, language, lines: current });
@@ -111,39 +115,44 @@ export function useAgentCodeTokens(code: string, language: AgentCodeLanguage) {
     }
 
     let cancelled = false;
-    getAgentCodeHighlighter().then(async (highlighter) => {
-      const lang = await resolveLanguage(highlighter, language);
-      if (cancelled) return;
-      let lines: AgentCodeTokenLines;
-      try {
-        lines = highlighter
-          .codeToTokensWithThemes(code, {
-            lang,
-            themes: {
-              light: LIGHT_THEME,
-              dark: DARK_THEME,
-            },
-          })
-          .map((line) =>
-            line.map((token) => ({
-              content: token.content,
-              offset: token.offset,
-              light: token.variants.light?.color,
-              dark: token.variants.dark?.color,
-            })),
-          );
-      } catch {
-        // A grammar the JavaScript regex engine cannot run renders unhighlighted.
-        return;
-      }
-      tokenCache.set(key, lines);
-      setResult({ key, code, language, lines });
-    });
+    getAgentCodeHighlighter()
+      .then(async (highlighter) => {
+        const lang = await resolveLanguage(highlighter, language);
+        if (cancelled) return;
+        let lines: AgentCodeTokenLines;
+        try {
+          lines = highlighter
+            .codeToTokensWithThemes(code, {
+              lang,
+              themes: {
+                light: LIGHT_THEME,
+                dark: DARK_THEME,
+              },
+            })
+            .map((line) =>
+              line.map((token) => ({
+                content: token.content,
+                offset: token.offset,
+                light: token.variants.light?.color,
+                dark: token.variants.dark?.color,
+              })),
+            );
+        } catch {
+          // A grammar the JavaScript regex engine cannot run renders unhighlighted.
+          return;
+        }
+        tokenCache.set(key, lines);
+        setResult({ key, code, language, lines });
+      })
+      .catch(() => {
+        // Fallback to unhighlighted text if the highlighter fails to initialize.
+      });
     return () => {
       cancelled = true;
     };
   }, [code, key, language]);
 
+  if (language === "text" || !code) return null;
   if (result?.key === key) return result.lines;
   if (result?.language === language && code.startsWith(result.code)) {
     return result.lines;
@@ -152,10 +161,18 @@ export function useAgentCodeTokens(code: string, language: AgentCodeLanguage) {
 }
 
 export function AgentCodeLine({ code, tokens, className }: AgentCodeLineProps) {
+  const matchedTokens =
+    tokens &&
+    tokens.reduce((length, token) => length + token.content.length, 0) ===
+      code.length &&
+    tokens.map((token) => token.content).join("") === code
+      ? tokens
+      : null;
+
   return (
     <span className={className}>
-      {tokens
-        ? tokens.map((token) => (
+      {matchedTokens
+        ? matchedTokens.map((token) => (
             <span
               key={`${token.offset}-${token.content}`}
               style={
@@ -190,6 +207,7 @@ export function AgentCode({
 
   return (
     <pre
+      data-agent-code=""
       className={cn(
         "m-0 overflow-x-auto whitespace-pre font-mono text-xs leading-5 text-foreground/85",
         className,

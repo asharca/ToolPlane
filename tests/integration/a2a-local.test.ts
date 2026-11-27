@@ -30,7 +30,10 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { POST as runtimeToolsPost } from "@/app/api/v1/agent-runtime/tasks/[taskId]/tools/route";
-import { publishFixtureAgentRevision } from "./agent-revision-fixture";
+import {
+  isolateRevisionRuntime,
+  publishFixtureAgentRevision,
+} from "./agent-revision-fixture";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
 import { emptyOmpConfig } from "@/lib/agents/omp-config";
 import { marketReleaseChecksum } from "@/lib/pi-packages/artifact";
@@ -172,13 +175,6 @@ import {
 } from "@/lib/agents/evolution/service";
 import { recordAgentTaskUsage } from "@/lib/agents/usage";
 
-// Authorization fixtures publish real revisions without exporting a Docker SDK.
-vi.mock("@/lib/agents/pi-runtime", () => ({
-  preparePiRuntime: vi.fn(async () => ({
-    path: "/fixture/pi-sdk.archive",
-    sha256: "a".repeat(64),
-  })),
-}));
 import {
   taskOutput,
   startTaskOutput,
@@ -342,6 +338,7 @@ async function runtimeToken(
   };
 }
 beforeAll(async () => {
+  isolateRevisionRuntime();
   process.env.AUTH_SECRET = "local-a2a-test-secret-not-production";
   const stamp = randomUUID();
   user = (
@@ -416,13 +413,13 @@ beforeEach(async () => {
   await db.logEvent.deleteMany({ where: { workspaceId: ws } });
   await db.a2AContext.deleteMany({ where: { workspaceId: ws } });
   await db.conversation.deleteMany({ where: { agent: { workspaceId: ws } } });
-  const sharedDeployments = await db.sandbox.findMany({
-    where: { workspaceId: ws, config: { path: ["scope"], equals: "agent" } },
+  const sessionDeployments = await db.sandbox.findMany({
+    where: { workspaceId: ws, config: { path: ["scope"], equals: "session" } },
     select: { deploymentId: true },
   });
   await db.deployment.deleteMany({
     where: {
-      id: { in: sharedDeployments.map((sandbox) => sandbox.deploymentId) },
+      id: { in: sessionDeployments.map((sandbox) => sandbox.deploymentId) },
     },
   });
   await db.agentSubAgent.deleteMany({ where: { parentId: { in: agents } } });
@@ -1386,7 +1383,7 @@ describe("local Agent authorization and native continuations", () => {
     ).rejects.toThrow();
     const other = await root();
     const otherPayload = await runtimeToken(other);
-    expect(otherPayload.sandboxId).toBe(payload.sandboxId);
+    expect(otherPayload.sandboxId).not.toBe(payload.sandboxId);
     for (const invalid of [
       { ...payload, a2aContextId: undefined },
       { ...payload, a2aContextId: other.contextId },
@@ -3776,7 +3773,7 @@ describe("unified native ingress mappings", () => {
           a2aContextId: other.contextId,
         }),
       ).toBeNull();
-      expect(otherMapping.sandboxId).toBe(token.sandboxId);
+      expect(otherMapping.sandboxId).not.toBe(token.sandboxId);
       const foreign = assertDefined(
         await claimTask((await child(parent)).row.id),
       );
@@ -4301,7 +4298,6 @@ describe("unified native ingress mappings", () => {
         packageRoot: resolve("."),
         cwd: workspace,
         workspaceRoot: directory,
-        sharedDir: join(directory, "shared"),
         agentDir,
         sessionsDir: join(directory, "sessions"),
         statePath: join(agentDir, "state.json"),

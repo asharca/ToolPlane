@@ -8,6 +8,7 @@ import type {
 import type { AgentExecutionStage } from "@/lib/agents/execution-stages";
 import type { BudgetWarning } from "@/lib/agents/budget-warning";
 import type { AgentMessageQueue } from "@/lib/agents/execution/message-queue";
+import type { TodoBlockItem } from "@/lib/conversation/content-blocks";
 
 type Registry = Map<string, AbortController>;
 
@@ -25,12 +26,14 @@ export type WorkRuntimeObserver = Pick<
   | "onMessageQueue"
   | "onContextMaintenance"
 > & {
+  onTodos?: (todos: TodoBlockItem[]) => void | Promise<void>;
   queuedReplyParts?: (assistantText: string) => Prisma.InputJsonValue[];
 };
 
 export type WorkOutputSnapshot = {
   text: string;
   activities: WorkOutputActivity[];
+  todos?: TodoBlockItem[];
   streamRuleTriggers?: StreamRuleTrigger[];
   active: boolean;
   done: boolean;
@@ -86,6 +89,11 @@ export type WorkOutputEvent =
   | {
       type: "activity";
       activity: WorkOutputActivity;
+      snapshot: WorkOutputSnapshot;
+    }
+  | {
+      type: "todos";
+      todos: TodoBlockItem[];
       snapshot: WorkOutputSnapshot;
     }
   | { type: "done"; snapshot: WorkOutputSnapshot };
@@ -149,6 +157,9 @@ function outputSnapshot(channel: WorkOutputChannel): WorkOutputSnapshot {
   return {
     text: channel.text,
     activities: channel.activities.map((activity) => ({ ...activity })),
+    ...(channel.todos?.length
+      ? { todos: channel.todos.map((todo) => ({ ...todo })) }
+      : {}),
     ...(channel.streamRuleTriggers?.length
       ? {
           streamRuleTriggers: channel.streamRuleTriggers.map((trigger) => ({
@@ -197,6 +208,7 @@ export function startWorkOutput(
   channel.cleanup = undefined;
   channel.text = "";
   channel.activities = [];
+  channel.todos = undefined;
   channel.budgetWarning = undefined;
   channel.streamRuleTriggers = [];
   channel.messageQueue = { messages: [], pendingMessageCount: 0 };
@@ -284,6 +296,21 @@ export function publishWorkStreamRule(
   notifyOutput(channel, {
     type: "stream_rule_triggered",
     trigger,
+    snapshot: outputSnapshot(channel),
+  });
+}
+
+export function publishWorkTodos(
+  workSessionId: string,
+  todos: readonly TodoBlockItem[],
+) {
+  const channel = outputChannel(workSessionId);
+  if (!channel.active || channel.done) return;
+  channel.todos = todos.map((todo) => ({ ...todo }));
+  runtimeObservers.get(workSessionId)?.onTodos?.(channel.todos);
+  notifyOutput(channel, {
+    type: "todos",
+    todos: channel.todos.map((todo) => ({ ...todo })),
     snapshot: outputSnapshot(channel),
   });
 }

@@ -61,8 +61,9 @@
 - **模型重试接线补充（2026-11-05，线上 `empty_stream` 后新增重试）**：首版把工作区重试次数接在 `sandbox-turn.ts`，宿主回归测试全部通过，但真实 Work 走 A2A `pi-executor` → `task-options` → `runSandboxAgentTurn`，绕过了该入口，伪网关只收到一次请求。改为在 `runNativeSessionExec` 组装每轮 context 时读取工作区设置，真实 Work 观察到一次空流后重试成功，以及重试 2 次后报 `EMPTY_STREAM RETRIED_2`。另外 Pi 的会话初始化会从存储重算 settings，在 `refreshContext` 里应用的覆盖会丢失，须在会话就绪后应用。下次给每轮执行加设置时，接到所有入口共用的宿主调用处，并用一个可控上游跑真实 Work，数实际请求次数。
 - **本地重建迁移遗漏（2026-11-05，用户反馈 Work 页面报错）**：替换 `toolplane-3000` 时复制旧容器的 `Entrypoint=[node]` 与启动命令，绕过镜像的 `docker-entrypoint.sh`；首页及 readiness 均为 200，登录后的 `/app/smoke/work` 却因 `Agent.monthlyBudgetMicros` 缺失报 P2022。核实本地目标库并备份、受控停止应用后，恢复镜像默认入口，成功应用唯一待执行的 `20261105030000_agent_triggers_usage`；smoke 账户实际登录后的 Work 页面 HTTP 200，列表和输入区可见。下次保留部署环境和挂载不等于盲目复制入口覆盖；替换前检查 `prisma migrate status`，并验收带认证的实际业务路由。依据：[镜像入口](docker-entrypoint.sh)、[字段迁移](prisma/migrations/20261105030000_agent_triggers_usage/migration.sql)。
 - **本地 :3000 预检复发（2026-11-06，用户报告创建智能体 `PI_CAPABILITY_PREFLIGHT_FAILED`）**：前一日重建 `toolplane-3000` 时沿用旧容器的环境和挂载，仍缺上文“生产 Pi 迁移补充”要求的同绝对路径 `TMPDIR` 挂载；容器内 `docker create --mount type=bind,source=/tmp/...` 实测返回 `bind source path does not exist`，readiness 仍为 200。确认无活动 Work／助手 Run 后受控停止，保留旧容器为 `toolplane-3000-pre-tmpdir-20261106`，以相同镜像、入口、环境追加 `TMPDIR=/home/ashark/Services/toolplane-3000/runtime-tmp` 及同路径 bind 重建；readiness 200，真实浏览器创建无资源及含 MCP＋技能的 Pi 智能体均发布修订 1，新 Work 原生 bash 返回 `TMPDIR_FIX_OK`。下次替换任何容器化实例，除迁移状态和入口外，还须核对 `TMPDIR` 挂载并完成一次真实创建／发布修订。
+- **开发实例运行时模块不随 HMR 更新（2026-11-27）**：把修订里的 `resourceLimits` 改为可选后，`:3000` 上用新代码创建的 Agent 首轮报 `PI_SANDBOX_PREPARATION_FAILED`，之后几轮 Work 报 ZodError：由 instrumentation 启动的 Work 协调器和执行 worker 仍在使用旧版 schema，把缺少该字段的新修订判为非法。重启开发服务器后，同一个 Agent 正常执行。此外，重启前已在运行的沙箱服务进程不随开发服务器退出，会被新进程按 registry 复用，因此 `scripts/sandbox-mcp-server.mjs` 的改动要等该沙箱重新启动后才生效。下次改动执行链路上的 schema，或修改沙箱服务脚本后，先重启开发服务器，并重启受影响的沙箱服务，再做真实验收。
 - **约束层（结构＋检查）**：生产沙箱和捕获回归共用 [`pi-host-files.ts`](src/lib/agents/sandbox-runtime/pi-host-files.ts)；[`pi-host-files.test.ts`](tests/unit/pi-host-files.test.ts) 检查宿主的传递本地依赖。可达性仍用真实沙箱回合验证：绑定回环地址的开发服务器即使 readiness 为 200，沙箱也不能经 Docker 网关访问它。
-- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06 实测确认。
+- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06、2026-11-27 实测确认。
 
 ### TP-L002：构建成功，不代表最终镜像里的原生依赖能启动
 
@@ -81,6 +82,16 @@
 - **下次怎么验证**：[`docker-exec-termination.test.ts`](tests/unit/docker-exec-termination.test.ts) 覆盖两种情况：前两次 kill 超时、第三次完成时不置位；全部超时时以 `SANDBOX_PROCESS_STOP_UNCONFIRMED` 置位并记日志（旧实现下第一例失败）。[`release-update.test.ts`](tests/unit/release-update.test.ts) 覆盖已置位时更新不调用 shutdown、保留旧文件。若再出现排空失败，先查 `runtime.owner.uncertain` 事件的错误码和栈，以及 `RUNTIME_DRAIN_INCOMPLETE` 里的 `pending`／`reasons`。
 - **约束层（结构）**：`markRuntimeUncertain(reason)` 的原因码由 `RuntimeUncertainReason` 类型限定，见 [`ownership-state.ts`](src/lib/runtime/ownership-state.ts)；kill 重试的落定判断在 [`docker-exec.ts`](src/lib/agents/sandbox-runtime/docker-exec.ts)；更新预检在 [`release-update.ts`](src/lib/system/release-update.ts)；频道断开在 [`channel-runtime.ts`](src/lib/agents/channel-runtime.ts) 只记录 warn。
 - **确认日期**：2026-11-17、2026-11-19、2026-11-20。
+
+### TP-L070：换 OCI 运行时要逐项验证网络和命名空间语义，容器能启动不代表可用
+
+**规则**：给沙箱换用 Kata、gVisor（runsc）等非 runc 运行时，除了验证容器启动、`docker exec` 和资源限额，还要实测外网 DNS，以及所有 `--network container:`／`--pid container:` 加入方的行为。不能把 runc 下的命名空间和 Docker 内置 DNS 语义当作默认成立。
+
+- **错误与原因**：首版 VM 隔离只加了 `--runtime kata`，Kata 沙箱能启动，Pi 也能经 `/etc/hosts` 中的 `host.docker.internal` 调用模型；但 Docker 内置 DNS `127.0.0.11` 在 guest 内不可达，`npm i -g` 静默失败，软件清单重装也因此失效。另外，以 `--pid container:<kata 沙箱>` 启动的 runc 容器实测看到宿主机 PID 1（systemd），即“在智能体沙箱中运行”的 MCP 会落入宿主机 PID 命名空间。随后改为后台统一设置资源时又发现，Kata guest 每次启动都忽略 `--pids-limit`，`pids.max` 由启动内存决定（512 MiB 时为 443），在 guest 内启动第 444 个进程即 `can't fork`；只有启动后执行一次 `docker update --pids-limit` 才生效，重启后又回到 443。
+- **gVisor 复现（2026-11-27）**：改用 runsc 后，在用户自定义网络 `mcp-sandbox` 上，Docker 内置 DNS 同样无法解析，写入上游解析器后才恢复。加入 runsc 沙箱命名空间的伴随容器，不论用 runc 还是 runsc，都看不到沙箱进程和 localhost。宿主机 pids cgroup 会把 gVisor 自身的线程也算进去：空闲约 81 个，每个 guest 进程再加约 2 个；`--pids-limit 64` 时沙箱无法启动，`512` 时 400 个 guest 进程就让沙箱崩溃，而不是返回 `EAGAIN`。
+- **下次怎么验证**：在目标运行时下实际运行 `getent hosts registry.npmjs.org`，并安装一个 npm 包，再重建两次，确认卷文件保留、软件清单重装成功；对每个加入沙箱命名空间的调用方，在加入后运行 `ps` 查看 PID 1，并访问沙箱的 localhost；在宿主机上读取该容器的 `pids.current`，用批量 fork 压测，确认进程数撞到上限时沙箱不会崩溃。
+- **约束层（结构）**：`scripts/sandbox-mcp-server.mjs` 在 runsc 下每次启动都同步 DNS，宿主机 pids 上限保持 4096；`src/lib/process/session-mcp.ts` 拒绝把 MCP 放进会话沙箱，原因码为 `MCP_AGENT_SANDBOX_UNSUPPORTED`。Kata 路径已删除。
+- **确认日期**：2026-11-27。
 
 ## 开发工具与验证
 
@@ -102,6 +113,7 @@
 - **证据**：清理前的 [sandbox actions 大型 mock 测试](https://github.com/asharca/ToolPlane/blob/8dab4aa09edbf187832c1d2ae7c48ec9d2a36432/tests/unit/sandbox-actions.test.ts)、[种子数据断言](https://github.com/asharca/ToolPlane/blob/8dab4aa09edbf187832c1d2ae7c48ec9d2a36432/tests/unit/smoke-mcp-catalog.test.ts)；现行边界见 [AGENTS.md 的 Verification](AGENTS.md#verification) 与 [README 开发命令](README.md#开发命令)。
 - **验证隔离补充（2026-11-01）**：A2A 集成测试与运行中的开发服务共用数据库时，开发 worker 可领取测试任务并创建 Deployment，干扰远端状态与容量断言；Postgres 日志确认 A2AContext 插入与 Deployment 插入形成 Agent／Workspace 锁死锁。串行测试文件不能隔离另一个服务进程；运行任务型集成测试应使用不被开发 worker 连接的独立本地数据库。检查数据库连接目标，并用独立库重跑受影响的 A2A 集成场景。
 - **环境传递补充（2026-11-03）**：仅在 Eval 中构造隔离库环境对象、却未传给实际启动测试的 shell，仍会连接开发库；本次中止误启动并按精确 fixture ID 清理残留，随后在独立库通过 102 项集成检查。启动测试的同一进程必须设置并检查实际 `DATABASE_URL` 的主机和库名，不以另一个进程里的变量作为隔离证据。
+- **共享开发库复发（2026-11-27，每会话沙箱切换）**：在 `.env` 指向的开发库上运行 A2A 等集成套件时，运行在 :3000 的开发实例仍连着同一个库。中途取消 `a2a-local.test.ts` 后，残留测试工作区里有 109 个 `running` 状态的会话沙箱行；开发实例重启后，运行时所有者为它们启动了 108 个真实的 runsc 容器。随后按这个测试工作区的沙箱 ID 删除了容器和卷，并删除了该工作区。同时运行的组合套件里还出现了 deadlock 和 5 秒超时，单独重跑时消失。下次运行任务型集成测试前，先停止连接同一库的开发实例，或改用独立库；不要中途取消集成测试，取消后立即按 fixture 工作区清理。
 - **独立 UI 实例补充（2026-11-05）**：临时 Next 启动器曾被继承的 `DATABASE_URL` 覆盖 `.env`，隔离库仍使用了错误数据库的口令；修正后又与已有 Connector broker 共用端口，导致 readiness 返回 503。验证实例须显式确定实际子进程的连接目标及配置优先级，并隔离 HTTP、Connector 与运行时所有权域；`Ready in` 不替代 `/api/v1/readiness`。本次换用干净独立库及独立 broker 端口后 readiness 为 200，再验证真实管理员保存、刷新、审计与恢复默认；未修改线上配置或清除既有实例的 dirty 标记。
 - **独立实例复发（2026-11-11）**：后台服务进程继承了宿主会话的 `CONNECTOR_WS_PORT=19321`、`NEXT_PUBLIC_APP_URL` 等变量，覆盖 `.env` 中为隔离实例设置的 broker 端口，启动恢复以 `EADDRINUSE` 失败、readiness 503；本次新增的 `runtime.deployments.reconcile_failed` 事件直接给出了端口原因。改用 `env -i` 仅传 HOME／PATH／PORT 启动并按日志给出的 ACK 恢复一次后 readiness 200。下次启动独立实例前，读取实际子进程的 `/proc/<pid>/environ` 核对 `CONNECTOR_*`／`DATABASE_URL`／`PORT`，而不只检查当前 shell 的 `env`。
 - **预检 fixture 补充（2026-11-02）**：`a2a-local.test.ts` 每次 `beforeEach` 为五个 Agent 完整发布修订，反复执行相同 Docker 原生能力预检，导致 24 项在 hook 的 10 秒上限超时。授权数据库用例沿用 `agents-mutations.test.ts` 的真实配置捕获与事务内不可变修订 fixture，不绕过数据库约束；原生发布预检保留在显式发布与运行时验收路径。未提高 timeout，修正后本地委派与历史资源两文件 71 项在 34.47 秒通过。历史 fixture 同时须原子写入子定义与当前版本，固定修订会话须显式标为已解析，不能靠放宽数据库约束让测试通过。
@@ -699,3 +711,40 @@
 - **下次怎么验证**：打开新建智能体、新建助手和智能体设置弹窗，在深浅主题下读取弹窗内宽度超过 300px 的元素的计算背景色，除输入框的 `--field` 外应只有弹窗表面一种颜色；页头、切换器与空状态不放置新建笔按钮、设置按钮与沙箱胶囊徽标，保留右上角完成通知铃铛；智能体与助手侧栏 `...` 菜单均含“设置”，且行菜单与“列表选项”菜单均向右侧展开不遮挡侧栏名称。
 - **约束层（结构）**：[`globals.css`](src/app/globals.css) 中 `[role="dialog"][aria-modal="true"]:not([data-mobile])` 把 `--background`、`--card` 指向 `--popover`；侧栏行菜单入口在 [`WorkSidebar.tsx`](src/components/dashboard/work/WorkSidebar.tsx) 与 [`WorkspaceAssistantChat.tsx`](src/components/dashboard/chat/WorkspaceAssistantChat.tsx)，展开方向在 [`ai-sidebar.tsx`](src/components/agents/ai-sidebar.tsx) 与 [`SidebarToolbar.tsx`](src/components/dashboard/SidebarToolbar.tsx)。
 - **确认日期**：2026-11-25（用户反馈）；2026-11-26（用户纠正）。
+
+### TP-L066：内联 `data:` Base64 产物预览与下载必须本地解码，禁止走 `fetch()`
+
+**规则**：前端预览或下载 `data:<mime>;base64,...` 产物（如 A2A 内联 `raw` 产物）时，必须在客户端直接按 Base64 解码为 `Blob`，禁止调用 `fetch("data:...")`。应用 CSP 的 `connect-src 'self' http: https: ws: wss:` 不允许对 `data:` URI 发起 `fetch`，否则会在浏览器中静默落入“无法预览此文件”。
+
+- **错误与原因（2026-11-27，浏览器真机验收发现）**：`ConversationFilePreview` 与右侧产物面板虽然允许 `DATA_BASE64_URL` 通过 URL 白名单，但打开预览和下载时统一走了 `fetchConversationFile(safeUrl)`，在真实浏览器 CSP 下被 `connect-src` 拦截，导致内联 A2A 产物卡片可见却无法在面板或弹窗中打开预览。
+- **下次怎么验证**：在运行的 Next.js 页面（带真实响应头 CSP）中点击打开至少一个 `data:*;base64,...` 产物（如 CSV 表格或 Markdown 文档），确认控制台无 CSP 报错且预览内容正常渲染。
+- **约束层（结构）**：[`ConversationComposer.tsx`](src/components/dashboard/ConversationComposer.tsx) 中 `decodeDataBase64Blob` 统一承接 `loadConversationArtifactBlob` 与 `ConversationFilePreview` 的 `data:` Base64 读取。
+- **确认日期**：2026-11-27。
+
+### TP-L067：新建或切换会话时的乐观选中与面板状态必须绑定会话身份，禁止在异步路由完成前落回旧服务端 Props
+
+**规则**：在已选中旧会话时进入新建草稿态并提交首条消息：1）点击发送当帧即显示用户消息气泡与等待模型响应状态，失败时再回滚恢复输入框；2）创建接口返回新会话 ID 后，客户端必须同步写入 `optimisticWorkSessionId` 与带首条用户消息的乐观会话对象，在 App Router `router.push` 异步返回新服务端 Props 之前严禁清空草稿态后直接落回旧 `selectedWorkSessionId`／`selectedConversation`；3）右侧面板（文件预览、沙箱目录、终端）的展开状态必须按 `sessionScope` 绑定会话身份，切换会话或进入新建态时不得延续上一会话的打开状态。
+
+- **错误与原因（2026-11-27，用户反馈）**：从已有会话点击新建后发送消息，`createWork` 在 `router.push` 完成前先调用 `setDraftSelectionKey(null)`，而服务端 Props 仍指向旧会话，导致画面瞬间闪回上一个聊天界面、停顿等待 RSC 返回后才切入新会话；同时右侧工作区面板使用全局未分域布尔值，切换会话后仍保持打开。
+- **下次怎么验证**：在选中旧会话（含历史正文）的状态下触发新建并发送消息，断言请求在途与路由未刷新期间旧会话正文始终不出现在 DOM 中，且用户新消息与等待状态立即渲染；在会话 A 打开右侧面板后切换到会话 B，断言面板自动收起。
+- **约束层（结构＋检查）**：[`WorkspaceWork.tsx`](src/components/dashboard/work/WorkspaceWork.tsx)（`optimisticWorkSessionId`、`panelSessionScope`）、[`useWorkComposer.ts`](src/components/dashboard/work/useWorkComposer.ts)（`pendingTurn` 与带首条消息的乐观 `WorkItem`）、[`WorkspacePanels.tsx`](src/components/dashboard/work/WorkspacePanels.tsx)（按 `sessionScope` 存储面板展开态）；单元回归见 [`workspace-work-failures.test.tsx`](tests/unit/workspace-work-failures.test.tsx)。
+- **同日只读提示与工具栏折行补充（用户反馈）**：乐观构造的 `WorkItem` 漏填 `readOnly: false`，在 `selected.readOnly !== false` 判定下把新建运行中会话短暂误判为历史只读会话，弹出“历史会话的消息与文件仅供只读查看…”；同时 `ConversationComposer` 外层 `flex-wrap` 叠加 `WorkComposer`/`AgentConversation` 内层 `flex-wrap`＋`<span className="flex-1" />`，在运行态追加“插话／排队追问”按钮时阻止模型选择器收缩截断，反而把“思考·中”挤到左下第二行、右侧操作浮在两行中间。将 `WorkItem.readOnly` 收紧为必填 `boolean`，并把底部工具栏改为单行左右分组＋模型选择器优先截断。
+- **确认日期**：2026-11-27（用户反馈）。
+
+### TP-L068：只读 UI 轮询禁止加 `FOR UPDATE` 行锁或在事务内混用全局 `db`，Work 失败登记必须覆盖准备期固定错误码
+
+**规则**：1）高频只读轮询接口（`GET /work-sessions/[id]/ui`、`readTaskUi`）只能在无锁快照上读取并校验授权，禁止开启交互式 `$transaction` 加 `FOR UPDATE` 行锁，更禁止在 `tx` 内部调用全局 `db`（如 `getAgentForRun`、`resolvePinnedAgent`）争抢第二条连接；写操作（`POST` 应答弹窗）必须在进入事务前完成只读预检并显式设置事务 `maxWait`/`timeout`。2）`ConversationExecution` 只在连续失败达到 `MAX_FAILURES` 时才展示“无法获取运行状态。”横幅，禁止首败即置 `failed=true`。3）`workFailures` 必须与 `worker.ts` 准备期及分阶段超时产生的 `PI_*` 固定码保持同步，禁止被 `coordinator.ts` 折叠成泛化的 `WORK_EXECUTION_FAILED`。
+
+- **错误与原因（2026-11-27，用户反馈 `:3000` 出现 `WORK_EXECUTION_FAILED` 与“无法获取运行状态。”）**：`handleWorkUi` 在每 2 秒一次的 `GET` 轮询里开启默认 5 秒超时的交互式事务锁住 `A2ATask` 与 `WorkSession`，又在 `tx` 内走全局 `db` 查智能体与修订，叠加默认 10 连接池与开发态路由编译停顿导致连接池饥饿：轮询返回 `500`（`ConversationExecution` 在第 1 次失败即提前 `setFailed(true)` 显示红条），同期 `ensureAgentConversationSandbox` 的准备事务超时落入 `PI_TASK_STORAGE_UNAVAILABLE`，又因 `workFailures` 未收录该码被压成泛化的 `WORK_EXECUTION_FAILED` 写入反馈表。
+- **下次怎么验证**：跑 `tests/integration/work-agent-revisions.test.ts` 与 `tests/integration/a2a-local.test.ts` 验证 `GET`/`POST` 授权边界不变；在 `:3000` 实际新建并执行一轮 Work 会话，确认轮询全部返回 `200`（耗时毫秒级）、无“无法获取运行状态。”提示且端到端正常回复。
+- **约束层（结构）**：[`work-ui.ts`](src/lib/agents/execution/work-ui.ts)、[`task-ui.ts`](src/lib/agents/execution/task-ui.ts)、[`db.ts`](src/lib/db.ts)、[`conversation-sandbox.ts`](src/lib/agents/conversation-sandbox.ts)、[`ConversationExecution.tsx`](src/components/dashboard/work/ConversationExecution.tsx)、[`failures.ts`](src/lib/work/failures.ts)。
+- **确认日期**：2026-11-27（用户反馈）。
+
+### TP-L069：反馈截图必须捕获真实视图 DOM 并交由用户框选区域，禁止用 `textContent` 拼装伪造画布
+
+**规则**：1）用户点击“反馈”或“反馈此问题”时，必须在跳转前捕获真实可见 DOM 视图并弹出区域框选遮罩（支持拖拽选区、移动与缩放、全屏、跳过及在反馈页重选位置），禁止直接拼接 `node.textContent` 手绘伪造截图再立即跳页丢失原界面。2）基于 SVG `<foreignObject>` 渲染真实 DOM 时，必须剔除 XML 1.0 非法控制字符（如终端输出中的 `\x1b` ANSI 转义序列）与外部 `url(...)` 资源，并掩码 `password` 输入框，避免 SVG 解析失败或污染 `<canvas>`。
+
+- **错误与原因（2026-11-27，用户反馈“截图也有问题，可以点反馈以后用户自选截图位置”）**：旧版 `renderErrorScreenshotDataUrl` 未截取真实页面，而是抓取 `textContent` 把时间、按钮文案与消息黏连绘制成三行文本矩形，点击后立即跳转反馈页，既丢失真实界面布局也无法由用户指定截图区域。
+- **下次怎么验证**：在运行中的浏览器点击侧栏“反馈”或报错条“反馈此问题”，拖拽框选局部区域并确认，检查反馈表单中预览图像与原页面局部 UI 排版一致，且点击“重新选择位置”可在原快照上重新裁剪。
+- **约束层（结构＋检查）**：[`error-capture.ts`](src/lib/feedback/error-capture.ts)、[`FeedbackScreenshotCapture.tsx`](src/components/dashboard/FeedbackScreenshotCapture.tsx)、[`FeedbackClient.tsx`](src/components/dashboard/FeedbackClient.tsx)；单元回归见 [`feedback-capture.test.ts`](tests/unit/feedback-capture.test.ts)。
+- **确认日期**：2026-11-27（用户反馈）。

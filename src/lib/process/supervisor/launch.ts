@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
-  getAgentConcurrencySettings,
+  getSandboxResourceSettings,
+  sandboxResourceLimits,
   resolveMcpStartupTimeoutSettings,
   resolvePrivateHostsSettings,
 } from "@/lib/admin/settings";
@@ -13,7 +14,10 @@ import { db } from "@/lib/db";
 import { recordEvent } from "@/lib/observability/events";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { ensureConnectorBroker } from "@/lib/sandboxes/connector-broker";
-import { sandboxContainerName } from "@/lib/sandboxes/runtime";
+import {
+  dockerRuntimeRegistered,
+  sandboxContainerName,
+} from "@/lib/sandboxes/runtime";
 import {
   prepareSshRuntime,
   removeSshRuntimeDirectory,
@@ -28,7 +32,7 @@ import {
   deploymentContainerName,
   removeDeploymentContainer,
 } from "../deployment-runtime-container";
-import type { SpawnSpec } from "../spawn-spec";
+import type { SandboxResourceLimits, SpawnSpec } from "../spawn-spec";
 import { resolveMcpRuntimeSandbox } from "../mcp-runtime-target";
 import { deploymentWorkspaceMount } from "../deployment-workspace-volume";
 import { dockerCliEnv } from "./docker-env";
@@ -262,7 +266,28 @@ export async function launchProcess(
   let configRedactionValues: string[] = [];
   let launchSpec = spec;
   let workspaceTransport: Record<string, unknown> | undefined;
+  let sandboxOciRuntime: "runsc" | undefined;
+  let sandboxLimits: SandboxResourceLimits | undefined;
   try {
+    if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: spec.sandboxId, deploymentId, workspaceId },
+        select: { config: true },
+      });
+      if (!sandbox) throw new Error("sandboxUnavailable");
+      const config = sandbox.config;
+      if (config && typeof config === "object" && !Array.isArray(config)) {
+        if (config.readOnly === true) throw new Error("AGENT_RUNTIME_RETIRED");
+        if (config.managedBy === "agent-conversation") {
+          sandboxOciRuntime = "runsc";
+          if (!(await dockerRuntimeRegistered(sandboxOciRuntime)))
+            throw new Error(
+              "Agent session sandboxes require the registered Docker runtime 'runsc'.",
+            );
+        }
+      }
+      sandboxLimits = sandboxResourceLimits(await getSandboxResourceSettings());
+    }
     // Credentials are written only by the launch-lock holder: a concurrent
     // launch must never rewrite files a live child is reading.
     if (spec.kind === "sandbox" && spec.sandboxKind === "ssh")
@@ -380,18 +405,6 @@ export async function launchProcess(
       : null;
   const remotePrivateHosts =
     managedSpec.kind === "remote" ? await resolvePrivateHostsSettings() : null;
-  // Only Agent sandboxes pin resource limits. Their sessions run concurrently
-  // up to the admin per-Agent limit, so memory and process budgets scale with
-  // it; CPU stays as pinned. Applies when the container is (re)created.
-  const pinnedLimits =
-    managedSpec.kind === "sandbox" ? managedSpec.resourceLimits : undefined;
-  const sandboxLimits = pinnedLimits
-    ? await getAgentConcurrencySettings().then(({ maxPerAgent }) => ({
-        ...pinnedLimits,
-        memoryBytes: pinnedLimits.memoryBytes * maxPerAgent,
-        pidsLimit: pinnedLimits.pidsLimit * maxPerAgent,
-      }))
-    : undefined;
   // The token must not enter the SpawnSpec, registry, or captured log stream.
   const runtimeEventToken =
     managedSpec.kind === "bridge" || managedSpec.kind === "remote"
@@ -463,6 +476,9 @@ export async function launchProcess(
               SANDBOX_VOLUME: managedSpec.volumeName ?? "",
               SANDBOX_NETWORK: managedSpec.network,
               SANDBOX_ALLOW_SUDO: String(managedSpec.allowSudo === true),
+              ...(sandboxOciRuntime
+                ? { SANDBOX_OCI_RUNTIME: sandboxOciRuntime }
+                : {}),
               SANDBOX_ENV_JSON: JSON.stringify(managedSpec.env ?? {}),
               SANDBOX_RESOURCE_LIMITS_JSON: sandboxLimits
                 ? JSON.stringify(sandboxLimits)

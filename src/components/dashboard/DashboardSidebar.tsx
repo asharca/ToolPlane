@@ -3,17 +3,16 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import Link from "next/link";
 import { Search } from "lucide-react";
 import { useAnimatedSidebar } from "@/components/motion/animated-sidebar";
 import { WorkspaceSidebar } from "@/components/workspace/workspace-sidebar";
-import { Tooltip } from "@/components/motion/tooltip";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import type { WorkspaceCreationQuota } from "./WorkspaceForms";
 import { AccountMenu } from "./AccountMenu";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { DashboardCommandPalette } from "./DashboardCommandPalette";
 import { SystemUpdateButton } from "./SystemUpdateButton";
+import { FeedbackCaptureTrigger } from "./FeedbackCaptureTrigger";
 import { pluginUpdateCountAction } from "@/lib/plugins/actions";
 import { FEEDBACK_NAV_ITEM, WORKSPACE_NAV_GROUPS } from "./workspace-nav";
 
@@ -155,35 +154,16 @@ export function DashboardSidebar({
         ]}
         footer={
           <div className="flex flex-col gap-0.5">
-            <Tooltip
-              content={t("feedback")}
-              open={compact ? undefined : false}
-              side="right"
-              wrapperClassName="flex w-full"
-            >
-              <Link
-                href={`${base}/${FEEDBACK_NAV_ITEM.segment}`}
-                aria-current={
-                  activeId === FEEDBACK_NAV_ITEM.segment ? "page" : undefined
-                }
-                aria-label={compact ? t("feedback") : undefined}
-                className={`flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg px-2 text-sm text-foreground transition-colors [&_svg]:size-[18px] ${
-                  activeId === FEEDBACK_NAV_ITEM.segment
-                    ? "bg-foreground/[0.08] font-medium"
-                    : "hover:bg-foreground/5"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="grid size-5 shrink-0 place-items-center"
-                >
-                  <FeedbackIcon className="size-[18px] shrink-0" />
-                </span>
-                <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
-                  {t("feedback")}
-                </span>
-              </Link>
-            </Tooltip>
+            <FeedbackCaptureTrigger
+              slug={slug}
+              active={activeId === FEEDBACK_NAV_ITEM.segment}
+              compact={compact}
+              label={t("feedback")}
+              icon={<FeedbackIcon className="size-[18px] shrink-0" />}
+              onBeforeCapture={() => {
+                if (isMobile) setOpenMobile(false);
+              }}
+            />
             {isAdmin ? (
               <SystemUpdateButton canInstall compact={compact} />
             ) : null}

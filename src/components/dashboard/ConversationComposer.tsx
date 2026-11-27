@@ -9,7 +9,7 @@ import {
 } from "react";
 import Image from "next/image";
 import { useTranslations } from "next-intl";
-import { Download, File as FileIcon, FileX, Loader2, X } from "lucide-react";
+import { ArrowUp, Download, FileX, Loader2, X } from "lucide-react";
 import { Button } from "@/components/motion/button";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import {
@@ -19,9 +19,10 @@ import {
 } from "@/components/motion/popover-morph";
 import {
   FilePreviewDialog,
+  FileVisualTile,
   saveBlob,
 } from "@/components/dashboard/FilePreviewDialog";
-import { previewType } from "@/lib/file-preview";
+import { fileVisualMeta, previewType } from "@/lib/file-preview";
 import { notify } from "./Toaster";
 import {
   CONTEXT_CATEGORIES,
@@ -33,13 +34,14 @@ import {
   type PromptInputProps,
 } from "@/components/agents/prompt-input";
 import { cn } from "@/lib/utils";
-import { AgentQueueActions, type QueueMode } from "./AgentMessageQueue";
+import type { QueueMode } from "./AgentMessageQueue";
+import { useArtifactInspector } from "./work/ArtifactInspectorContext";
 
 /** Shared card surface for every prompt input; the theme border token is too faint on dark backgrounds. */
 export const conversationComposerSurfaceClassName =
   "rounded-3xl border border-foreground/10 bg-background shadow-sm transition-[border-color,box-shadow] focus-within:border-foreground/20 focus-within:shadow-md dark:bg-muted/40";
 // The vendored PromptInput sets the textarea height to the text height only, so content-box keeps its top padding from clipping the text.
-export const conversationComposerClassName = `${conversationComposerSurfaceClassName} px-2 pt-2 pb-0 text-[15px] [&>textarea]:box-content [&>textarea]:leading-6 [&>textarea]:max-h-[40vh] [&>div:last-child]:mt-0 [&>div:last-child]:flex-wrap [&>div:last-child]:px-0.5 [&>div:last-child]:pb-2.5 [&>div:last-child]:pt-1 [&>div:last-child_button]:rounded-full [&>div:last-child>button:last-child]:ml-0 [&>div:last-child>button:last-child]:size-9 [&>div:last-child>button:last-child]:rounded-full`;
+export const conversationComposerClassName = `${conversationComposerSurfaceClassName} px-2 pt-2 pb-0 text-[15px] [&>textarea]:box-content [&>textarea]:leading-6 [&>textarea]:max-h-[40vh] [&>div:last-child]:mt-0 [&>div:last-child]:min-w-0 [&>div:last-child]:gap-1.5 [&>div:last-child]:px-0.5 [&>div:last-child]:pb-2.5 [&>div:last-child]:pt-1 [&>div:last-child_button]:rounded-full [&>div:last-child>button:last-child]:size-9 [&>div:last-child>button:last-child]:shrink-0 [&>div:last-child>button:last-child]:rounded-full`;
 export const conversationComposerDockClassName =
   "relative z-10 mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-8 before:h-8 before:bg-gradient-to-t before:from-background before:to-transparent sm:px-4";
 
@@ -60,6 +62,14 @@ export function ConversationComposer({
   const agentUiT = useTranslations("console.agentUi");
   const attachmentsBlocked = Boolean(
     onRunningSubmit && (hasAttachments ?? Boolean(attachments)),
+  );
+  const canQueueRunningDraft = Boolean(
+    onRunningSubmit &&
+      !props.disabled &&
+      !props.readOnly &&
+      !queuePending &&
+      !attachmentsBlocked &&
+      props.value?.trim(),
   );
   const input = (
     <PromptInput
@@ -84,20 +94,20 @@ export function ConversationComposer({
         ...props.labels,
       }}
       leadingAction={
-        onRunningSubmit ? (
+        onRunningSubmit && props.value?.trim() ? (
           <>
             {props.leadingAction}
-            <AgentQueueActions
-              disabled={Boolean(
-                props.disabled ||
-                  props.readOnly ||
-                  queuePending ||
-                  attachmentsBlocked ||
-                  !props.value?.trim(),
-              )}
-              attachmentsBlocked={attachmentsBlocked}
-              onSend={onRunningSubmit}
-            />
+            <Button
+              type="button"
+              size="icon"
+              disabled={!canQueueRunningDraft}
+              aria-label={props.labels?.sendPrompt ?? agentUiT("sendPrompt")}
+              title={props.labels?.sendPrompt ?? agentUiT("sendPrompt")}
+              onClick={() => onRunningSubmit("follow_up")}
+              className="size-9 shrink-0 rounded-full"
+            >
+              <ArrowUp className="size-4" />
+            </Button>
           </>
         ) : (
           props.leadingAction
@@ -115,14 +125,9 @@ export function ConversationComposer({
         )
           return;
         event.preventDefault();
-        if (
-          !props.disabled &&
-          !props.readOnly &&
-          !queuePending &&
-          !attachmentsBlocked &&
-          props.value?.trim()
-        )
-          onRunningSubmit(event.altKey ? "follow_up" : "steer");
+        if (canQueueRunningDraft) {
+          onRunningSubmit("follow_up");
+        }
       }}
     />
   );
@@ -208,6 +213,7 @@ export function ConversationContextUsage({
           type="button"
           aria-label={`${t("contextUsage")} ${percentage}%`}
           aria-busy={busy || undefined}
+          className="shrink-0"
         >
           <meter
             min={0}
@@ -330,17 +336,60 @@ function unavailableForStatus(
   return null;
 }
 
-function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function decodeDataBase64Blob(safeUrl: string): Blob | null {
+  if (!DATA_BASE64_URL.test(safeUrl)) return null;
+  const comma = safeUrl.indexOf(",");
+  if (comma < 0) return null;
+  const mimeType =
+    safeUrl.slice(5, safeUrl.indexOf(";")) || "application/octet-stream";
+  const binary = atob(safeUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+export async function loadConversationArtifactBlob({
+  url,
+  textContent,
+  mimeType,
+  unavailableMessage,
+  signal,
+}: {
+  url?: string;
+  textContent?: string;
+  mimeType?: string;
+  unavailableMessage: string;
+  signal: AbortSignal;
+}): Promise<Blob> {
+  if (textContent !== undefined) {
+    return new Blob([textContent], {
+      type: mimeType || "text/plain;charset=utf-8",
+    });
+  }
+  const safeUrl = allowedFileUrl(url);
+  if (!safeUrl) throw new Error(unavailableMessage);
+  const inlineBlob = decodeDataBase64Blob(safeUrl);
+  if (inlineBlob) return inlineBlob;
+  const response = await fetchConversationFile(safeUrl, { signal });
+  if (!response.ok) throw new Error(unavailableMessage);
+  return response.blob();
+}
+
 /** Local thumbnail URLs live only as long as the attachment; content loads on open. */
 export function ConversationFilePreview({
+  artifactId,
   file,
   name,
   url,
+  textContent,
   mimeType,
   producer,
   size: byteSizeProp,
@@ -349,9 +398,11 @@ export function ConversationFilePreview({
   onRemove,
   removeLabel,
 }: {
+  artifactId?: string;
   file?: File;
   name: string;
   url?: string;
+  textContent?: string;
   mimeType?: string;
   producer?: string;
   size?: number;
@@ -362,6 +413,7 @@ export function ConversationFilePreview({
 }) {
   const t = useTranslations("filePreview");
   const agents = useTranslations("console.agents");
+  const inspector = useArtifactInspector();
   const [open, setOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [unavailableState, setUnavailableState] = useState<{
@@ -388,7 +440,9 @@ export function ConversationFilePreview({
     Number.isFinite(byteSizeProp) &&
     byteSizeProp >= 0
       ? byteSizeProp
-      : undefined);
+      : textContent !== undefined
+        ? new TextEncoder().encode(textContent).byteLength
+        : undefined);
   const sizeLabel =
     byteSize !== undefined ? formatByteSize(byteSize) : undefined;
   const canInlineImage =
@@ -499,7 +553,14 @@ export function ConversationFilePreview({
   const load = useCallback(
     async (signal: AbortSignal) => {
       if (file) return file;
+      if (textContent !== undefined) {
+        return new Blob([textContent], {
+          type: mimeType || "text/plain;charset=utf-8",
+        });
+      }
       if (!safeUrl) throw new Error(unavailable);
+      const inlineBlob = decodeDataBase64Blob(safeUrl);
+      if (inlineBlob) return inlineBlob;
       const response = await fetchConversationFile(safeUrl, { signal });
       const reason = unavailableForStatus(response.status, urlKind);
       if (reason) {
@@ -512,7 +573,15 @@ export function ConversationFilePreview({
       if (!response.ok) throw new Error(unavailable);
       return response.blob();
     },
-    [file, safeUrl, urlKind, unavailable, unavailableNotice],
+    [
+      file,
+      textContent,
+      mimeType,
+      safeUrl,
+      urlKind,
+      unavailable,
+      unavailableNotice,
+    ],
   );
 
   const handleDownload = useCallback(async () => {
@@ -564,7 +633,8 @@ export function ConversationFilePreview({
     setImageErrorUrl(rawSource);
   }, [file, rawSource, safeUrl, urlKind]);
 
-  const typeLabel = type.mimeType || file?.type || mimeType || t("file");
+  const visualMeta = fileVisualMeta(name, file?.type || mimeType);
+  const isArchive = type.kind === "archive";
   const unavailableLabel =
     unavailableReason === "forbidden"
       ? t("forbidden")
@@ -573,114 +643,251 @@ export function ConversationFilePreview({
         : unavailableReason === "deleted"
           ? t("deleted")
           : null;
+  const resolvedArtifactId = artifactId ?? safeUrl ?? name;
+  const activeInPanel =
+    inline &&
+    !file &&
+    !isArchive &&
+    Boolean(
+      inspector?.selectedArtifactId &&
+        inspector.selectedArtifactId === resolvedArtifactId,
+    );
+  const handleOpen = useCallback(() => {
+    if (
+      isArchive &&
+      inline &&
+      !file &&
+      (safeUrl || textContent !== undefined)
+    ) {
+      void handleDownload();
+      return;
+    }
+    if (
+      inline &&
+      !file &&
+      (safeUrl || textContent !== undefined) &&
+      inspector?.openArtifact({
+        id: resolvedArtifactId,
+        name,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        ...(textContent !== undefined ? { textContent } : {}),
+        mimeType: mimeType || type.mimeType,
+        size: byteSize,
+        producer,
+      })
+    ) {
+      return;
+    }
+    setOpen(true);
+  }, [
+    isArchive,
+    handleDownload,
+    inline,
+    file,
+    safeUrl,
+    textContent,
+    inspector,
+    resolvedArtifactId,
+    name,
+    mimeType,
+    type.mimeType,
+    byteSize,
+    producer,
+  ]);
   const showInlineImage = inline && canInlineImage && Boolean(source);
 
-  return (
-    <div
-      className={cn(
-        "flex max-w-full gap-2",
-        showInlineImage ? "items-end" : "items-center",
-      )}
-    >
-      {unavailableReason ? (
-        <span className="flex min-w-0 max-w-xs items-center gap-3 rounded-lg border border-dashed border-border px-3 py-2 text-muted-foreground">
-          <FileX aria-hidden="true" className="size-8 shrink-0" />
-          <span className="min-w-0">
-            <span className="block truncate text-sm font-medium line-through">
+  if (inline) {
+    if (unavailableReason) {
+      return (
+        <div className="flex min-w-0 items-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/10 px-3 py-2.5 text-muted-foreground">
+          <FileX aria-hidden="true" className="size-5 shrink-0 opacity-70" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-medium line-through">
               {name}
+            </p>
+            <p className="truncate text-[11px]">{unavailableLabel}</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (showInlineImage) {
+      return (
+        <div
+          className={cn(
+            "group/file relative flex min-w-0 max-w-md flex-col overflow-hidden rounded-xl border border-border/80 bg-background transition-colors hover:border-foreground/20",
+            activeInPanel &&
+              "border-primary/50 bg-primary/[0.04] ring-1 ring-primary/25",
+          )}
+        >
+          <button
+            type="button"
+            aria-label={t("open", { name })}
+            onClick={handleOpen}
+            className="flex min-w-0 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex max-h-64 w-full items-center justify-center bg-muted/20 p-2">
+              {/* biome-ignore lint/performance/noImgElement: Authorized attachment, data, and Blob previews need intrinsic aspect ratio without the Next image optimizer. */}
+              <img
+                src={source}
+                alt=""
+                className="max-h-60 max-w-full rounded-md object-contain"
+                onError={handleImageError}
+              />
             </span>
-            <span className="block truncate text-xs">{unavailableLabel}</span>
-            {producer ? (
-              <span className="block truncate text-xs">
-                {t("producedBy", { name: producer })}
+            <span className="flex w-full min-w-0 items-center gap-2.5 border-t border-border/60 px-3 py-2 pr-10">
+              <FileVisualTile name={name} mimeType={mimeType} size="sm" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-medium text-foreground">
+                  {name}
+                </span>
+                <span className="block truncate text-[11px] text-muted-foreground">
+                  {visualMeta.badge}
+                  {sizeLabel ? ` · ${sizeLabel}` : ""}
+                </span>
               </span>
-            ) : null}
-          </span>
-        </span>
-      ) : showInlineImage ? (
+            </span>
+          </button>
+          {file || safeUrl || textContent !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("download")}
+              title={t("download")}
+              disabled={downloading}
+              onClick={() => void handleDownload()}
+              className="absolute right-2 bottom-2 size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {downloading ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="size-3.5" aria-hidden="true" />
+              )}
+            </Button>
+          ) : null}
+          <FilePreviewDialog
+            open={open}
+            onOpenChange={setOpen}
+            name={name}
+            mimeType={file?.type || mimeType}
+            size={sizeLabel}
+            load={load}
+            error={
+              !file && !safeUrl && textContent === undefined
+                ? unavailable
+                : undefined
+            }
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={cn(
+          "group/file relative flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-muted/20 p-2.5 pr-10 transition-colors hover:border-foreground/20 hover:bg-muted/45",
+          activeInPanel &&
+            "border-primary/50 bg-primary/[0.06] ring-1 ring-primary/25",
+        )}
+      >
         <button
           type="button"
-          aria-label={t("open", { name })}
-          onClick={() => setOpen(true)}
-          className="flex min-w-0 max-w-full flex-col overflow-hidden rounded-lg border border-border bg-background text-left hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={isArchive ? t("download") : t("open", { name })}
+          onClick={handleOpen}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="flex max-h-60 w-full items-center justify-center bg-muted/20">
-            {/* biome-ignore lint/performance/noImgElement: Authorized attachment, data, and Blob previews need intrinsic aspect ratio at max-h-60 without the Next image optimizer. */}
-            <img
-              src={source}
-              alt=""
-              className="max-h-60 max-w-full object-contain"
-              onError={handleImageError}
-            />
-          </span>
-          <span className="w-full min-w-0 border-t border-border/60 px-3 py-2">
-            <span className="block truncate text-sm font-medium">{name}</span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {typeLabel}
-              {sizeLabel ? ` · ${sizeLabel}` : ""}
+          <FileVisualTile name={name} mimeType={mimeType} size="md" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium text-foreground">
+              {name}
             </span>
-            {producer ? (
-              <span className="block truncate text-xs text-muted-foreground">
-                {t("producedBy", { name: producer })}
+            <span className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+              <span className="font-mono text-[10px] font-medium">
+                {visualMeta.badge}
               </span>
-            ) : null}
+              {sizeLabel ? <span>· {sizeLabel}</span> : null}
+            </span>
           </span>
         </button>
+        {file || safeUrl || textContent !== undefined ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("download")}
+            title={t("download")}
+            disabled={downloading}
+            onClick={() => void handleDownload()}
+            className="absolute right-2 top-1/2 size-7 -translate-y-1/2 rounded-lg text-muted-foreground/75 transition-colors hover:bg-background hover:text-foreground"
+          >
+            {downloading ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="size-3.5" aria-hidden="true" />
+            )}
+          </Button>
+        ) : null}
+        <FilePreviewDialog
+          open={open}
+          onOpenChange={setOpen}
+          name={name}
+          mimeType={file?.type || mimeType}
+          size={sizeLabel}
+          load={load}
+          error={
+            !file && !safeUrl && textContent === undefined
+              ? unavailable
+              : undefined
+          }
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex max-w-full items-center gap-2">
+      {unavailableReason ? (
+        <span className="flex min-w-0 max-w-xs items-center gap-2.5 rounded-xl border border-dashed border-border px-3 py-2 text-muted-foreground">
+          <FileX aria-hidden="true" className="size-5 shrink-0" />
+          <span className="min-w-0">
+            <span className="block truncate text-xs font-medium line-through">
+              {name}
+            </span>
+            <span className="block truncate text-[11px]">
+              {unavailableLabel}
+            </span>
+          </span>
+        </span>
       ) : (
         <button
           type="button"
           aria-label={t("open", { name })}
-          onClick={() => setOpen(true)}
-          className="flex min-w-0 max-w-xs items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={handleOpen}
+          className="flex min-w-0 max-w-xs items-center gap-2.5 rounded-xl border border-border/80 bg-background px-2.5 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {!inline && canInlineImage && source ? (
+          {canInlineImage && source ? (
             <Image
               src={source}
               alt=""
-              width={40}
-              height={40}
+              width={36}
+              height={36}
               unoptimized
-              className="size-10 shrink-0 rounded-md object-cover"
+              className="size-9 shrink-0 rounded-lg object-cover"
               onError={handleImageError}
             />
           ) : (
-            <FileIcon
-              aria-hidden="true"
-              className="size-8 shrink-0 text-muted-foreground"
-            />
+            <FileVisualTile name={name} mimeType={mimeType} size="md" />
           )}
           <span className="min-w-0">
-            <span className="block truncate text-sm font-medium">{name}</span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {typeLabel}
+            <span className="block truncate text-xs font-medium">{name}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {visualMeta.badge}
               {sizeLabel ? ` · ${sizeLabel}` : ""}
             </span>
-            {producer ? (
-              <span className="block truncate text-xs text-muted-foreground">
-                {t("producedBy", { name: producer })}
-              </span>
-            ) : null}
           </span>
         </button>
       )}
-      {inline && !unavailableReason && (file || safeUrl) ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={t("download")}
-          title={t("download")}
-          disabled={downloading}
-          onClick={() => void handleDownload()}
-          className="shrink-0"
-        >
-          {downloading ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <Download className="size-4" aria-hidden="true" />
-          )}
-        </Button>
-      ) : null}
       {progress !== undefined ? (
         <span role="status" className="text-xs text-muted-foreground">
           {Math.round(progress * 100)}%
@@ -704,7 +911,11 @@ export function ConversationFilePreview({
         mimeType={file?.type || mimeType}
         size={sizeLabel}
         load={load}
-        error={!file && !safeUrl ? unavailable : undefined}
+        error={
+          !file && !safeUrl && textContent === undefined
+            ? unavailable
+            : undefined
+        }
       />
     </div>
   );

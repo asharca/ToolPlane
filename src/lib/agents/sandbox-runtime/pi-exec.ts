@@ -270,9 +270,7 @@ export async function runNativeSessionExec(
       { path: driverPath, content: brokerSource },
       { path: inputPath, content: JSON.stringify(job) },
     );
-    // Sessions of one sandbox share the runtime directory. Verify and install
-    // one turn at a time: a second concurrent installer finds the runtime
-    // complete and exits before reading its artifact (EPIPE).
+    // Serialize any installer left running by an interrupted turn.
     const prepared = serializeSandboxStep(
       `runtime:${exec.container}`,
       async () => {
@@ -312,85 +310,107 @@ export async function runNativeSessionExec(
     if (queueControl) {
       let pending = Promise.resolve();
       const accepted = new Map<string, QueueResult>();
+      const dispatchSocketControl = (
+        controlPayload: Record<string, unknown>,
+        receiptKey?: string,
+        clearReceipts = false,
+      ) => {
+        const operation = pending.then(async () => {
+          await queueControl.authorize();
+          const receipt = receiptKey ? accepted.get(receiptKey) : undefined;
+          if (receipt) return receipt;
+          const output = await runTrackedDockerExec({
+            container: exec.container,
+            workdir: exec.workdir,
+            executable: "node",
+            args: [
+              SANDBOX_NODE_FLAG,
+              "-e",
+              `
+              const {createConnection} = require('node:net');
+              const {createHash} = require('node:crypto');
+              const job = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+              const path = '/tmp/toolplane-runtime-' + createHash('sha256').update(job.statePath).digest('hex').slice(0,32) + '.sock';
+              const socket = createConnection(path);
+              let connected = false;
+              socket.on('connect', () => { connected = true; socket.write(JSON.stringify(job) + '\\n'); });
+              socket.on('data', chunk => process.stdout.write(chunk));
+              socket.on('error', () => {
+                const code = connected ? 'PI_SDK_RUNTIME_FAILED' : 'PI_SDK_QUEUE_NOT_RUNNING';
+                process.stdout.write(JSON.stringify({success:false,error:{code}}) + '\\n');
+              });
+            `,
+            ],
+            stdin: JSON.stringify({
+              kind: job.kind,
+              signature: job.signature,
+              statePath: job.statePath,
+              cwd: job.cwd,
+              runId: id,
+              control: controlPayload,
+            }),
+            timeoutMs: 15_000,
+            maxStdoutBytes: 4 * 1024 * 1024,
+            signal: options.signal,
+          }).catch(() => {
+            throw new AgentMessageQueueError("AGENT_QUEUE_FAILED", 502);
+          });
+          const response = JSON.parse(output.trim());
+          if (!response.success)
+            throw new AgentMessageQueueError(
+              response.error?.code === "PI_SDK_QUEUE_INVALID"
+                ? "AGENT_QUEUE_INVALID"
+                : response.error?.code === "PI_SDK_QUEUE_FULL"
+                  ? "AGENT_QUEUE_FULL"
+                  : response.error?.code === "PI_SDK_QUEUE_NOT_RUNNING"
+                    ? "AGENT_QUEUE_NOT_RUNNING"
+                    : "AGENT_QUEUE_FAILED",
+              response.error?.code === "PI_SDK_QUEUE_INVALID"
+                ? 400
+                : response.error?.code === "PI_SDK_QUEUE_FULL"
+                  ? 429
+                  : response.error?.code === "PI_SDK_QUEUE_NOT_RUNNING"
+                    ? 409
+                    : 502,
+            );
+          const result = response.result as QueueResult;
+          if (receiptKey) accepted.set(receiptKey, result);
+          else if (clearReceipts) accepted.clear();
+          return result;
+        });
+        pending = operation.then(
+          () => {},
+          () => {},
+        );
+        return operation;
+      };
       unregisterQueue = registerAgentMessageQueue({
         ...queueControl,
-        send: (message) => {
-          const operation = pending.then(async () => {
-            await queueControl.authorize();
-            const receipt = message ? accepted.get(message.id) : undefined;
-            if (receipt) return receipt;
-            const output = await runTrackedDockerExec({
-              container: exec.container,
-              workdir: exec.workdir,
-              executable: "node",
-              args: [
-                SANDBOX_NODE_FLAG,
-                "-e",
-                `
-                const {createConnection} = require('node:net');
-                const {createHash} = require('node:crypto');
-                const job = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-                const path = '/tmp/toolplane-runtime-' + createHash('sha256').update(job.statePath).digest('hex').slice(0,32) + '.sock';
-                const socket = createConnection(path);
-                let connected = false;
-                socket.on('connect', () => { connected = true; socket.write(JSON.stringify(job) + '\\n'); });
-                socket.on('data', chunk => process.stdout.write(chunk));
-                socket.on('error', () => {
-                  const code = connected ? 'PI_SDK_RUNTIME_FAILED' : 'PI_SDK_QUEUE_NOT_RUNNING';
-                  process.stdout.write(JSON.stringify({success:false,error:{code}}) + '\\n');
-                });
-              `,
-              ],
-              stdin: JSON.stringify({
-                kind: job.kind,
-                signature: job.signature,
-                statePath: job.statePath,
-                cwd: job.cwd,
-                runId: id,
-                control: message
-                  ? {
-                      type: message.mode,
-                      message: message.text,
-                      messageId: message.id,
-                      deduplicate: message.deduplicate,
-                    }
-                  : { type: "clear_queue" },
-              }),
-              timeoutMs: 15_000,
-              maxStdoutBytes: 4 * 1024 * 1024,
-              signal: options.signal,
-            }).catch(() => {
-              throw new AgentMessageQueueError("AGENT_QUEUE_FAILED", 502);
-            });
-            const response = JSON.parse(output.trim());
-            if (!response.success)
-              throw new AgentMessageQueueError(
-                response.error?.code === "PI_SDK_QUEUE_INVALID"
-                  ? "AGENT_QUEUE_INVALID"
-                  : response.error?.code === "PI_SDK_QUEUE_FULL"
-                    ? "AGENT_QUEUE_FULL"
-                    : response.error?.code === "PI_SDK_QUEUE_NOT_RUNNING"
-                      ? "AGENT_QUEUE_NOT_RUNNING"
-                      : "AGENT_QUEUE_FAILED",
-                response.error?.code === "PI_SDK_QUEUE_INVALID"
-                  ? 400
-                  : response.error?.code === "PI_SDK_QUEUE_FULL"
-                    ? 429
-                    : response.error?.code === "PI_SDK_QUEUE_NOT_RUNNING"
-                      ? 409
-                      : 502,
-              );
-            const result = response.result as QueueResult;
-            if (message?.deduplicate) accepted.set(message.id, result);
-            else if (!message) accepted.clear();
-            return result;
-          });
-          pending = operation.then(
-            () => {},
-            () => {},
-          );
-          return operation;
-        },
+        send: (message) =>
+          dispatchSocketControl(
+            message
+              ? {
+                  type: message.mode,
+                  message: message.text,
+                  messageId: message.id,
+                  deduplicate: message.deduplicate,
+                }
+              : { type: "clear_queue" },
+            message?.deduplicate ? message.id : undefined,
+            !message,
+          ),
+        mutate: (mutation) =>
+          dispatchSocketControl(
+            mutation.action === "remove"
+              ? { type: "remove_queued", targetId: mutation.targetId }
+              : mutation.action === "edit"
+                ? {
+                    type: "edit_queued",
+                    targetId: mutation.targetId,
+                    message: mutation.text,
+                  }
+                : { type: "promote_queued", targetId: mutation.targetId },
+          ),
       });
     }
     return await runTrackedDockerExec({

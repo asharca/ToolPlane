@@ -71,7 +71,7 @@ describe("Work attachments", () => {
     expect(mocks.copy).not.toHaveBeenCalled();
   });
 
-  it("copies a caller-owned draft into the selected sandbox directory", async () => {
+  it("records the draft path for admission without writing attachments into the template", async () => {
     await expect(
       prepareWorkAttachments({
         workspaceId: "workspace-1",
@@ -89,14 +89,7 @@ describe("Work attachments", () => {
           "/workspace/projects/app/.toolplane/attachments/attachment-1/notes.txt",
       },
     ]);
-    expect(mocks.copy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: "workspace-1",
-        destinationVolume: "volume-sandbox-1",
-        destinationPath:
-          "projects/app/.toolplane/attachments/attachment-1/notes.txt",
-      }),
-    );
+    expect(mocks.copy).not.toHaveBeenCalled();
   });
 
   it("does not claim an attachment already owned by another conversation", async () => {

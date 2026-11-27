@@ -38,7 +38,7 @@ import {
 } from "@/lib/agents/session-paths";
 
 describe("sandbox Agent runtime helpers", () => {
-  it("isolates conversation cwd, writable state and revision resources while retaining one fixed installation", () => {
+  it("resolves native paths inside the session volume and pins revision resources", () => {
     const first = { conversationId: "session/a" };
     const second = { conversationId: "session_a" };
     const firstRoot = agentSessionWorkspaceRoot(first);

@@ -6,10 +6,12 @@ import {
   readHistoricalSandboxVolume,
   sandboxVolumeName,
 } from "@/lib/sandboxes/runtime";
+import { agentSessionWorkspaceRoot } from "./session-paths";
 
 export type HistoricalSandboxFileSource = {
   id: string;
   kind: string;
+  config?: Prisma.JsonValue | null;
   deployment: { installCfg: Prisma.JsonValue | null };
 };
 const requestSchema = z.object({
@@ -24,11 +26,24 @@ const requestSchema = z.object({
   }),
 });
 
+export function archivedSandbox(sandbox?: HistoricalSandboxFileSource | null) {
+  const config = sandbox?.config;
+  return (
+    !!config &&
+    typeof config === "object" &&
+    !Array.isArray(config) &&
+    (config.readOnly === true ||
+      config.migrationArchive === true ||
+      config.scope === "agent")
+  );
+}
+
 /** Retained volumes are mounted read-only in an offline helper, never an old Agent runtime. */
 export async function serveHistoricalSandboxFiles(
   req: Request,
   path: string[],
   sandbox: HistoricalSandboxFileSource | null | undefined,
+  conversationId?: string,
 ): Promise<Response> {
   if (req.method !== "POST" || path.length !== 1 || path[0] !== "rpc")
     return Response.json(
@@ -65,6 +80,16 @@ export async function serveHistoricalSandboxFiles(
     const result = await readHistoricalSandboxVolume(volumeName, {
       operation: rpc.params.name,
       path: rpc.params.arguments.path,
+      ...(sandbox.config &&
+      typeof sandbox.config === "object" &&
+      !Array.isArray(sandbox.config) &&
+      ["agent", "session"].includes(String(sandbox.config.scope))
+        ? {
+            sessionDirectory: agentSessionWorkspaceRoot({
+              conversationId,
+            }).slice("/workspace/".length),
+          }
+        : {}),
       ...(config &&
       typeof config === "object" &&
       !Array.isArray(config) &&

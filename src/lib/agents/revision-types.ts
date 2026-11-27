@@ -56,13 +56,16 @@ const PiEnvironmentSnapshotSchema = sandboxDefinitionSchema
       })
       .strict()
       .nullable(),
+    // Historical revisions pinned sandbox limits; CPU and memory now come from
+    // the instance setting when the sandbox starts.
     resourceLimits: z
       .object({
         memoryBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
         cpus: z.number().finite().positive(),
         pidsLimit: z.number().int().positive(),
       })
-      .strict(),
+      .strict()
+      .optional(),
     credentialReferences: z
       .array(
         z

@@ -244,10 +244,6 @@ async function registerNodeOwned() {
         idleRunning = false;
       }
     };
-    const firstIdleStop = setTimeout(() => {
-      void stopIdleRuntimes();
-    }, 60_000);
-    firstIdleStop.unref?.();
     g.__agentConversationMaintenanceTimer = setInterval(() => {
       void stopIdleRuntimes();
     }, 60_000);

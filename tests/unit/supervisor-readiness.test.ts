@@ -18,11 +18,14 @@ import {
 } from "vitest";
 import type * as SupervisorModule from "@/lib/process/supervisor";
 import type { DeploymentRuntimeLogChunk } from "@/lib/process/supervisor";
+import type * as SandboxRuntimeModule from "@/lib/sandboxes/runtime";
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   updateDeployment: vi.fn(),
   findWorkspace: vi.fn(),
+  findSandbox: vi.fn(),
+  dockerRuntimeRegistered: vi.fn(),
   ensureConnectorBroker: vi.fn(),
   materializeDeploymentConfigVolume: vi.fn(),
   removeDeploymentContainer: vi.fn(),
@@ -40,6 +43,7 @@ vi.mock("@/lib/db", () => ({
   db: {
     deployment: { update: mocks.updateDeployment },
     workspace: { findFirst: mocks.findWorkspace },
+    sandbox: { findFirst: mocks.findSandbox },
   },
 }));
 vi.mock("@/lib/observability/events", () => ({
@@ -49,9 +53,19 @@ vi.mock("@/lib/observability/events", () => ({
 vi.mock("@/lib/sandboxes/connector-broker", () => ({
   ensureConnectorBroker: mocks.ensureConnectorBroker,
 }));
+vi.mock("@/lib/sandboxes/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof SandboxRuntimeModule>()),
+  dockerRuntimeRegistered: mocks.dockerRuntimeRegistered,
+}));
 vi.mock("@/lib/admin/settings", () => ({
   resolveMcpStartupTimeoutSettings: mocks.resolveMcpStartupTimeoutSettings,
   resolvePrivateHostsSettings: mocks.resolvePrivateHostsSettings,
+  getSandboxResourceSettings: async () => ({ cpus: 8, memoryGiB: 16 }),
+  sandboxResourceLimits: () => ({
+    cpus: 8,
+    memoryBytes: 16 * 1024 ** 3,
+    pidsLimit: 4096,
+  }),
 }));
 
 // Bridge launch tests exercise supervisor lifecycle behavior, not Docker volume
@@ -173,6 +187,8 @@ beforeEach(() => {
   mocks.spawn.mockReset();
   mocks.updateDeployment.mockReset().mockResolvedValue({});
   mocks.findWorkspace.mockReset().mockResolvedValue({ id: "workspace-active" });
+  mocks.findSandbox.mockReset();
+  mocks.dockerRuntimeRegistered.mockReset();
   mocks.ensureConnectorBroker.mockReset().mockResolvedValue({
     port: 9322,
     internalUrl: "http://127.0.0.1:9322",
@@ -801,6 +817,62 @@ describe("supervisor readiness races", () => {
     expect(mocks.updateDeployment.mock.calls.at(-1)?.[0].data.status).toBe(
       "error",
     );
+  });
+
+  it.each([
+    { managed: true, runtime: "runsc" },
+    { managed: false, runtime: undefined },
+  ])(
+    "selects the Docker bridge runtime for managed=$managed",
+    async ({ managed, runtime }) => {
+      mocks.findSandbox.mockResolvedValue({
+        config: managed
+          ? { managedBy: "agent-conversation", scope: "session" }
+          : {},
+      });
+      mocks.dockerRuntimeRegistered.mockResolvedValue(true);
+      mocks.spawn.mockReturnValue(createChild());
+      await supervisor.startProcess(
+        "runtime-policy",
+        {
+          kind: "sandbox",
+          name: "Sandbox",
+          sandboxId: "sandbox",
+          sandboxKind: "docker",
+          network: "isolated",
+          env: {},
+        },
+        { awaitReady: false },
+      );
+      expect(mocks.spawn.mock.calls[0]?.[2].env.SANDBOX_OCI_RUNTIME).toBe(
+        runtime,
+      );
+      if (managed)
+        expect(mocks.dockerRuntimeRegistered).toHaveBeenCalledWith("runsc");
+      else expect(mocks.dockerRuntimeRegistered).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses to launch an Agent sandbox when runsc is unregistered", async () => {
+    mocks.findSandbox.mockResolvedValue({
+      config: { managedBy: "agent-conversation", scope: "session" },
+    });
+    mocks.dockerRuntimeRegistered.mockResolvedValue(false);
+    await expect(
+      supervisor.startProcess(
+        "missing-runsc",
+        {
+          kind: "sandbox",
+          name: "Sandbox",
+          sandboxId: "sandbox",
+          sandboxKind: "docker",
+          network: "none",
+          env: {},
+        },
+        { awaitReady: false },
+      ),
+    ).rejects.toThrow("runsc");
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it("injects a stable container name into managed Docker bridge launches", async () => {

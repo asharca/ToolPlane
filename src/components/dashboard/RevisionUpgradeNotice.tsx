@@ -138,9 +138,7 @@ export function RevisionUpgradeNotice({
       ) : null}
       {error ? (
         <p role="alert" className="mt-2 text-destructive">
-          {error === "AGENT_SHARED_ENVIRONMENT_CONFLICT"
-            ? t("sharedEnvironmentConflict")
-            : error}
+          {error}
         </p>
       ) : null}
     </div>

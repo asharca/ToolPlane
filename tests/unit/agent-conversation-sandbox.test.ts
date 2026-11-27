@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentSessionWorkspaceRoot } from "@/lib/agents/session-paths";
-import * as sandboxRuntime from "@/lib/agents/sandbox-runtime";
 import { withSandboxExecutionLease } from "@/lib/agents/sandbox-execution-gate";
 const mocks = vi.hoisted(() => ({
   agent: vi.fn(),
@@ -40,8 +39,11 @@ const mocks = vi.hoisted(() => ({
   work: vi.fn(),
   updateWork: vi.fn(),
   hydrate: vi.fn(),
-  stopHost: vi.fn(),
-  removeWorkspace: vi.fn(),
+  checkpoint: vi.fn(),
+  saveCheckpoint: vi.fn(),
+  capture: vi.fn(),
+  restore: vi.fn(),
+  detach: vi.fn(),
   setting: vi.fn(),
   agentBusy: vi.fn(),
   deleteConversations: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock("@/lib/db", () => {
       findFirst: mocks.conversation,
       findMany: mocks.conversationFindMany,
       update: mocks.updateConversation,
+      updateMany: mocks.detach,
       deleteMany: mocks.deleteConversations,
     },
     a2AContext: {
@@ -70,12 +73,18 @@ vi.mock("@/lib/db", () => {
     },
     workSession: { findFirst: mocks.work, updateMany: mocks.updateWork },
     piSessionPackageSet: { updateMany: vi.fn() },
+    piSessionCheckpoint: {
+      findUnique: mocks.checkpoint,
+      upsert: mocks.saveCheckpoint,
+      delete: vi.fn(),
+    },
     sandbox: {
       findFirst: mocks.sandbox,
       findMany: mocks.sandboxFindMany,
       create: mocks.createSandbox,
       findFirstOrThrow: mocks.loadSandbox,
       update: mocks.updateSandbox,
+      updateMany: vi.fn(),
     },
     deployment: {
       findUniqueOrThrow: mocks.deployment,
@@ -115,14 +124,26 @@ vi.mock("@/lib/sandboxes/runtime", () => ({
   digestDockerVolume: mocks.digest,
   stopDockerSandboxContainer: mocks.stopContainer,
   removeDockerSandboxRuntimeStrict: mocks.removeRuntime,
-  removeDockerSessionWorkspace: mocks.removeWorkspace,
+  capturePiSessionState: mocks.capture,
+  restorePiSessionState: mocks.restore,
   removeDockerVolumeStrict: vi.fn(),
   sandboxVolumeName: (id: string) => `volume-${id}`,
 }));
-vi.mock("@/lib/agents/agent-execution-gate", () => ({
-  agentExecutionBusy: mocks.agentBusy,
-  withAgentMaintenanceLease: (_id: string, fn: () => Promise<unknown>) => fn(),
-}));
+vi.mock("@/lib/agents/agent-execution-gate", () => {
+  class AgentExecutionBusyError extends Error {}
+  return {
+    AgentExecutionBusyError,
+    withAgentExecutionLease: async (
+      _scope: unknown,
+      fn: () => Promise<unknown>,
+    ) => {
+      if (mocks.agentBusy()) throw new AgentExecutionBusyError();
+      return fn();
+    },
+    withAgentMaintenanceLease: (_id: string, fn: () => Promise<unknown>) =>
+      fn(),
+  };
+});
 import {
   deleteAgentConversationSandboxes,
   ensureAgentConversationSandbox,
@@ -182,9 +203,12 @@ const sandbox = {
   workspaceId: "workspace",
   kind: "docker",
   deploymentId: "deployment",
+  lastActiveAt: new Date(Date.now() - 60 * 60_000),
   config: {
     managedBy: "agent-conversation",
-    scope: "agent",
+    scope: "session",
+    ownerKind: "conversation",
+    ownerId: "conversation",
     agentId: "agent",
     sourceSandboxId: "source",
     agentRevisionId: "revision-1",
@@ -222,11 +246,7 @@ describe("durable conversation sandbox bindings", () => {
     sandboxAccesses.clear();
     frozenSandboxes.clear();
     mocks.liveStatus.mockReturnValue(null);
-    mocks.stopHost.mockResolvedValue(undefined);
-    mocks.removeWorkspace.mockResolvedValue(undefined);
-    vi.spyOn(sandboxRuntime, "stopAgentSessionRuntime").mockImplementation(
-      mocks.stopHost,
-    );
+    mocks.checkpoint.mockResolvedValue(null);
     mocks.context.mockResolvedValue(null);
     mocks.work.mockResolvedValue(null);
     mocks.copy.mockResolvedValue(undefined);
@@ -422,9 +442,9 @@ describe("durable conversation sandbox bindings", () => {
     expect(mocks.stopContainer).toHaveBeenCalledWith(candidate.id);
   });
 
-  it("finishes deleting runtime and owners even when auto-stop is disabled", async () => {
+  it("finishes a checkpointed reclaim without deleting conversation or context history", async () => {
     const candidate = idleSandbox();
-    candidate.deployment.status = "deleting";
+    candidate.deployment.status = "reclaiming";
     mocks.sandboxFindMany.mockResolvedValue([candidate]);
     mocks.sandbox.mockResolvedValue(candidate);
     mocks.setting.mockResolvedValue({ value: '{"enabled":false}' });
@@ -433,8 +453,9 @@ describe("durable conversation sandbox bindings", () => {
       candidate.id,
       "volume-isolated",
     );
-    expect(mocks.deleteConversations).toHaveBeenCalled();
-    expect(mocks.deleteContexts).toHaveBeenCalled();
+    expect(mocks.deleteConversations).not.toHaveBeenCalled();
+    expect(mocks.deleteContexts).not.toHaveBeenCalled();
+    expect(mocks.capture).not.toHaveBeenCalled();
     expect(mocks.deleteDeployment).toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -699,7 +720,6 @@ describe("durable conversation sandbox bindings", () => {
         sourceRef: revision.config.environment.image,
         installCfg: expect.objectContaining({
           image: revision.config.environment.image,
-          resourceLimits: revision.config.environment.resourceLimits,
           piVersion: "1.5.2",
         }),
       }),
@@ -736,7 +756,7 @@ describe("durable conversation sandbox bindings", () => {
     const release = beginAgentConversationSandboxAccess("isolated");
     try {
       await expect(ensureAgentConversationSandbox(input)).rejects.toThrow(
-        "AGENT_SHARED_ENVIRONMENT_CONFLICT",
+        "revision does not match",
       );
       expect(mocks.start).not.toHaveBeenCalled();
       expect(mocks.copy).not.toHaveBeenCalled();
@@ -827,41 +847,36 @@ describe("durable conversation sandbox bindings", () => {
     );
     expect(mocks.start).not.toHaveBeenCalled();
   });
-  it("deleting one conversation never deletes its shared sandbox or other sessions", async () => {
+  it("deletes only the dedicated runtime before deleting its conversation", async () => {
+    mocks.sandbox.mockResolvedValue(idleSandbox());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ active: 0 })),
+    );
     const cleanup = vi.fn();
     await deleteAgentConversationSandboxes(input, cleanup);
     expect(cleanup).toHaveBeenCalledOnce();
-    expect(mocks.stopHost).toHaveBeenCalledWith({
-      workspaceId: input.workspaceId,
-      agentId: input.agentId,
-      sandboxId: sandbox.id,
-      conversationId: input.conversationId,
-    });
-    expect(mocks.removeWorkspace).toHaveBeenCalledWith(
+    expect(mocks.removeRuntime).toHaveBeenCalledWith(
+      sandbox.id,
       "volume-isolated",
-      workspaceRoot.slice("/workspace/".length),
     );
-    expect(mocks.removeRuntime).not.toHaveBeenCalled();
-    expect(mocks.kill).not.toHaveBeenCalled();
-    expect(mocks.updateDeployment).not.toHaveBeenCalled();
+    expect(mocks.deleteContexts).not.toHaveBeenCalled();
     expect(mocks.updateConversation).not.toHaveBeenCalled();
   });
   it("retains deletion intent and its conversation when scoped cleanup fails", async () => {
     const cleanup = vi.fn();
-    mocks.removeWorkspace.mockRejectedValue(new Error("volume busy"));
+    const candidate = { ...idleSandbox(), deployment: sandbox.deployment };
+    mocks.sandbox.mockResolvedValue(candidate);
+    mocks.removeRuntime.mockRejectedValueOnce(new Error("volume busy"));
     await expect(
       deleteAgentConversationSandboxes(input, cleanup),
     ).rejects.toThrow("volume busy");
     expect(cleanup).not.toHaveBeenCalled();
-    expect(mocks.updateSandbox).toHaveBeenCalledWith({
-      where: { id: sandbox.id },
-      data: {
-        config: expect.objectContaining({
-          pendingWorkspaceDeletes: [input.conversationId],
-        }),
-      },
+    expect(mocks.updateDeployment).toHaveBeenCalledWith({
+      where: { id: sandbox.deploymentId },
+      data: { status: "deleting" },
     });
-    expect(mocks.removeRuntime).not.toHaveBeenCalled();
+    expect(mocks.deleteDeployment).not.toHaveBeenCalled();
   });
   it("preserves a pinned session when the mutable source template is reassigned", async () => {
     mocks.agent.mockResolvedValue({
@@ -898,7 +913,17 @@ describe("durable conversation sandbox bindings", () => {
       findAgentConversationSandbox({ ...input, cleanup: true }),
     ).rejects.toThrow("binding is invalid");
   });
-  it("shares one Agent environment across concurrently admitted conversations with distinct workspaces", async () => {
+  it("allocates distinct volumes for concurrent conversations of one Agent", async () => {
+    mocks.sandbox.mockResolvedValue(null);
+    mocks.loadSandbox.mockImplementation(async ({ where }) => {
+      const created = mocks.createSandbox.mock.calls.find(
+        ([{ data }]) => data.id === where.id,
+      )?.[0].data;
+      return {
+        ...created,
+        deployment: { id: "deployment", status: "copying" },
+      };
+    });
     mocks.conversation.mockImplementation(async ({ where }) => ({
       id: where.id,
       sandboxId: null,
@@ -909,10 +934,10 @@ describe("durable conversation sandbox bindings", () => {
       ensureAgentConversationSandbox(input),
       ensureAgentConversationSandbox({ ...input, conversationId: "second" }),
     ]);
-    expect(first.sandboxId).toBe(second.sandboxId);
+    expect(first.sandboxId).not.toBe(second.sandboxId);
     expect(first.workspaceRoot).not.toBe(second.workspaceRoot);
-    expect(mocks.createSandbox).not.toHaveBeenCalled();
-    expect(mocks.createDeployment).not.toHaveBeenCalled();
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(2);
+    expect(mocks.createDeployment).toHaveBeenCalledTimes(2);
     expect(mocks.copy).toHaveBeenCalledTimes(2);
     expect(mocks.hydrate).toHaveBeenCalledTimes(2);
   });
@@ -936,13 +961,18 @@ describe("durable conversation sandbox bindings", () => {
     });
     expect(mocks.copy).not.toHaveBeenCalled();
   });
-  it("copies all legacy workspace and native files before atomically rebinding and archiving the source", async () => {
+  it("migrates only the requesting session from the retained read-only Agent archive", async () => {
     const legacy = {
       ...sandbox,
       id: "legacy",
       deploymentId: "legacy-deployment",
       deployment: { id: "legacy-deployment", status: "stopped" },
-      config: { ...sandbox.config, scope: "conversation" },
+      config: {
+        ...sandbox.config,
+        scope: "agent",
+        readOnly: true,
+        migrationArchive: true,
+      },
     };
     mocks.sandbox.mockImplementation(async ({ where } = {}) =>
       where?.id === "legacy" ? legacy : sandbox,
@@ -966,8 +996,7 @@ describe("durable conversation sandbox bindings", () => {
       workspaceRoot.slice("/workspace/".length),
       {
         volumeName: "volume-legacy",
-        checksum: "b".repeat(64),
-        sourceSandboxId: "legacy",
+        directory: workspaceRoot.slice("/workspace/".length),
       },
     );
     expect(mocks.updateWork).toHaveBeenCalledWith({
@@ -978,18 +1007,11 @@ describe("durable conversation sandbox bindings", () => {
       },
       data: { sandboxId: "isolated" },
     });
-    expect(mocks.updateSandbox).toHaveBeenCalledWith({
-      where: { id: "legacy" },
-      data: {
-        config: expect.objectContaining({
-          readOnly: true,
-          migrationArchive: true,
-          migratedToSandboxId: "isolated",
-        }),
-      },
-    });
+    expect(mocks.updateSandbox).not.toHaveBeenCalled();
     expect(mocks.removeRuntime).not.toHaveBeenCalled();
-    expect(mocks.hydrate).not.toHaveBeenCalled();
+    expect(mocks.hydrate).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: input.conversationId }),
+    );
   });
   it("leaves legacy history and mappings untouched when migration fails", async () => {
     const legacy = {
@@ -1016,30 +1038,43 @@ describe("durable conversation sandbox bindings", () => {
     expect(mocks.removeRuntime).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
-  it("rejects incompatible shared environment pins without copying or mutating credentials", async () => {
-    mocks.sandbox.mockResolvedValue({
-      ...sandbox,
-      config: { ...sandbox.config, agentRevisionId: "environment-owner" },
+  it("checkpoints before reclaim and restores the checkpoint on next provisioning", async () => {
+    const candidate = {
+      ...idleSandbox(),
+      deployment: sandbox.deployment,
+      lastActiveAt: new Date(0),
+    };
+    mocks.sandboxFindMany.mockResolvedValue([candidate]);
+    mocks.sandbox.mockResolvedValue(candidate);
+    const archive = Buffer.from("native-session-state");
+    mocks.capture.mockResolvedValue(archive);
+    await stopIdleAgentConversationSandboxes();
+    expect(mocks.saveCheckpoint.mock.calls[0][0].create).toEqual({
+      conversationId: input.conversationId,
+      archive,
     });
-    mocks.revision.mockImplementation(async ({ where }) =>
-      where.id === "environment-owner"
-        ? {
-            ...revision,
-            id: "environment-owner",
-            config: {
-              ...revision.config,
-              environment: { ...revision.config.environment, network: "none" },
-            },
-          }
-        : revision,
+    expect(mocks.saveCheckpoint.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.removeRuntime.mock.invocationCallOrder[0],
     );
-    await expect(ensureAgentConversationSandbox(input)).rejects.toThrow(
-      "AGENT_SHARED_ENVIRONMENT_CONFLICT",
+    expect(mocks.deleteConversations).not.toHaveBeenCalled();
+    expect(mocks.deleteContexts).not.toHaveBeenCalled();
+    mocks.checkpoint.mockResolvedValue({ id: "checkpoint", archive });
+    mocks.conversation.mockResolvedValue({
+      id: input.conversationId,
+      sandboxId: null,
+      agentRevisionId: revision.id,
+    });
+    mocks.sandbox.mockResolvedValue(null);
+    const fresh = await ensureAgentConversationSandbox(input);
+    expect(fresh.sandboxId).not.toBe(candidate.id);
+    expect(mocks.restore).toHaveBeenCalledWith(
+      `volume-${fresh.sandboxId}`,
+      expect.stringContaining(workspaceRoot),
+      archive,
     );
-    expect(mocks.updateSandbox).not.toHaveBeenCalled();
-    expect(mocks.updateDeployment).not.toHaveBeenCalled();
-    expect(mocks.copy).not.toHaveBeenCalled();
-    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.restore.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.start.mock.invocationCallOrder[0],
+    );
   });
   it.each([true, false])(
     "retains read-only migration archives during idle maintenance (enabled=%s)",

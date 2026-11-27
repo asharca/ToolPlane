@@ -45,7 +45,11 @@ export const GET = withRequestLogging(
             agentId: agent.id,
             conversationId: session.conversationId,
           });
-          const sandbox = bound ?? (session.readOnly ? session.sandbox : null);
+          const sandbox =
+            bound ??
+            (session.readOnly && session.sandbox
+              ? { ...session.sandbox, readOnly: true }
+              : null);
           return { ...session, sandboxId: sandbox?.id ?? null, sandbox };
         }),
       ),

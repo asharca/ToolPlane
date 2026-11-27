@@ -114,11 +114,6 @@ export const POST = withRequestLogging(
         return Response.json({ error: "failed" }, { status: 502 });
       }
     }
-    if (!work.sandbox)
-      return Response.json(
-        { error: "Work sandbox not found" },
-        { status: 409 },
-      );
     const release = acquireConversationOperation(work.conversationId);
     if (!release)
       return Response.json(
@@ -130,7 +125,7 @@ export const POST = withRequestLogging(
       const attachments = await prepareWorkAttachments({
         workspaceId: work.workspaceId,
         userId: user.id,
-        sandboxId: work.sandbox.id,
+        sandboxId: work.conversation.sandboxId,
         workingDirectory: workSessionWorkingDirectory(work.runtimeSnapshot),
         attachmentIds: body.attachmentIds,
         conversationId: work.conversationId,

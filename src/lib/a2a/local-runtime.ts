@@ -57,7 +57,8 @@ export async function assertLocalTaskLease(token: LocalTaskLeaseSubject) {
     grant.ancestorTaskIds.length === 0 ? grant.entryPolicy : "delegation",
     grant.agentRevisionId,
   );
-  if (mapped?.sandboxId !== token.sandboxId) throw new TaskNotFoundError();
+  if (!mapped || mapped.readOnly || mapped.sandboxId !== token.sandboxId)
+    throw new TaskNotFoundError();
   return { row, grant, target };
 }
 

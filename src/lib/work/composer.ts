@@ -101,18 +101,22 @@ async function sandboxForComposer(
   });
   if (!sandbox) throw new ComposerRequestError(404, "Sandbox not found.");
   const config = sandbox.config;
-  const shared =
-    config &&
-    typeof config === "object" &&
-    !Array.isArray(config) &&
-    config.scope === "agent";
-  if (shared && config.agentId !== agent.id)
+  if (
+    !config ||
+    typeof config !== "object" ||
+    Array.isArray(config) ||
+    config.readOnly === true ||
+    config.scope !== "session" ||
+    config.agentId !== agent.id ||
+    config.ownerKind !== "conversation" ||
+    config.ownerId !== context.conversationId
+  )
     throw new ComposerRequestError(404, "Session sandbox not found.");
   return {
     ...sandbox,
-    workspaceRoot: shared
-      ? agentSessionWorkspaceRoot({ conversationId: context.conversationId })
-      : "/workspace",
+    workspaceRoot: agentSessionWorkspaceRoot({
+      conversationId: context.conversationId,
+    }),
   };
 }
 

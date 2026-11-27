@@ -24,6 +24,11 @@ export class AgentMessageQueueError extends Error {
     super(code);
   }
 }
+export type QueueItemMutation =
+  | { action: "remove"; targetId: string }
+  | { action: "edit"; targetId: string; text: string }
+  | { action: "send_now"; targetId: string };
+
 export type QueueControl = {
   workspaceId: string;
   agentId: string;
@@ -36,6 +41,7 @@ export type QueueControl = {
   send: (
     message: (QueuedAgentMessage & { deduplicate?: boolean }) | null,
   ) => Promise<QueueResult>;
+  mutate?: (mutation: QueueItemMutation) => Promise<QueueResult>;
 };
 const globalQueue = globalThis as typeof globalThis & {
   __agentMessageQueues?: Map<string, QueueControl>;
@@ -56,7 +62,7 @@ export async function updateAgentMessageQueue(input: {
   agentId: string;
   conversationId: string;
   actorId: string;
-  message: Omit<QueuedAgentMessage, "id"> | null;
+  message: Omit<QueuedAgentMessage, "id"> | QueueItemMutation | null;
 }) {
   assertRuntimeOwner();
   const conversation = await db.conversation.findFirst({
@@ -88,6 +94,12 @@ export async function updateAgentMessageQueue(input: {
     throw new AgentMessageQueueError("AGENT_QUEUE_NOT_RUNNING");
   if (control.actorId !== input.actorId)
     throw new AgentMessageQueueError("AGENT_QUEUE_FORBIDDEN", 403);
+  if (input.message && "action" in input.message) {
+    if (!control.mutate) {
+      throw new AgentMessageQueueError("AGENT_QUEUE_NOT_RUNNING");
+    }
+    return control.mutate(input.message);
+  }
   return control.send(
     input.message ? { ...input.message, id: randomUUID() } : null,
   );

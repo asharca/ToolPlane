@@ -5,6 +5,7 @@ import { safeAttachmentFilename } from "@/lib/attachments/storage";
 import { redactText, sanitizeLog } from "@/lib/observability/redaction";
 import { decryptSecretText } from "@/lib/security/secrets";
 import { effectiveStatus } from "@/lib/process/supervisor";
+import { archivedSandbox } from "./historical-sandbox";
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import {
   beginAgentConversationSandboxAccess,
@@ -199,6 +200,23 @@ function stepMarkdown(step: ContentStep): string[] {
 }
 function blockMarkdown(block: ContentBlock): string[] {
   switch (block.kind) {
+    case "todo-list":
+      return [
+        [
+          "### Tasks",
+          ...block.todos.map((todo) => {
+            const marker =
+              todo.status === "in_progress"
+                ? "[~]"
+                : todo.status === "abandoned"
+                  ? "[-]"
+                  : todo.done || todo.status === "completed"
+                    ? "[x]"
+                    : "[ ]";
+            return `- ${marker} ${todo.text}${todo.blocker ? ` — ${todo.blocker}` : ""}`;
+          }),
+        ].join("\n"),
+      ];
     case "text":
       return [block.text];
     case "file":
@@ -339,8 +357,9 @@ export async function handleConversationExport(
       const sandbox = conversation.sandbox;
       if (
         !sandbox ||
-        effectiveStatus(sandbox.deploymentId, sandbox.deployment.status) !==
-          "running"
+        (!archivedSandbox(sandbox) &&
+          effectiveStatus(sandbox.deploymentId, sandbox.deployment.status) !==
+            "running")
       )
         return failure("SESSION_EXPORT_SANDBOX_NOT_RUNNING");
       const mapping = await findAgentConversationSandbox({
@@ -358,6 +377,9 @@ export async function handleConversationExport(
       try {
         const input = {
           sandboxId: mapping.sandboxId,
+          archivedWorkspaceRoot: mapping.readOnly
+            ? mapping.workspaceRoot
+            : undefined,
           stateRoot: sandboxRuntimeStateRoot(
             "pi-sdk",
             agentId,

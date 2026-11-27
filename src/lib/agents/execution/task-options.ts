@@ -56,6 +56,13 @@ import {
 } from "@/lib/a2a/store";
 
 const LOCAL_FILE_INSTRUCTIONS = `Files: for large MCP results use mcp_result_to_file with the authorized tool name and its unchanged arguments. It saves the complete result (up to the administrator-configured file limit) and returns only a local path; normal MCP calls are unchanged. Publish deliverable files with a2a_publish_artifact parts:[{path,mediaType}] or [{fileId}], not pasted bytes or private URLs. Never replay a tool after an unknown outcome or a result-save failure.`;
+const TASK_WORKFLOW_INSTRUCTIONS = [
+  "Task execution workflow:",
+  "- For quick questions or 1–2 step requests, respond or act directly without creating a todo list.",
+  '- For multi-step or long-running tasks (3+ distinct steps), call `todo` with `action: "plan"` upfront to list 3–8 concise, ordered steps in the user\'s language (set step 1 `status: "in_progress"` and remaining steps `"pending"`).',
+  '- Execute and verify the planned steps one by one in order. As you finish a step and begin the next, call `todo` with `action: "update"` (`updates: [{ id, status: "completed" }, { id: nextId, status: "in_progress" }]`) so the live checklist reflects actual progress; when all steps finish, mark the final step `"completed"`.',
+  "- Conclude with a concise summary after tool work completes, and place generated deliverable files in `outputs/` (or publish them via `a2a_publish_artifact`) rather than dumping large file contents ahead of your answer.",
+].join("\n");
 function workSystemPrompt(displayPath: string): string {
   return [
     "You are working in a durable multi-turn session inside an authorized sandbox.",
@@ -403,7 +410,10 @@ export async function localTaskOptions(
             ),
           )
         : undefined,
-      `This Agent shares a sandbox across conversations. Your session workspace is ${mapped.workspaceRoot}. Historical /workspace/... file references belong beneath this session workspace; do not resolve them against the shared installation root. Other conversations have separate working directories.`,
+      `Your session workspace is ${mapped.workspaceRoot}. Resolve historical /workspace/... file references beneath this directory.`,
+      !agent.disabledBuiltinTools.includes("todo")
+        ? TASK_WORKFLOW_INSTRUCTIONS
+        : undefined,
       LOCAL_FILE_INSTRUCTIONS,
       outputsInstruction(mapped.workspaceRoot),
       communicationEnabled ? instructions : undefined,

@@ -37,15 +37,13 @@ assert.equal(await installLspArtifact(digest, createReadStream(archive)), direct
 await assert.rejects(fs.stat('/workspace/.toolplane/runtime-packages'), { code: 'ENOENT' });
 await assert.rejects(installLspArtifact('f'.repeat(64), createReadStream(archive)), /LSP_ARTIFACT_INVALID/);
 const cwd = '/workspace/session';
-const sharedDir = '/workspace/shared';
 await fs.mkdir(cwd);
-await fs.mkdir(sharedDir);
 // The process starts in the image's /opt/toolplane-lsp, not the session cwd.
 assert.notEqual(process.cwd(), cwd);
 await fs.writeFile(cwd + '/tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ['*.ts'] }));
 await fs.writeFile(cwd + '/sample.ts', 'export function greet(value: number) { return value; }\nconst broken: string = greet(1);\nconst found = greet(2);\n');
 await fs.writeFile(cwd + '/sample.py', 'value: int = "oops"\n');
-globalThis[Symbol.for('toolplane.pi.host-context.v1')] = { kind: 'toolplane-sdk', platformMcp: true, lsp: { packageRoot: directory, sharedDir, cwd } };
+globalThis[Symbol.for('toolplane.pi.host-context.v1')] = { kind: 'toolplane-sdk', platformMcp: true, lsp: { packageRoot: directory, cwd } };
 const { loadExtensions } = await import('/opt/pi-sdk/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js');
 const loaded = await loadExtensions(['/tmp/optional-lsp.mjs'], cwd);
 assert.deepEqual(loaded.errors, []);

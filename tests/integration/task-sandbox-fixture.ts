@@ -39,19 +39,6 @@ export async function mapTaskSandbox(row: A2ATask) {
     : null;
   let sandboxId = context.sandboxId ?? conversation?.sandboxId;
   if (!sandboxId) {
-    const shared = await db.sandbox.findFirst({
-      where: {
-        workspaceId: grant.workspaceId,
-        AND: [
-          { config: { path: ["scope"], equals: "agent" } },
-          { config: { path: ["agentId"], equals: grant.agentId } },
-        ],
-      },
-      select: { id: true },
-    });
-    sandboxId = shared?.id;
-  }
-  if (!sandboxId) {
     const source = await db.agentSandbox.findFirstOrThrow({
       where: { agentId: grant.agentId },
       include: { sandbox: true },
@@ -81,7 +68,9 @@ export async function mapTaskSandbox(row: A2ATask) {
         network: source.sandbox.network,
         config: {
           managedBy: "agent-conversation",
-          scope: "agent",
+          scope: "session",
+          ownerKind: conversationId ? "conversation" : "context",
+          ownerId: conversationId ?? row.contextId,
           agentId: grant.agentId,
           sourceSandboxId: source.sandboxId,
           agentRevisionId: context.agentRevisionId,
@@ -90,15 +79,26 @@ export async function mapTaskSandbox(row: A2ATask) {
     });
     sandboxId = sandbox.id;
   }
-  await db.a2AContext.update({
-    where: { id: row.contextId },
-    data: { sandboxId },
-  });
-  if (conversationId)
-    await db.conversation.update({
-      where: { id: conversationId },
-      data: { sandboxId },
+  const mappedSandboxId = sandboxId;
+  await db.$transaction(async (tx) => {
+    await tx.a2AContext.update({
+      where: { id: row.contextId },
+      data: { sandboxId: mappedSandboxId },
     });
+    if (!conversationId) return;
+    await tx.conversation.update({
+      where: { id: conversationId },
+      data: { sandboxId: mappedSandboxId },
+    });
+    await tx.workSession.updateMany({
+      where: {
+        workspaceId: grant.workspaceId,
+        agentId: grant.agentId,
+        conversationId,
+      },
+      data: { sandboxId: mappedSandboxId },
+    });
+  });
   const mapping = {
     sandboxId,
     conversationId: conversationId ?? undefined,

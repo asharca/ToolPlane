@@ -183,6 +183,55 @@ describe("conversation workspace authorization and activity", () => {
     expect(m.port).not.toHaveBeenCalled();
     expect(m.begin).not.toHaveBeenCalled();
   });
+  it("reads only the archived conversation directory and rejects writes and terminals for a still-executable revision", async () => {
+    const owner = await m.agent();
+    m.agent.mockResolvedValue({
+      ...owner,
+      conversations: [
+        {
+          ...session,
+          sandbox: {
+            id: "archive",
+            kind: "docker",
+            config: { scope: "agent", readOnly: true, migrationArchive: true },
+            deployment: { installCfg: { volumeName: "archive-volume" } },
+          },
+        },
+      ],
+    });
+    const call = (name: string) =>
+      POST(
+        new Request("http://localhost/rpc", {
+          method: "POST",
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name, arguments: { path: "notes.txt" } },
+          }),
+        }),
+        context(),
+      );
+    expect((await call("read_file")).status).toBe(200);
+    expect(m.readHistorical).toHaveBeenCalledWith(
+      "archive-volume",
+      expect.objectContaining({
+        sessionDirectory: expect.stringMatching(
+          /^conversations\/conversation-[a-f0-9]{64}$/,
+        ),
+      }),
+    );
+    expect((await call("write_file")).status).toBe(410);
+    expect(
+      (
+        await GET(
+          new Request("http://localhost/terminal"),
+          context(["terminal"]),
+        )
+      ).status,
+    ).toBe(410);
+    expect(m.port).not.toHaveBeenCalled();
+  });
   it.each(["pi", "omp"])(
     "rejects historical %s terminals and mutations without opening a bridge",
     async (runtimeKind) => {

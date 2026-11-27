@@ -8,6 +8,7 @@ import {
 import type { ConnectorDisplay } from "./connector-broker";
 import { sandboxContainerName } from "./runtime";
 import { DESKTOP_SANDBOX_IMAGE } from "./images";
+import { db } from "@/lib/db";
 
 export type SandboxDisplayInfo = ConnectorDisplay;
 
@@ -47,13 +48,6 @@ function dockerEnv(): NodeJS.ProcessEnv {
 }
 
 const DESKTOP_RFB_PORT_LABEL = "io.toolplane.desktop.rfb-port";
-// Xvnc, openbox and Chromium need room beside Pi and the Agent's own commands.
-export const DESKTOP_SANDBOX_RESOURCE_LIMITS = {
-  memoryBytes: 2 * 1024 * 1024 * 1024,
-  cpus: 2,
-  pidsLimit: 512,
-};
-
 /** Image for new desktop Agents; self-hosters may point it at a mirror. */
 export function desktopSandboxImage(): string {
   return (
@@ -65,6 +59,19 @@ export async function dockerDesktopInfo(
   sandboxId: string,
 ): Promise<{ display: SandboxDisplayInfo; port: number } | null> {
   try {
+    const sandbox = await db.sandbox.findUnique({
+      where: { id: sandboxId },
+      select: { config: true },
+    });
+    const config = sandbox?.config;
+    if (
+      !sandbox ||
+      (config &&
+        typeof config === "object" &&
+        !Array.isArray(config) &&
+        config.readOnly === true)
+    )
+      return null;
     const { stdout } = await execFileAsync(
       "docker",
       [

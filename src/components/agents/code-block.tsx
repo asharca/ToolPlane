@@ -4,6 +4,7 @@
 import { Check, Copy, FileCode2, LoaderCircle } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  type CSSProperties,
   type ReactNode,
   useCallback,
   useEffect,
@@ -27,6 +28,8 @@ export interface CodeBlockProps {
   language?: AgentCodeLanguage;
   filename?: ReactNode;
   status?: CodeBlockStatus;
+  /** Show the status label after streaming completes; streaming always shows progress. */
+  showStatus?: boolean;
   showLineNumbers?: boolean;
   highlightLines?: number[];
   maxHeight?: number;
@@ -49,6 +52,7 @@ export function CodeBlock({
   language = "typescript",
   filename,
   status = "complete",
+  showStatus = false,
   showLineNumbers = true,
   highlightLines = [],
   maxHeight = 280,
@@ -64,14 +68,29 @@ export function CodeBlock({
   const copyTimer = useRef<number | undefined>(undefined);
   const [copied, setCopied] = useState(false);
   const streaming = status === "streaming";
-  const tokens = useAgentCodeTokens(code, language);
+  // A fenced block's trailing newline ends the last line; it does not start an empty one.
+  const source = useMemo(() => {
+    const normalized = code.replace(/\r\n?/g, "\n");
+    return normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  }, [code]);
+  const tokens = useAgentCodeTokens(source, language);
   const highlighted = useMemo(() => new Set(highlightLines), [highlightLines]);
-  let offset = 0;
-  const lines = code.split("\n").map((content) => {
-    const line = { content, offset };
-    offset += content.length + 1;
-    return line;
-  });
+  const lines = useMemo(() => {
+    let offset = 0;
+    return source.split("\n").map((content) => {
+      const line = { content, offset };
+      offset += content.length + 1;
+      return line;
+    });
+  }, [source]);
+  const gutterStyle = useMemo(
+    () =>
+      ({
+        gridTemplateColumns: `${Math.max(2, String(lines.length).length) + 2.5}ch minmax(0,1fr)`,
+      }) as CSSProperties,
+    [lines.length],
+  );
+  const languageLabel = displayLanguage ?? language;
 
   useEffect(
     () => () => {
@@ -100,103 +119,135 @@ export function CodeBlock({
 
   const handleCopy = useCallback(async () => {
     if (onCopy) await onCopy();
-    else await navigator.clipboard?.writeText(code);
+    else await navigator.clipboard?.writeText(source);
 
     setCopied(true);
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
-  }, [code, onCopy]);
+  }, [onCopy, source]);
 
   return (
     <div
       data-state={status}
       aria-busy={streaming}
       className={cn(
-        "w-full overflow-hidden rounded-xl bg-muted/80 text-sm",
+        "w-full overflow-hidden rounded-xl border border-foreground/[0.08] bg-muted/45 text-sm",
         className,
       )}
     >
-      <div className="flex h-10 items-center gap-2.5 px-3">
-        <FileCode2
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-muted-foreground/70"
-        />
+      <div className="flex h-9 items-center gap-2 border-b border-foreground/[0.06] bg-muted/75 pl-4 pr-2">
         {filename ? (
-          <span className="min-w-0 truncate font-mono text-xs text-foreground/80">
-            {filename}
+          <>
+            <FileCode2
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground/70"
+            />
+            <span className="min-w-0 truncate font-mono text-xs text-foreground/85">
+              {filename}
+            </span>
+            {languageLabel ? (
+              <span className="shrink-0 font-mono text-[11px] text-muted-foreground/60">
+                {languageLabel}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+            {languageLabel}
           </span>
-        ) : null}
-        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/55">
-          {displayLanguage ?? language}
-        </span>
-        <span
-          className={cn(
-            "ml-auto inline-flex shrink-0 items-center gap-1 text-[10px] font-medium",
-            streaming
-              ? "text-blue-600 dark:text-blue-400"
-              : "text-emerald-600 dark:text-emerald-400",
-          )}
-        >
-          {streaming ? (
-            <LoaderCircle className={cn("size-3", !reduce && "animate-spin")} />
-          ) : (
-            <Check className="size-3" />
-          )}
-          {streaming
-            ? (labels?.streaming ?? "Writing")
-            : (labels?.complete ?? "Ready")}
-        </span>
-        {copyable || onCopy ? (
-          <motion.button
-            type="button"
-            aria-label={
-              copied
-                ? (labels?.copied ?? "Copied")
-                : (labels?.copy ?? "Copy code")
-            }
-            title={
-              copied
-                ? (labels?.copied ?? "Copied")
-                : (labels?.copy ?? "Copy code")
-            }
-            onClick={handleCopy}
-            whileTap={reduce ? undefined : { scale: 0.9 }}
-            transition={SPRING_PRESS}
-            className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-background/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {copied ? (
-              <Check className="size-3.5" />
-            ) : (
-              <Copy className="size-3.5" />
-            )}
-          </motion.button>
-        ) : null}
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {streaming || showStatus ? (
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 text-[11px] font-medium",
+                streaming
+                  ? "text-blue-600 dark:text-blue-400"
+                  : "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {streaming ? (
+                <LoaderCircle
+                  className={cn("size-3", !reduce && "animate-spin")}
+                />
+              ) : (
+                <Check className="size-3" />
+              )}
+              {streaming
+                ? (labels?.streaming ?? "Writing")
+                : (labels?.complete ?? "Ready")}
+            </span>
+          ) : null}
+          {copyable || onCopy ? (
+            <motion.button
+              type="button"
+              aria-label={
+                copied
+                  ? (labels?.copied ?? "Copied")
+                  : (labels?.copy ?? "Copy code")
+              }
+              title={
+                copied
+                  ? (labels?.copied ?? "Copied")
+                  : (labels?.copy ?? "Copy code")
+              }
+              onClick={handleCopy}
+              whileTap={reduce ? undefined : { scale: 0.96 }}
+              transition={SPRING_PRESS}
+              className={cn(
+                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                copied
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-muted-foreground",
+              )}
+            >
+              {copied ? (
+                <Check className="size-3.5" />
+              ) : (
+                <Copy className="size-3.5" />
+              )}
+              <span>
+                {copied
+                  ? (labels?.copied ?? "Copied")
+                  : (labels?.copy ?? "Copy")}
+              </span>
+            </motion.button>
+          ) : null}
+        </div>
       </div>
 
       <div
         ref={viewportRef}
         role={streaming ? "log" : undefined}
         aria-live={streaming ? "polite" : undefined}
-        className="scrollbar-hide overflow-auto border-t border-foreground/[0.06] py-2"
+        className="overflow-auto overscroll-contain py-3"
         style={{ maxHeight }}
       >
-        <pre className="m-0 min-w-max font-mono text-xs leading-5 text-foreground/85">
+        <pre
+          data-agent-code=""
+          className={cn(
+            "m-0 font-mono text-[13px] leading-[1.6] text-foreground/90",
+            wrap ? "w-full" : "min-w-max",
+          )}
+        >
           <code>
             {lines.map((line, index) => {
               const lineNumber = index + 1;
               return (
                 <span
                   key={line.offset}
+                  style={showLineNumbers ? gutterStyle : undefined}
                   className={cn(
-                    "grid min-h-5",
-                    showLineNumbers
-                      ? "grid-cols-[2.75rem_minmax(0,1fr)]"
-                      : "grid-cols-1",
-                    highlighted.has(lineNumber) && "bg-blue-500/[0.07]",
+                    "grid min-h-[1.6em]",
+                    !showLineNumbers && "grid-cols-1",
+                    highlighted.has(lineNumber) && "bg-blue-500/[0.08]",
                   )}
                 >
                   {showLineNumbers ? (
-                    <span className="select-none pr-3 text-right tabular-nums text-muted-foreground/35">
+                    <span
+                      aria-hidden="true"
+                      className="select-none pr-4 text-right tabular-nums text-muted-foreground/40"
+                    >
                       {lineNumber}
                     </span>
                   ) : null}

@@ -10,6 +10,7 @@ import {
 } from "./pi-package-mcp";
 import { requireAgentRevision } from "./revisions";
 import { assertAgentPluginEnvReady } from "@/lib/plugins/env-store";
+import { entryConversationIds } from "./entry-kinds";
 
 export async function resolvePiSessionPackages(
   input: {
@@ -26,15 +27,6 @@ export async function resolvePiSessionPackages(
     await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id=${input.workspaceId} FOR UPDATE`;
     if (!input.conversationId && !input.contextId)
       throw new Error("PI_PACKAGE_UNAVAILABLE");
-    const conversation = input.conversationId
-      ? await tx.conversation.findFirst({
-          where: {
-            id: input.conversationId,
-            agentId: input.agentId,
-            agent: { workspaceId: input.workspaceId },
-          },
-        })
-      : null;
     const context = input.contextId
       ? await tx.a2AContext.findFirst({
           where: {
@@ -43,12 +35,30 @@ export async function resolvePiSessionPackages(
             workspaceId: input.workspaceId,
             targetKind: "local",
           },
+          include: { entryBindings: true },
         })
       : null;
+    const bound = await entryConversationIds(
+      tx,
+      input,
+      context?.entryBindings ?? [],
+    );
     if (
-      (input.conversationId && !conversation) ||
-      (input.contextId && !context)
+      bound.size > 1 ||
+      (context && input.conversationId && !bound.has(input.conversationId))
     )
+      throw new Error("PI_PACKAGE_UNAVAILABLE");
+    const conversationId = input.conversationId ?? [...bound][0];
+    const conversation = conversationId
+      ? await tx.conversation.findFirst({
+          where: {
+            id: conversationId,
+            agentId: input.agentId,
+            agent: { workspaceId: input.workspaceId },
+          },
+        })
+      : null;
+    if ((conversationId && !conversation) || (input.contextId && !context))
       throw new Error("PI_PACKAGE_UNAVAILABLE");
     if (
       conversation?.legacyRevisionUnresolved ||

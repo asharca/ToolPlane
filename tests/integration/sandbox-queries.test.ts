@@ -90,7 +90,9 @@ beforeAll(async () => {
   });
   const currentConfig = {
     managedBy: "agent-conversation",
-    scope: "agent",
+    scope: "session",
+    ownerKind: "conversation",
+    ownerId: randomUUID(),
     agentId: owner.id,
     sourceSandboxId: "revision",
   };
@@ -109,7 +111,7 @@ beforeAll(async () => {
   archivedId = (
     await createSandbox("Migrated runtime", {
       ...currentConfig,
-      scope: "conversation",
+      scope: "agent",
       readOnly: true,
       migrationArchive: true,
     })

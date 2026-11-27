@@ -17,8 +17,11 @@ import {
   Check,
   ChevronDown,
   FileOutput,
+  Flag,
   PanelLeft,
   Plus,
+  RotateCcw,
+  Settings2,
 } from "lucide-react";
 import {
   MorphPopover,
@@ -53,12 +56,18 @@ import {
 import { WorkComposer } from "./WorkComposer";
 import { ConversationExecution } from "./ConversationExecution";
 import { useLiveTaskOutput } from "./useLiveTaskOutput";
-import { LiveOutputStatus, LiveOutputView } from "./LiveOutputView";
+import { LiveOutputStatus } from "./LiveOutputView";
 import {
   AgentMessageQueueView,
   useAgentMessageQueue,
 } from "@/components/dashboard/AgentMessageQueue";
 import { A2AContextView, useA2AContexts } from "./A2AContextView";
+import {
+  ArtifactInspectorContext,
+  type SessionArtifactItem,
+} from "./ArtifactInspectorContext";
+import { getMessagingPlatform } from "@/lib/agents/platforms";
+import { projectContent } from "@/lib/conversation/content-projection";
 import { useWorkCompletionNotification } from "./useWorkCompletionNotification";
 import {
   ComposerModelSelect,
@@ -99,9 +108,11 @@ import {
 } from "@/lib/sidebar-groups";
 import { apiRequest } from "@/lib/client/api";
 import {
-  buildErrorFeedbackHref,
-  captureAndStoreErrorFeedback,
-} from "@/lib/feedback/error-capture";
+  ConversationErrorCard,
+  conversationErrorActionClassName,
+  conversationErrorSubtleActionClassName,
+} from "@/components/dashboard/ConversationErrorCard";
+import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import { WorkTranscript } from "./WorkTranscript";
 import { WorkSidebar, useWorkSidebarPreferences } from "./WorkSidebar";
 import {
@@ -195,17 +206,42 @@ export function WorkspaceWork({
     });
   }
   const [liveSelected, setLiveSelected] = useState<WorkItem | null>(null);
-  const selectionKey = requestedA2ATaskId
+  const [optimisticWorkSessionId, setOptimisticWorkSessionId] = useState<
+    string | null
+  >(null);
+  const serverSelectionKey = requestedA2ATaskId
     ? `a2a:${requestedAgentId ?? ""}:${requestedA2ATaskId}`
     : (selectedConversation?.id ?? selectedWorkSessionId);
+  const [prevServerSelectionKey, setPrevServerSelectionKey] =
+    useState(serverSelectionKey);
+  if (prevServerSelectionKey !== serverSelectionKey) {
+    setPrevServerSelectionKey(serverSelectionKey);
+    if (
+      selectedWorkSessionId === optimisticWorkSessionId ||
+      selectedConversation !== null ||
+      requestedA2ATaskId
+    ) {
+      setOptimisticWorkSessionId(null);
+    }
+  }
+  const effectiveWorkSessionId =
+    optimisticWorkSessionId ?? selectedWorkSessionId;
+  const selectionKey = optimisticWorkSessionId ?? serverSelectionKey;
   const [draftSelectionKey, setDraftSelectionKey] = useState<string | null>(
     null,
   );
   if (draftSelectionKey && draftSelectionKey !== selectionKey)
     setDraftSelectionKey(null);
-  const creatingMode = !selectionKey || draftSelectionKey === selectionKey;
-  const viewingA2A = Boolean(!creatingMode && requestedA2ATaskId);
-  const conversation = creatingMode || viewingA2A ? null : selectedConversation;
+  const creatingMode =
+    !optimisticWorkSessionId &&
+    (!selectionKey || draftSelectionKey === selectionKey);
+  const viewingA2A = Boolean(
+    !creatingMode && !optimisticWorkSessionId && requestedA2ATaskId,
+  );
+  const conversation =
+    creatingMode || viewingA2A || optimisticWorkSessionId
+      ? null
+      : selectedConversation;
   const [conversationBusy, setConversationBusy] = useState(false);
   const [mobilePane, setMobilePane] = useState<"sessions" | "work">("work");
   const [sidebarOpen, setSidebarOpen] = usePersistentBoolean(
@@ -216,9 +252,13 @@ export function WorkspaceWork({
   const selected =
     creatingMode || conversation || viewingA2A
       ? null
-      : liveSelected?.id === selectedWorkSessionId
+      : liveSelected?.id === effectiveWorkSessionId
         ? liveSelected
-        : initialSelected;
+        : ((effectiveWorkSessionId === selectedWorkSessionId
+            ? initialSelected
+            : null) ??
+          items.find((item) => item.id === effectiveWorkSessionId) ??
+          null);
   const initialAgentId =
     selectedConversation?.agentId ??
     initialSelected?.agentId ??
@@ -233,6 +273,7 @@ export function WorkspaceWork({
   const [belowEditorElement, setBelowEditorElement] =
     useState<HTMLDivElement | null>(null);
   const [followingOutput, setFollowingOutput] = useState(true);
+  const [a2aArtifacts, setA2aArtifacts] = useState<SessionArtifactItem[]>([]);
   const agent = useMemo(
     () => agents.find((item) => item.id === agentId) ?? null,
     [agents, agentId],
@@ -412,9 +453,9 @@ export function WorkspaceWork({
   activeResourceIdRef.current = activeResourceId;
 
   const refreshSelected = useCallback(async () => {
-    if (!selectedWorkSessionId || creatingMode) return false;
+    if (!effectiveWorkSessionId || creatingMode) return false;
     const result = await apiRequest<WorkItem>(
-      `/api/v1/work-sessions/${selectedWorkSessionId}`,
+      `/api/v1/work-sessions/${effectiveWorkSessionId}`,
       { cache: "no-store" },
     );
     if (!result.ok || !result.data) return false;
@@ -431,18 +472,19 @@ export function WorkspaceWork({
       current.map((item) => (item.id === next.id ? next : item)),
     );
     return true;
-  }, [creatingMode, selectedWorkSessionId]);
+  }, [creatingMode, effectiveWorkSessionId]);
 
   const messageQueue = useAgentMessageQueue({
     agentId: selected?.agentId,
     conversationId: selected?.conversationId,
     active: selectedActive,
+    readyToDispatch: selectedStatus === "running",
     onRefresh: () => {
       void refreshSelected();
     },
   });
   const stream = useWorkSessionStream({
-    selectedWorkSessionId,
+    selectedWorkSessionId: effectiveWorkSessionId,
     selectedStatus,
     creatingMode,
     selectedActive,
@@ -460,6 +502,8 @@ export function WorkspaceWork({
           agent?.ready && isExecutableAgentRuntimeKind(agent.runtimeKind),
         ));
   const describeRuntimeError = useRuntimeErrorText();
+  const { startFeedbackCapture, capturing: capturingFeedback } =
+    useFeedbackCapture();
   const composer = useWorkComposer({
     slug,
     workspaceId,
@@ -487,9 +531,60 @@ export function WorkspaceWork({
     setLiveSelected,
     setFollowingOutput,
     setDraftSelectionKey,
+    setOptimisticWorkSessionId,
     resetStream: stream.resetStream,
   });
-  const panels = useWorkspacePanels({ slug, controlSandbox, composerScope });
+  const sessionArtifacts = useMemo<SessionArtifactItem[]>(() => {
+    if (viewingA2A) return a2aArtifacts;
+    const activeMessages = activeConversationMessages(
+      conversation?.messages ?? selected?.messages ?? [],
+    );
+    const defaultAttachmentLabel = tAgents("attachment");
+    return activeMessages.flatMap((message) => {
+      if (message.role !== "assistant" || !Array.isArray(message.parts))
+        return [];
+      const projected = projectContent(message.id, message.parts, {
+        streaming: false,
+      });
+      return projected.flatMap((block) =>
+        block.kind === "file"
+          ? [
+              {
+                id: block.id,
+                name: block.filename ?? defaultAttachmentLabel,
+                ...(block.url ? { url: block.url } : {}),
+                ...(block.textContent !== undefined
+                  ? { textContent: block.textContent }
+                  : {}),
+                mimeType: block.mediaType,
+                size: block.size,
+                producer: block.producer,
+              },
+            ]
+          : [],
+      );
+    });
+  }, [
+    viewingA2A,
+    a2aArtifacts,
+    conversation?.messages,
+    selected?.messages,
+    tAgents,
+  ]);
+  const panelSessionScope = viewingA2A
+    ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
+    : creatingMode
+      ? `draft:${controlAgent?.id ?? agentId}`
+      : `session:${controlAgent?.id ?? agentId}:${conversation?.id ?? selected?.id ?? "new"}`;
+  const panels = useWorkspacePanels({
+    slug,
+    controlSandbox,
+    composerScope: viewingA2A
+      ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
+      : composerScope,
+    sessionScope: panelSessionScope,
+    artifacts: sessionArtifacts,
+  });
   const { busy, composerPending } = composer;
   const localCommand = Boolean(
     parseRuntimeCommand(composer.draft, commandRuntimeKind),
@@ -530,6 +625,90 @@ export function WorkspaceWork({
     !viewingA2A &&
     (configurationError ||
       (!selected && !conversation && agent && !agent.ready && !unappliedDraft));
+  const displayedErrorText =
+    errorMessage === "PI_MCP_TOOLS_UNAVAILABLE" && visibleError
+      ? visibleError
+      : runtimeError
+        ? runtimeError.text
+        : visibleError;
+  const isMcpToolsUnavailable =
+    runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" ||
+    workFailureCode === "PI_MCP_TOOLS_UNAVAILABLE";
+  const hasTranscriptView = Boolean(
+    selected || conversation || composer.pendingTurn,
+  );
+  const errorCard =
+    visibleError && !configurationError ? (
+      <ConversationErrorCard
+        actions={
+          <>
+            {isMcpToolsUnavailable && controlAgent ? (
+              <button
+                type="button"
+                className={conversationErrorActionClassName}
+                onClick={() =>
+                  router.push(
+                    agentSettingsHref(
+                      slug,
+                      controlAgent.id,
+                      workReturnTo,
+                      "mcp",
+                    ),
+                  )
+                }
+              >
+                <Settings2 aria-hidden="true" className="size-3.5" />
+                <span>{tAgents("configureAgent")}</span>
+              </button>
+            ) : null}
+            {storageQuotaExceeded ? <ManageFilesButton /> : null}
+            {retryableMessageId ? (
+              <button
+                type="button"
+                className={conversationErrorActionClassName}
+                onClick={() =>
+                  void composer.mutateConversationTree({
+                    kind: "retry",
+                    messageId: retryableMessageId,
+                  })
+                }
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                <span>{t("tree.retry")}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={conversationErrorSubtleActionClassName}
+              disabled={capturingFeedback}
+              onClick={() => {
+                void startFeedbackCapture({
+                  workspaceSlug: slug,
+                  category: "failure",
+                  errorText: displayedErrorText ?? "",
+                  failureCode:
+                    runtimeError?.code ?? workFailureCode ?? undefined,
+                  workSessionId: selected?.id,
+                  conversationId: conversation?.id,
+                  agentId: controlAgent?.id ?? agent?.id,
+                  agentName: controlAgent?.name ?? agent?.name,
+                  sessionTitle:
+                    conversation?.title ||
+                    selected?.title ||
+                    selected?.task ||
+                    undefined,
+                });
+              }}
+            >
+              <Flag aria-hidden="true" className="size-3" />
+              <span>{t("reportThisIssue")}</span>
+            </button>
+          </>
+        }
+      >
+        {displayedErrorText}
+      </ConversationErrorCard>
+    ) : null;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Selection changes reset the existing provisioning poll.
   useEffect(() => {
@@ -620,7 +799,8 @@ export function WorkspaceWork({
     sidebarPreferences.revealAgent(nextAgentId);
     setAgentId(nextAgentId);
     setSandboxId("");
-    setDraftSelectionKey(selectionKey);
+    setOptimisticWorkSessionId(null);
+    setDraftSelectionKey(serverSelectionKey);
     setMobilePane("work");
     composer.clearDraft();
     setWorkingDirectory(".");
@@ -666,7 +846,8 @@ export function WorkspaceWork({
         );
         setAgentId(switcherAgent?.id ?? workAgents[0]?.id ?? "");
         setSandboxId("");
-        setDraftSelectionKey(selectionKey);
+        setOptimisticWorkSessionId(null);
+        setDraftSelectionKey(serverSelectionKey);
         setMobilePane("work");
         composer.clearDraft();
         setWorkingDirectory(".");
@@ -701,10 +882,12 @@ export function WorkspaceWork({
         !event.shiftKey &&
         !event.altKey &&
         event.key.toLowerCase() === "j" &&
-        hasWorkspacePanel
+        (hasWorkspacePanel || panels.artifacts.length > 0)
       ) {
         event.preventDefault();
-        panels.togglePanel(panels.desktopPanel ?? "files");
+        panels.togglePanel(
+          panels.desktopPanel ?? (hasWorkspacePanel ? "files" : "artifacts"),
+        );
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -713,7 +896,7 @@ export function WorkspaceWork({
     composer,
     hasWorkspacePanel,
     panels,
-    selectionKey,
+    serverSelectionKey,
     setSidebarOpen,
     sidebarPreferences,
     slug,
@@ -760,807 +943,882 @@ export function WorkspaceWork({
         ? `a2a:${activeAgentId}`
         : null;
 
+  const inspectorValue = useMemo(
+    () => ({
+      selectedArtifactId: panels.selectedArtifactId,
+      openArtifact: panels.openArtifact,
+    }),
+    [panels.selectedArtifactId, panels.openArtifact],
+  );
+  const unpersistedChannelOutput =
+    observingConversation &&
+    !conversationAccessRevoked &&
+    conversationOutput &&
+    !conversationOutputPersisted
+      ? conversationOutput
+      : null;
+
   return (
     <SubagentConversationScope.Provider
       value={{ slug, agentId: controlAgent?.id ?? agentId }}
     >
-      <ChatApp
-        open={sidebarOpen}
-        onOpenChange={setSidebarOpen}
-        openMobile={mobilePane === "sessions"}
-        onOpenMobileChange={(open) => setMobilePane(open ? "sessions" : "work")}
-        className="relative flex h-full min-w-0"
-      >
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <WorkSidebar
-            slug={slug}
-            agents={agents}
-            items={items}
-            conversations={conversations}
-            a2aPages={a2a.pages}
-            a2aContext={a2a.context}
-            onLoadMoreA2A={a2a.loadMore}
-            preferences={sidebarPreferences}
-            activeAgentId={activeAgentId}
-            activeResourceId={activeResourceId}
-            activeFolderKey={activeFolderKey}
-            selectedWorkSessionId={selectedWorkSessionId}
-            conversationId={conversation?.id}
-            workReturnTo={workReturnTo}
-            onNewWork={startNewWork}
-            onNavigate={() => {
-              setDraftSelectionKey(null);
-              setMobilePane("work");
-            }}
-            onWorkSessionDeleted={removeWorkSession}
-          />
+      <ArtifactInspectorContext.Provider value={inspectorValue}>
+        <ChatApp
+          open={sidebarOpen}
+          onOpenChange={setSidebarOpen}
+          openMobile={mobilePane === "sessions"}
+          onOpenMobileChange={(open) =>
+            setMobilePane(open ? "sessions" : "work")
+          }
+          className="relative flex h-full min-w-0"
+        >
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <WorkSidebar
+              slug={slug}
+              agents={agents}
+              items={items}
+              conversations={conversations}
+              a2aPages={a2a.pages}
+              a2aContext={a2a.context}
+              onLoadMoreA2A={a2a.loadMore}
+              preferences={sidebarPreferences}
+              activeAgentId={activeAgentId}
+              activeResourceId={activeResourceId}
+              activeFolderKey={activeFolderKey}
+              selectedWorkSessionId={effectiveWorkSessionId}
+              conversationId={conversation?.id}
+              workReturnTo={workReturnTo}
+              onNewWork={startNewWork}
+              onNavigate={() => {
+                setOptimisticWorkSessionId(null);
+                setDraftSelectionKey(null);
+                setMobilePane("work");
+              }}
+              onWorkSessionDeleted={removeWorkSession}
+            />
 
-          <AnimatedSidebarInset className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-            <section
-              aria-label={t("title")}
-              className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
-            >
-              <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/50 bg-background px-3 sm:px-5">
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <ChatAppSidebarTrigger
-                    openLabel={t("showSidebar")}
-                    closeLabel={t("hideSidebar")}
-                  >
-                    <PanelLeft className="size-4" />
-                  </ChatAppSidebarTrigger>
-                  {sortedWorkAgents.length > 0 && switcherAgent ? (
-                    <MorphPopover
-                      open={agentSwitcherOpen}
-                      onOpenChange={setAgentSwitcherOpen}
+            <AnimatedSidebarInset className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
+              <section
+                aria-label={t("title")}
+                className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
+              >
+                <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/50 bg-background px-3 sm:px-5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <ChatAppSidebarTrigger
+                      openLabel={t("showSidebar")}
+                      closeLabel={t("hideSidebar")}
                     >
-                      <MorphPopoverTrigger>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          aria-label={t("switchAgent")}
-                          className="h-8 min-w-0 gap-1.5 rounded-lg px-2 text-foreground hover:bg-muted"
-                        >
-                          <Bot className="size-4 shrink-0 text-primary" />
-                          <span
-                            aria-hidden="true"
-                            title={
-                              switcherAgent.ready
+                      <PanelLeft className="size-4" />
+                    </ChatAppSidebarTrigger>
+                    {sortedWorkAgents.length > 0 && switcherAgent ? (
+                      <MorphPopover
+                        open={agentSwitcherOpen}
+                        onOpenChange={setAgentSwitcherOpen}
+                      >
+                        <MorphPopoverTrigger>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t("switchAgent")}
+                            className="h-8 min-w-0 gap-1.5 rounded-lg px-2 text-foreground hover:bg-muted"
+                          >
+                            <Bot className="size-4 shrink-0 text-primary" />
+                            <span
+                              aria-hidden="true"
+                              title={
+                                switcherAgent.ready
+                                  ? t("agentReady")
+                                  : t("agentNeedsSetup")
+                              }
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                switcherAgent.ready
+                                  ? "bg-emerald-500"
+                                  : "bg-amber-500",
+                              )}
+                            />
+                            <span className="sr-only">
+                              {switcherAgent.ready
                                 ? t("agentReady")
-                                : t("agentNeedsSetup")
-                            }
-                            className={cn(
-                              "size-1.5 shrink-0 rounded-full",
-                              switcherAgent.ready
-                                ? "bg-emerald-500"
-                                : "bg-amber-500",
-                            )}
-                          />
-                          <span className="sr-only">
-                            {switcherAgent.ready
-                              ? t("agentReady")
-                              : t("agentNeedsSetup")}
-                          </span>
-                          <span className="max-w-32 truncate text-sm font-medium sm:max-w-48">
-                            {switcherAgent.name}
-                          </span>
-                          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                        </Button>
-                      </MorphPopoverTrigger>
-                      <MorphPopoverContent
-                        side="bottom"
-                        align="start"
-                        sideOffset={6}
-                        className="z-50 w-72 max-w-[calc(100vw-2rem)] p-1.5"
-                      >
-                        <div className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
-                          {sortedWorkAgents.map((item) => {
-                            const current = item.id === switcherAgent.id;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                  setAgentSwitcherOpen(false);
-                                  startNewWork(item.id);
-                                }}
-                                className={cn(
-                                  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted/70",
-                                  current && "bg-muted/80 font-medium",
-                                )}
-                              >
-                                <span
-                                  aria-hidden="true"
+                                : t("agentNeedsSetup")}
+                            </span>
+                            <span className="max-w-32 truncate text-sm font-medium sm:max-w-48">
+                              {switcherAgent.name}
+                            </span>
+                            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                          </Button>
+                        </MorphPopoverTrigger>
+                        <MorphPopoverContent
+                          side="bottom"
+                          align="start"
+                          sideOffset={6}
+                          className="z-50 w-72 max-w-[calc(100vw-2rem)] p-1.5"
+                        >
+                          <div className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
+                            {sortedWorkAgents.map((item) => {
+                              const current = item.id === switcherAgent.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setAgentSwitcherOpen(false);
+                                    startNewWork(item.id);
+                                  }}
                                   className={cn(
-                                    "size-2 shrink-0 rounded-full",
-                                    item.ready
-                                      ? "bg-emerald-500"
-                                      : "bg-amber-500",
+                                    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted/70",
+                                    current && "bg-muted/80 font-medium",
                                   )}
-                                />
-                                <span className="sr-only">
-                                  {item.ready
-                                    ? t("agentReady")
-                                    : t("agentNeedsSetup")}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate text-foreground">
-                                    {item.name}
-                                  </div>
-                                  {item.model ? (
-                                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                                      {item.model}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                      "size-2 shrink-0 rounded-full",
+                                      item.ready
+                                        ? "bg-emerald-500"
+                                        : "bg-amber-500",
+                                    )}
+                                  />
+                                  <span className="sr-only">
+                                    {item.ready
+                                      ? t("agentReady")
+                                      : t("agentNeedsSetup")}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-foreground">
+                                      {item.name}
                                     </div>
+                                    {item.model ? (
+                                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                        {item.model}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                  {current ? (
+                                    <Check className="size-4 shrink-0 text-primary" />
                                   ) : null}
-                                </div>
-                                {current ? (
-                                  <Check className="size-4 shrink-0 text-primary" />
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="my-1 h-px bg-border" />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setAgentSwitcherOpen(false);
-                            router.push(
-                              `/app/${encodeURIComponent(slug)}/agents?create=1&returnTo=${encodeURIComponent(workReturnTo)}`,
-                            );
-                          }}
-                          className="w-full justify-start gap-2 rounded-lg text-sm"
-                        >
-                          <Plus className="size-4" />
-                          <span>{t("newAgent")}</span>
-                        </Button>
-                      </MorphPopoverContent>
-                    </MorphPopover>
-                  ) : switcherAgent ? (
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {switcherAgent.name}
-                    </span>
-                  ) : null}
-                  {viewingA2A || selected || conversation ? (
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        aria-hidden="true"
-                        className="hidden text-muted-foreground/40 sm:inline"
-                      >
-                        /
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="my-1 h-px bg-border" />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setAgentSwitcherOpen(false);
+                              router.push(
+                                `/app/${encodeURIComponent(slug)}/agents?create=1&returnTo=${encodeURIComponent(workReturnTo)}`,
+                              );
+                            }}
+                            className="w-full justify-start gap-2 rounded-lg text-sm"
+                          >
+                            <Plus className="size-4" />
+                            <span>{t("newAgent")}</span>
+                          </Button>
+                        </MorphPopoverContent>
+                      </MorphPopover>
+                    ) : switcherAgent ? (
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {switcherAgent.name}
                       </span>
-                      <p className="truncate text-sm text-muted-foreground">
-                        {viewingA2A
-                          ? t("a2a.title")
-                          : conversation?.title ||
-                            selected?.title ||
-                            selected?.task ||
-                            t("untitledSession")}
-                      </p>
-                      {channelConversation && conversation?.modelOverride ? (
-                        <span
-                          className="max-w-48 truncate rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground"
-                          title={
-                            conversation.modelOverride.providerName ?? undefined
-                          }
-                        >
-                          {tChannels("sessionModelOverride", {
-                            model: conversation.modelOverride.model,
-                          })}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {completionNotificationControl}
-                  {controlSandbox || conversationWorkspace ? (
-                    <WorkspacePanelToggles
-                      panels={panels}
-                      readOnly={sessionReadOnly}
-                    />
-                  ) : null}
-                </div>
-              </header>
-              {(selected || conversation) && sessionReadOnly ? (
-                <p
-                  role="status"
-                  className="border-b border-border px-4 py-3 text-sm text-muted-foreground"
-                >
-                  {t("sessionHistoryReadOnly")}
-                </p>
-              ) : null}
-              {selected &&
-              !sessionReadOnly &&
-              controlAgent &&
-              selected.agentRevisionVersion &&
-              controlAgent.currentRevisionVersion &&
-              selected.agentRevisionVersion <
-                controlAgent.currentRevisionVersion ? (
-                <RevisionUpgradeNotice
-                  url={`/api/v1/agents/${controlAgent.id}/conversations/${selected.conversationId}/revision`}
-                  fromVersion={selected.agentRevisionVersion}
-                  targetVersion={controlAgent.currentRevisionVersion}
-                  disabled={selectedActive || Boolean(busy) || composerPending}
-                  onUpgraded={() => {
-                    void refreshSelected();
-                    router.refresh();
-                  }}
-                />
-              ) : null}
-              {conversation &&
-              channelConversation &&
-              !sessionReadOnly &&
-              controlAgent &&
-              conversation.agentRevisionVersion &&
-              controlAgent.currentRevisionVersion &&
-              conversation.agentRevisionVersion <
-                controlAgent.currentRevisionVersion ? (
-                <RevisionUpgradeNotice
-                  url={`/api/v1/agents/${conversation.agentId}/conversations/${conversation.id}/revision`}
-                  fromVersion={conversation.agentRevisionVersion}
-                  targetVersion={controlAgent.currentRevisionVersion}
-                  disabled={
-                    conversationBusy || Boolean(busy) || composerPending
-                  }
-                  onUpgraded={() => router.refresh()}
-                />
-              ) : null}
-
-              {observingConversation ? (
-                <div className="mx-auto w-full max-w-3xl px-4 py-2 sm:px-6">
-                  <LiveOutputStatus connection={conversationLive.connection} />
-                </div>
-              ) : null}
-              {viewingA2A ? (
-                a2a.context ? (
-                  <A2AContextView
-                    key={`${slug}:${a2a.context.contextId}`}
-                    slug={slug}
-                    context={a2a.context}
-                  />
-                ) : (
-                  <div className="mx-auto w-full max-w-3xl flex-1 space-y-3 px-4 py-6 sm:px-6">
-                    <p
-                      role={
-                        a2a.selectionStatus === "loading" ? "status" : "alert"
-                      }
-                      className="text-sm text-muted-foreground"
-                    >
-                      {t(
-                        a2a.selectionStatus === "loading"
-                          ? "a2a.loading"
-                          : a2a.selectionStatus === "missing"
-                            ? "a2a.unavailable"
-                            : "a2a.loadFailed",
-                      )}
-                    </p>
-                    {a2a.selectionStatus !== "loading" ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={a2a.refreshSelection}
-                      >
-                        {t("executionRefresh")}
-                      </Button>
                     ) : null}
-                  </div>
-                )
-              ) : conversation &&
-                !sessionReadOnly &&
-                !channelConversation &&
-                controlAgent ? (
-                <AgentConversation
-                  key={conversation.id}
-                  workspaceSlug={slug}
-                  activeConversationId={conversation.id}
-                  agentId={controlAgent.id}
-                  agentName={controlAgent.name}
-                  settingsHref={agentSettingsHref(
-                    slug,
-                    controlAgent.id,
-                    workReturnTo,
-                  )}
-                  composerNotice={(
-                    setEditorText,
-                    widgetTarget,
-                    renderedActivityIds,
-                  ) => (
-                    <ConversationExecution
-                      key={`${controlAgent.id}:${conversation.id}`}
-                      endpoint={`/api/v1/agents/${encodeURIComponent(controlAgent.id)}/conversations/${encodeURIComponent(conversation.id)}/execution`}
-                      toolApprovalEndpoint={approvalEndpoint}
-                      toolApprovalParts={approvalParts}
-                      showStatus={false}
-                      showActivities={false}
-                      active={conversationBusy}
-                      onSetEditorText={setEditorText}
-                      belowEditorElement={widgetTarget}
-                      renderedActivityIds={renderedActivityIds}
-                      className="mb-3"
-                      onChange={() => router.refresh()}
-                      onOpenScreen={
-                        panels.hasScreen ? panels.openScreen : undefined
-                      }
-                      onTakeoverRequest={panels.openTakeoverScreen}
-                      onTakeoverAnswered={panels.releaseScreenControl}
-                    />
-                  )}
-                  ready={!sessionReadOnly}
-                  runtimeKind={conversation.runtimeKind ?? null}
-                  agentRevisionVersion={conversation.agentRevisionVersion}
-                  currentRevisionVersion={controlAgent.currentRevisionVersion}
-                  mcpToolsUpdated={controlAgent.mcpToolsUpdated}
-                  modelName={conversation.modelName}
-                  modelOverride={composer.modelChoice}
-                  modelPicker={
-                    <ComposerModelSelect
-                      providers={providers}
-                      defaultSelection={composer.defaultModelSelection}
-                      value={composer.modelChoice}
-                      onChange={composer.setModelChoice}
-                    />
-                  }
-                  initialMessages={
-                    conversation.messages.filter(
-                      (message) => !messageCompaction(message),
-                    ) as AgentUIMessage[]
-                  }
-                  initialReasoningEffort={
-                    conversation.reasoningEffort ?? "default"
-                  }
-                  reasoningAvailable={composer.reasoningAvailable}
-                  inheritedReasoningEffort={
-                    controlAgent.reasoningEffort ?? null
-                  }
-                  creatingConversation={false}
-                  ensureConversation={async () => conversation.id}
-                  attachmentUploadUrl={`/api/v1/workspaces/${workspaceId}/attachments`}
-                  mcpPromptApiPath={`/api/v1/agents/${controlAgent.id}/prompts`}
-                  mcpResourceApiPath={`/api/v1/agents/${controlAgent.id}/composer`}
-                  onBusyChange={setConversationBusy}
-                  onConversationChanged={() => router.refresh()}
-                />
-              ) : (
-                <MessageScroller
-                  key={selected?.id ?? conversation?.id ?? "new"}
-                  label={t("title")}
-                  data-ui="work.transcript"
-                  busy={selectedActive || Boolean(conversationOutput?.active)}
-                  followOutput={followingOutput}
-                  onFollowChange={setFollowingOutput}
-                  navigation="rail"
-                  labels={agentUi.scroller}
-                  className={
-                    selected || conversation
-                      ? "min-h-0 flex-1"
-                      : "mt-auto min-h-0 flex-none"
-                  }
-                >
-                  {selected || conversation ? (
-                    <>
-                      <WorkTranscript
-                        workspaceSlug={slug}
-                        submitterName={selected?.a2aActor?.name ?? undefined}
-                        treeActionsEnabled={Boolean(
-                          selected &&
-                            !sessionReadOnly &&
-                            selected.runtimeKind === "pi-sdk",
-                        )}
-                        treeActionsDisabled={
-                          selectedActive ||
-                          Boolean(busy) ||
-                          composerPending ||
-                          !MESSAGEABLE_STATUSES.has(selected?.status ?? "")
-                        }
-                        treeActionPending={busy === "tree"}
-                        onTreeAction={composer.mutateConversationTree}
-                        agentName={controlAgent?.name ?? t("agent")}
-                        agentId={conversation?.agentId ?? selected?.agentId}
-                        conversationId={
-                          conversation?.id ?? selected?.conversationId
-                        }
-                        modelName={
-                          conversation?.modelOverride?.model ??
-                          conversation?.modelName ??
-                          selected?.modelName ??
-                          null
-                        }
-                        messages={
-                          conversationAccessRevoked
-                            ? []
-                            : (conversation?.messages ??
-                              selected?.messages ??
-                              [])
-                        }
-                        streamText={stream.streamText}
-                        streamActivities={stream.streamActivities}
-                        streamBudgetWarning={stream.streamBudgetWarning}
-                        streamRuleTriggers={stream.streamRuleTriggers}
-                        streamStartedAt={stream.streamStartedAt}
-                        streamRuntimeKind={stream.streamRuntimeKind}
-                        streamModelName={stream.streamModelName}
-                        executionStage={stream.executionStage}
-                        sessionStartedAt={selected?.startedAt}
-                        sessionCompletedAt={selected?.completedAt}
-                        streaming={selectedActive}
-                      />
-                      {observingConversation &&
-                      !conversationAccessRevoked &&
-                      conversationOutput &&
-                      !conversationOutputPersisted ? (
-                        <div className="mx-auto w-full max-w-3xl px-4 pb-8 sm:px-6">
-                          <LiveOutputView output={conversationOutput} />
-                        </div>
-                      ) : null}
-                      {selected?.artifacts.length ? (
-                        <section className="mx-auto w-full max-w-3xl px-4 py-5">
-                          <p className="flex items-center gap-2 text-xs font-semibold">
-                            <FileOutput className="size-4" />
-                            {t("artifacts")}
-                          </p>
-                          <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
-                            {selected.artifacts.map((artifact) => (
-                              <li key={artifact}>{artifact}</li>
-                            ))}
-                          </ul>
-                        </section>
-                      ) : null}
-                    </>
-                  ) : (
-                    <div className="flex items-center justify-center px-6 pb-7 pt-10 text-center">
-                      <div className="max-w-lg">
-                        <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground ring-1 ring-border/50">
-                          <Bot className="size-6" />
+                    {viewingA2A || selected || conversation ? (
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className="hidden text-muted-foreground/40 sm:inline"
+                        >
+                          /
                         </span>
-                        {agent ? (
-                          <p className="mt-4 text-sm font-medium text-muted-foreground">
-                            {agent.name}
-                          </p>
-                        ) : null}
-                        <h2 className="mt-2 text-2xl font-medium tracking-tight sm:text-3xl">
-                          {t("emptyTitle")}
-                        </h2>
-                        <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">
-                          {agent?.description &&
-                          agent.description.trim() !== agent.name.trim()
-                            ? agent.description
-                            : t("emptyDescription")}
+                        <p className="truncate text-sm text-muted-foreground">
+                          {viewingA2A
+                            ? a2a.context?.title ||
+                              a2a.context?.peer.name ||
+                              t("a2a.title")
+                            : conversation?.title ||
+                              selected?.title ||
+                              selected?.task ||
+                              t("untitledSession")}
                         </p>
-                        {agent?.mcpToolsUpdated ? (
-                          <McpToolsUpdatedNote {...agent.mcpToolsUpdated} />
+                        {viewingA2A ? (
+                          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                            {t("a2a.group")}
+                          </span>
+                        ) : channelConversation && conversation?.source ? (
+                          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                            {getMessagingPlatform(conversation.source.platform)
+                              ?.label ?? t("channelGroup")}
+                          </span>
+                        ) : null}
+                        {channelConversation && conversation?.modelOverride ? (
+                          <span
+                            className="max-w-48 truncate rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground"
+                            title={
+                              conversation.modelOverride.providerName ??
+                              undefined
+                            }
+                          >
+                            {tChannels("sessionModelOverride", {
+                              model: conversation.modelOverride.model,
+                            })}
+                          </span>
                         ) : null}
                       </div>
-                    </div>
-                  )}
-                  {visibleError && !configurationError ? (
-                    <Alert
-                      variant="destructive"
-                      className="mx-auto my-4 w-[calc(100%_-_2rem)] max-w-[736px]"
-                    >
-                      <AlertIcon />
-                      <AlertContent>
-                        <AlertDescription>
-                          {runtimeError ? runtimeError.text : visibleError}
-                        </AlertDescription>
-                      </AlertContent>
-                      <AlertAction>
-                        {runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
-                        controlAgent ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="rounded-full"
-                            onClick={() =>
-                              router.push(
-                                agentSettingsHref(
-                                  slug,
-                                  controlAgent.id,
-                                  workReturnTo,
-                                  "mcp",
-                                ),
-                              )
-                            }
-                          >
-                            {tAgents("configureAgent")}
-                          </Button>
-                        ) : null}
-                        {storageQuotaExceeded ? <ManageFilesButton /> : null}
-                        {retryableMessageId ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="rounded-full"
-                            onClick={() =>
-                              void composer.mutateConversationTree({
-                                kind: "retry",
-                                messageId: retryableMessageId,
-                              })
-                            }
-                          >
-                            {t("tree.retry")}
-                          </Button>
-                        ) : null}
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {completionNotificationControl}
+                    <WorkspacePanelToggles
+                      panels={panels}
+                      readOnly={
+                        sessionReadOnly || controlSandbox?.readOnly === true
+                      }
+                      hasSandbox={hasWorkspacePanel}
+                    />
+                  </div>
+                </header>
+                {viewingA2A ? (
+                  <p
+                    role="status"
+                    className="border-b border-border/60 bg-muted/15 px-4 py-2 text-xs text-muted-foreground sm:px-5"
+                  >
+                    {t("a2a.readOnly")}
+                  </p>
+                ) : (selected || conversation) && sessionReadOnly ? (
+                  <p
+                    role="status"
+                    className="border-b border-border/60 bg-muted/15 px-4 py-2 text-xs text-muted-foreground sm:px-5"
+                  >
+                    {t("sessionHistoryReadOnly")}
+                  </p>
+                ) : null}
+                {selected &&
+                !sessionReadOnly &&
+                controlAgent &&
+                selected.agentRevisionVersion &&
+                controlAgent.currentRevisionVersion &&
+                selected.agentRevisionVersion <
+                  controlAgent.currentRevisionVersion ? (
+                  <RevisionUpgradeNotice
+                    url={`/api/v1/agents/${controlAgent.id}/conversations/${selected.conversationId}/revision`}
+                    fromVersion={selected.agentRevisionVersion}
+                    targetVersion={controlAgent.currentRevisionVersion}
+                    disabled={
+                      selectedActive || Boolean(busy) || composerPending
+                    }
+                    onUpgraded={() => {
+                      void refreshSelected();
+                      router.refresh();
+                    }}
+                  />
+                ) : null}
+                {conversation &&
+                channelConversation &&
+                !sessionReadOnly &&
+                controlAgent &&
+                conversation.agentRevisionVersion &&
+                controlAgent.currentRevisionVersion &&
+                conversation.agentRevisionVersion <
+                  controlAgent.currentRevisionVersion ? (
+                  <RevisionUpgradeNotice
+                    url={`/api/v1/agents/${conversation.agentId}/conversations/${conversation.id}/revision`}
+                    fromVersion={conversation.agentRevisionVersion}
+                    targetVersion={controlAgent.currentRevisionVersion}
+                    disabled={
+                      conversationBusy || Boolean(busy) || composerPending
+                    }
+                    onUpgraded={() => router.refresh()}
+                  />
+                ) : null}
+
+                {observingConversation &&
+                ["reconnecting", "disconnected", "revoked"].includes(
+                  conversationLive.connection,
+                ) ? (
+                  <div className="mx-auto w-full max-w-3xl px-4 py-2 sm:px-6">
+                    <LiveOutputStatus
+                      connection={conversationLive.connection}
+                    />
+                  </div>
+                ) : null}
+                {viewingA2A ? (
+                  a2a.context ? (
+                    <A2AContextView
+                      key={`${slug}:${a2a.context.contextId}`}
+                      slug={slug}
+                      context={a2a.context}
+                      agentName={controlAgent?.name}
+                      onArtifactsChange={setA2aArtifacts}
+                    />
+                  ) : (
+                    <div className="mx-auto w-full max-w-3xl flex-1 space-y-3 px-4 py-6 sm:px-6">
+                      <p
+                        role={
+                          a2a.selectionStatus === "loading" ? "status" : "alert"
+                        }
+                        className="text-sm text-muted-foreground"
+                      >
+                        {t(
+                          a2a.selectionStatus === "loading"
+                            ? "a2a.loading"
+                            : a2a.selectionStatus === "missing"
+                              ? "a2a.unavailable"
+                              : "a2a.loadFailed",
+                        )}
+                      </p>
+                      {a2a.selectionStatus !== "loading" ? (
                         <Button
                           variant="outline"
                           size="sm"
-                          className="rounded-full"
-                          onClick={() => {
-                            captureAndStoreErrorFeedback({
-                              workspaceSlug: slug,
-                              errorText: runtimeError
-                                ? runtimeError.text
-                                : (visibleError ?? ""),
-                              failureCode: runtimeError?.code,
-                              agentName: controlAgent?.name ?? agent?.name,
-                              sessionTitle:
-                                conversation?.title ||
-                                selected?.title ||
-                                selected?.task ||
-                                undefined,
-                            });
-                            router.push(
-                              buildErrorFeedbackHref({
-                                workspaceSlug: slug,
-                                failureCode: runtimeError?.code,
-                                workSessionId: selected?.id,
-                                conversationId: conversation?.id,
-                                agentId: controlAgent?.id ?? agent?.id,
-                                captured: true,
-                              }),
-                            );
-                          }}
+                          onClick={a2a.refreshSelection}
                         >
-                          {t("reportThisIssue")}
+                          {t("executionRefresh")}
                         </Button>
-                      </AlertAction>
-                    </Alert>
-                  ) : null}
-                </MessageScroller>
-              )}
-              {conversation &&
-              channelConversation &&
-              !conversationAccessRevoked ? (
-                <ConversationExecution
-                  key={`${conversation.agentId}:${conversation.id}`}
-                  endpoint={`/api/v1/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/execution`}
-                  toolApprovalEndpoint={approvalEndpoint}
-                  toolApprovalParts={approvalParts}
-                  showStatus
-                  showActivities={false}
-                  onBusyChange={setConversationBusy}
-                  renderedActivityIds={renderedHookIds}
-                  feedbackContext={{
-                    workspaceSlug: slug,
-                    conversationId: conversation.id,
-                    agentId: conversation.agentId,
-                  }}
-                  settingsHref={agentSettingsHref(
-                    slug,
-                    conversation.agentId,
-                    workReturnTo,
-                    "mcp",
-                  )}
-                  className={conversationComposerDockClassName}
-                  onChange={() => router.refresh()}
-                  onOpenScreen={
-                    panels.hasScreen ? panels.openScreen : undefined
-                  }
-                  onTakeoverRequest={panels.openTakeoverScreen}
-                  onTakeoverAnswered={panels.releaseScreenControl}
-                />
-              ) : null}
-              {providers.length > 0 && unappliedDraft && agent ? (
-                <div
-                  role="status"
-                  className="mx-auto mb-2 flex w-[calc(100%_-_2rem)] max-w-[736px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-muted/40 px-4 py-3 text-sm"
-                >
-                  <p className="text-muted-foreground">
-                    {t("agentDraftUnapplied")}
-                  </p>
-                  <Button
-                    onClick={() =>
-                      router.push(
-                        agentSettingsHref(slug, agent.id, workReturnTo),
-                      )
+                      ) : null}
+                    </div>
+                  )
+                ) : conversation &&
+                  !sessionReadOnly &&
+                  !channelConversation &&
+                  controlAgent ? (
+                  <AgentConversation
+                    key={conversation.id}
+                    workspaceSlug={slug}
+                    activeConversationId={conversation.id}
+                    agentId={controlAgent.id}
+                    agentName={controlAgent.name}
+                    settingsHref={agentSettingsHref(
+                      slug,
+                      controlAgent.id,
+                      workReturnTo,
+                    )}
+                    composerNotice={(
+                      setEditorText,
+                      widgetTarget,
+                      renderedActivityIds,
+                    ) => (
+                      <ConversationExecution
+                        key={`${controlAgent.id}:${conversation.id}`}
+                        endpoint={`/api/v1/agents/${encodeURIComponent(controlAgent.id)}/conversations/${encodeURIComponent(conversation.id)}/execution`}
+                        toolApprovalEndpoint={approvalEndpoint}
+                        toolApprovalParts={approvalParts}
+                        showStatus={false}
+                        showActivities={false}
+                        showTodos={false}
+                        active={conversationBusy}
+                        onSetEditorText={setEditorText}
+                        belowEditorElement={widgetTarget}
+                        renderedActivityIds={renderedActivityIds}
+                        className="mb-3"
+                        onChange={() => router.refresh()}
+                        onOpenScreen={
+                          panels.hasScreen ? panels.openScreen : undefined
+                        }
+                        onTakeoverRequest={panels.openTakeoverScreen}
+                        onTakeoverAnswered={panels.releaseScreenControl}
+                      />
+                    )}
+                    ready={!sessionReadOnly}
+                    runtimeKind={conversation.runtimeKind ?? null}
+                    agentRevisionVersion={conversation.agentRevisionVersion}
+                    currentRevisionVersion={controlAgent.currentRevisionVersion}
+                    mcpToolsUpdated={controlAgent.mcpToolsUpdated}
+                    modelName={conversation.modelName}
+                    modelOverride={composer.modelChoice}
+                    modelPicker={
+                      <ComposerModelSelect
+                        providers={providers}
+                        defaultSelection={composer.defaultModelSelection}
+                        value={composer.modelChoice}
+                        onChange={composer.setModelChoice}
+                      />
                     }
-                    variant="outline"
-                    size="sm"
-                    className="rounded-full"
+                    initialMessages={
+                      conversation.messages.filter(
+                        (message) => !messageCompaction(message),
+                      ) as AgentUIMessage[]
+                    }
+                    initialReasoningEffort={
+                      conversation.reasoningEffort ?? "default"
+                    }
+                    reasoningAvailable={composer.reasoningAvailable}
+                    inheritedReasoningEffort={
+                      controlAgent.reasoningEffort ?? null
+                    }
+                    creatingConversation={false}
+                    ensureConversation={async () => conversation.id}
+                    attachmentUploadUrl={`/api/v1/workspaces/${workspaceId}/attachments`}
+                    mcpPromptApiPath={`/api/v1/agents/${controlAgent.id}/prompts`}
+                    mcpResourceApiPath={`/api/v1/agents/${controlAgent.id}/composer`}
+                    onBusyChange={setConversationBusy}
+                    onConversationChanged={() => router.refresh()}
+                  />
+                ) : (
+                  <MessageScroller
+                    key={selected?.id ?? conversation?.id ?? "new"}
+                    label={t("title")}
+                    data-ui="work.transcript"
+                    busy={
+                      selectedActive ||
+                      Boolean(composer.pendingTurn) ||
+                      Boolean(conversationOutput?.active)
+                    }
+                    followOutput={followingOutput}
+                    onFollowChange={setFollowingOutput}
+                    navigation="rail"
+                    labels={agentUi.scroller}
+                    className={
+                      selected || conversation || composer.pendingTurn
+                        ? "min-h-0 flex-1"
+                        : "mt-auto min-h-0 flex-none"
+                    }
                   >
-                    {t("agentDraftReview")}
-                  </Button>
-                </div>
-              ) : null}
-              {!providers.length ? (
-                <ModelProviderNotice
-                  slug={slug}
-                  className="mx-auto mb-2 w-[calc(100%_-_2rem)] max-w-[736px]"
-                />
-              ) : showConfigurationNotice && controlAgent ? (
-                <Alert
-                  variant="warning"
-                  className="mx-auto mb-2 w-[calc(100%_-_2rem)] max-w-[736px]"
-                >
-                  <AlertIcon />
-                  <AlertContent>
-                    <AlertDescription>{t("configureAgent")}</AlertDescription>
-                  </AlertContent>
-                  <AlertAction>
+                    {selected || conversation || composer.pendingTurn ? (
+                      <>
+                        <WorkTranscript
+                          workspaceSlug={slug}
+                          submitterName={selected?.a2aActor?.name ?? undefined}
+                          treeActionsEnabled={Boolean(
+                            selected &&
+                              !composer.pendingTurn &&
+                              !sessionReadOnly &&
+                              selected.runtimeKind === "pi-sdk",
+                          )}
+                          treeActionsDisabled={
+                            selectedActive ||
+                            Boolean(busy) ||
+                            composerPending ||
+                            !MESSAGEABLE_STATUSES.has(selected?.status ?? "")
+                          }
+                          treeActionPending={busy === "tree"}
+                          onTreeAction={composer.mutateConversationTree}
+                          agentName={controlAgent?.name ?? t("agent")}
+                          agentId={
+                            conversation?.agentId ??
+                            selected?.agentId ??
+                            controlAgent?.id
+                          }
+                          conversationId={
+                            conversation?.id ?? selected?.conversationId
+                          }
+                          modelName={
+                            conversation?.modelOverride?.model ??
+                            conversation?.modelName ??
+                            selected?.modelName ??
+                            composer.modelChoice?.model ??
+                            controlAgent?.model ??
+                            null
+                          }
+                          messages={
+                            conversationAccessRevoked
+                              ? []
+                              : composer.pendingTurn
+                                ? [
+                                    ...(conversation?.messages ??
+                                      selected?.messages ??
+                                      []),
+                                    composer.pendingTurn.userMessage,
+                                  ]
+                                : (conversation?.messages ??
+                                  selected?.messages ??
+                                  [])
+                          }
+                          streamText={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.text
+                              : stream.streamText
+                          }
+                          streamActivities={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.activities
+                              : stream.streamActivities
+                          }
+                          streamTodos={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.todos
+                              : stream.streamTodos
+                          }
+                          streamBudgetWarning={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.budgetWarning
+                              : stream.streamBudgetWarning
+                          }
+                          streamRuleTriggers={
+                            unpersistedChannelOutput
+                              ? (unpersistedChannelOutput.streamRuleTriggers ??
+                                [])
+                              : stream.streamRuleTriggers
+                          }
+                          streamStartedAt={
+                            composer.pendingTurn
+                              ? composer.pendingTurn.startedAt
+                              : unpersistedChannelOutput
+                                ? unpersistedChannelOutput.startedAt
+                                : stream.streamStartedAt
+                          }
+                          streamRuntimeKind={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.runtimeKind
+                              : (stream.streamRuntimeKind ??
+                                commandRuntimeKind ??
+                                undefined)
+                          }
+                          streamModelName={
+                            unpersistedChannelOutput
+                              ? unpersistedChannelOutput.modelName
+                              : stream.streamModelName
+                          }
+                          executionStage={
+                            composer.pendingTurn
+                              ? "preparing"
+                              : unpersistedChannelOutput
+                                ? (unpersistedChannelOutput.executionStage ??
+                                  "generating")
+                                : stream.executionStage
+                          }
+                          sessionStartedAt={selected?.startedAt}
+                          sessionCompletedAt={selected?.completedAt}
+                          streaming={
+                            Boolean(composer.pendingTurn) ||
+                            selectedActive ||
+                            Boolean(unpersistedChannelOutput?.active)
+                          }
+                          includeStreamTurn={
+                            Boolean(composer.pendingTurn) ||
+                            selectedActive ||
+                            Boolean(unpersistedChannelOutput)
+                          }
+                          turnErrorCard={errorCard}
+                        />
+                        {selected?.artifacts.length &&
+                        !sessionArtifacts.length ? (
+                          <section className="mx-auto w-full max-w-3xl px-4 py-5">
+                            <p className="flex items-center gap-2 text-xs font-semibold">
+                              <FileOutput className="size-4" />
+                              {t("artifacts")}
+                            </p>
+                            <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
+                              {selected.artifacts.map((artifact) => (
+                                <li key={artifact}>{artifact}</li>
+                              ))}
+                            </ul>
+                          </section>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-center px-6 pb-7 pt-10 text-center">
+                        <div className="max-w-lg">
+                          <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground ring-1 ring-border/50">
+                            <Bot className="size-6" />
+                          </span>
+                          {agent ? (
+                            <p className="mt-4 text-sm font-medium text-muted-foreground">
+                              {agent.name}
+                            </p>
+                          ) : null}
+                          <h2 className="mt-2 text-2xl font-medium tracking-tight sm:text-3xl">
+                            {t("emptyTitle")}
+                          </h2>
+                          <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">
+                            {agent?.description &&
+                            agent.description.trim() !== agent.name.trim()
+                              ? agent.description
+                              : t("emptyDescription")}
+                          </p>
+                          {agent?.mcpToolsUpdated ? (
+                            <McpToolsUpdatedNote {...agent.mcpToolsUpdated} />
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+                    {errorCard && !hasTranscriptView ? (
+                      <div className="mx-auto my-3 w-[calc(100%_-_2rem)] max-w-3xl">
+                        {errorCard}
+                      </div>
+                    ) : null}
+                  </MessageScroller>
+                )}
+                {conversation &&
+                channelConversation &&
+                !conversationAccessRevoked ? (
+                  <ConversationExecution
+                    key={`${conversation.agentId}:${conversation.id}`}
+                    endpoint={`/api/v1/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/execution`}
+                    toolApprovalEndpoint={approvalEndpoint}
+                    toolApprovalParts={approvalParts}
+                    showStatus
+                    showActivities={false}
+                    showTodos={false}
+                    onBusyChange={setConversationBusy}
+                    renderedActivityIds={renderedHookIds}
+                    feedbackContext={{
+                      workspaceSlug: slug,
+                      conversationId: conversation.id,
+                      agentId: conversation.agentId,
+                    }}
+                    settingsHref={agentSettingsHref(
+                      slug,
+                      conversation.agentId,
+                      workReturnTo,
+                      "mcp",
+                    )}
+                    className={conversationComposerDockClassName}
+                    onChange={() => router.refresh()}
+                    onOpenScreen={
+                      panels.hasScreen ? panels.openScreen : undefined
+                    }
+                    onTakeoverRequest={panels.openTakeoverScreen}
+                    onTakeoverAnswered={panels.releaseScreenControl}
+                  />
+                ) : null}
+                {providers.length > 0 && unappliedDraft && agent ? (
+                  <div
+                    role="status"
+                    className="mx-auto mb-2 flex w-[calc(100%_-_2rem)] max-w-[736px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-muted/40 px-4 py-3 text-sm"
+                  >
+                    <p className="text-muted-foreground">
+                      {t("agentDraftUnapplied")}
+                    </p>
                     <Button
+                      onClick={() =>
+                        router.push(
+                          agentSettingsHref(slug, agent.id, workReturnTo),
+                        )
+                      }
                       variant="outline"
                       size="sm"
                       className="rounded-full"
-                      onClick={() =>
-                        router.push(
-                          agentSettingsHref(
-                            slug,
-                            controlAgent.id,
-                            workReturnTo,
-                          ),
-                        )
-                      }
                     >
-                      {tAgents("configureAgent")}
+                      {t("agentDraftReview")}
                     </Button>
-                  </AlertAction>
-                </Alert>
-              ) : null}
-
-              {!viewingA2A &&
-                !conversation &&
-                (!sessionReadOnly || selectedActive) && (
-                  <div
-                    className={`${conversationComposerDockClassName} ${!selected ? "mb-auto before:hidden" : ""} ${showConfigurationNotice || unappliedDraft ? "before:hidden" : ""}`}
+                  </div>
+                ) : null}
+                {!providers.length ? (
+                  <ModelProviderNotice
+                    slug={slug}
+                    className="mx-auto mb-2 w-[calc(100%_-_2rem)] max-w-[736px]"
+                  />
+                ) : showConfigurationNotice && controlAgent ? (
+                  <Alert
+                    variant="warning"
+                    className="mx-auto mb-2 w-[calc(100%_-_2rem)] max-w-[736px]"
                   >
-                    <ScrollToBottomButton
-                      visible={
-                        !followingOutput && Boolean(selected || conversation)
-                      }
-                      onClick={() => setFollowingOutput(true)}
-                      label={t("scrollToBottom")}
-                    />
-                    <div>
-                      <div className="mb-2 max-h-[42dvh] space-y-2 overflow-y-auto overscroll-contain empty:hidden">
-                        {selected && !sessionReadOnly ? (
-                          <ConversationExecution
-                            key={selected.id}
-                            endpoint={`/api/v1/workspaces/${encodeURIComponent(slug)}/work-sessions/${encodeURIComponent(selected.id)}/ui`}
-                            toolApprovalEndpoint={approvalEndpoint}
-                            toolApprovalParts={approvalParts}
-                            showStatus={false}
-                            showActivities={false}
-                            active={selectedActive}
-                            onSetEditorText={composer.setDraft}
-                            belowEditorElement={belowEditorElement}
-                            renderedActivityIds={renderedHookIds}
-                            onChange={() => void refreshSelected()}
-                            onOpenScreen={
-                              panels.hasScreen ? panels.openScreen : undefined
+                    <AlertIcon />
+                    <AlertContent>
+                      <AlertDescription>{t("configureAgent")}</AlertDescription>
+                    </AlertContent>
+                    <AlertAction>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="rounded-full"
+                        onClick={() =>
+                          router.push(
+                            agentSettingsHref(
+                              slug,
+                              controlAgent.id,
+                              workReturnTo,
+                            ),
+                          )
+                        }
+                      >
+                        {tAgents("configureAgent")}
+                      </Button>
+                    </AlertAction>
+                  </Alert>
+                ) : null}
+
+                {!viewingA2A &&
+                  !conversation &&
+                  (!sessionReadOnly || selectedActive) && (
+                    <div
+                      className={`${conversationComposerDockClassName} ${!(selected || composer.pendingTurn) ? "mb-auto before:hidden" : ""} ${showConfigurationNotice || unappliedDraft ? "before:hidden" : ""}`}
+                    >
+                      <ScrollToBottomButton
+                        visible={
+                          !followingOutput && Boolean(selected || conversation)
+                        }
+                        onClick={() => setFollowingOutput(true)}
+                        label={t("scrollToBottom")}
+                      />
+                      <div>
+                        <div className="mb-2 max-h-[42dvh] space-y-2 overflow-y-auto overscroll-contain empty:hidden">
+                          {selected && !sessionReadOnly ? (
+                            <ConversationExecution
+                              key={selected.id}
+                              endpoint={`/api/v1/workspaces/${encodeURIComponent(slug)}/work-sessions/${encodeURIComponent(selected.id)}/ui`}
+                              toolApprovalEndpoint={approvalEndpoint}
+                              toolApprovalParts={approvalParts}
+                              showStatus={false}
+                              showActivities={false}
+                              showTodos={false}
+                              active={selectedActive}
+                              onSetEditorText={composer.setDraft}
+                              belowEditorElement={belowEditorElement}
+                              renderedActivityIds={renderedHookIds}
+                              onChange={() => void refreshSelected()}
+                              onOpenScreen={
+                                panels.hasScreen ? panels.openScreen : undefined
+                              }
+                              onTakeoverRequest={panels.openTakeoverScreen}
+                              onTakeoverAnswered={panels.releaseScreenControl}
+                              feedbackContext={{
+                                workspaceSlug: slug,
+                                workSessionId: selected.id,
+                                conversationId:
+                                  selected.conversationId || undefined,
+                                agentId: selected.agentId,
+                              }}
+                              className="mb-3"
+                            />
+                          ) : null}
+                          <AgentMessageQueueView
+                            queue={messageQueue.queue}
+                            onClear={() => void messageQueue.clear()}
+                            onSendNow={(id) => void messageQueue.sendNow(id)}
+                            onEditToPrompt={(item) => {
+                              void messageQueue.remove(item.id);
+                              composer.setDraft((current) =>
+                                current.trim()
+                                  ? `${current}\n${item.text}`
+                                  : item.text,
+                              );
+                              window.requestAnimationFrame(() => {
+                                const textarea =
+                                  document.querySelector<HTMLTextAreaElement>(
+                                    '[data-ui="chat.composer"] textarea',
+                                  );
+                                if (!textarea) return;
+                                textarea.focus();
+                                textarea.setSelectionRange(
+                                  textarea.value.length,
+                                  textarea.value.length,
+                                );
+                              });
+                            }}
+                            onRemove={(id) => void messageQueue.remove(id)}
+                            disabled={
+                              messageQueue.pending ||
+                              messageQueue.forbidden ||
+                              sessionReadOnly
                             }
-                            onTakeoverRequest={panels.openTakeoverScreen}
-                            onTakeoverAnswered={panels.releaseScreenControl}
-                            className="mb-3"
                           />
-                        ) : null}
-                        <AgentMessageQueueView
-                          queue={messageQueue.queue}
-                          onClear={() => void messageQueue.clear()}
+                        </div>
+                        <WorkComposer
+                          key={composerScope}
+                          agentId={controlAgent?.id}
+                          sandboxId={controlSandbox?.id}
+                          workSessionId={selected?.id}
+                          conversationId={selected?.conversationId}
+                          commands={commands}
+                          draft={composer.draft}
+                          onDraftChange={composer.setDraft}
+                          attachments={composer.attachments}
+                          onAttachmentsChange={composer.setAttachments}
+                          references={composer.references}
+                          onReferencesChange={composer.setReferences}
+                          supportsAttachments={
+                            !sessionReadOnly &&
+                            (selected
+                              ? controlSandbox?.kind
+                              : activeSandbox?.kind) === "docker"
+                          }
+                          onError={composer.setError}
+                          onPendingChange={composer.setComposerPending}
+                          waitingQuestion={selected?.waitingQuestion}
+                          toolbarStart={null}
                           disabled={
-                            messageQueue.pending ||
+                            sessionReadOnly ||
+                            unappliedDraft ||
+                            Boolean(busy) ||
                             messageQueue.forbidden ||
-                            sessionReadOnly
+                            (!canSend && !selectedActive && !localCommand) ||
+                            composerPending
+                          }
+                          loading={running && !messageQueue.fallback}
+                          onRunningSubmit={
+                            selectedActive && !messageQueue.fallback
+                              ? (mode) => void composer.sendQueuedMessage(mode)
+                              : undefined
+                          }
+                          queuePending={messageQueue.pending}
+                          onStop={
+                            selected && busy !== "cancel"
+                              ? () => void composer.postAction("cancel")
+                              : undefined
+                          }
+                          onSubmit={() => void composer.sendMessage()}
+                          toolbarEnd={
+                            <>
+                              <ConversationContextUsage
+                                busy={running}
+                                usage={contextUsage}
+                              />
+                              <ComposerModelSelect
+                                providers={providers}
+                                defaultSelection={
+                                  composer.defaultModelSelection
+                                }
+                                value={composer.modelChoice}
+                                onChange={composer.setModelChoice}
+                              />
+                              {composer.reasoningAvailable && (
+                                <ReasoningEffortControl
+                                  value={composer.reasoningEffort}
+                                  inherited={
+                                    controlAgent?.reasoningEffort ?? null
+                                  }
+                                  disabled={
+                                    sessionReadOnly ||
+                                    unappliedDraft ||
+                                    Boolean(busy) ||
+                                    running ||
+                                    composerPending
+                                  }
+                                  onChange={composer.setReasoningEffort}
+                                />
+                              )}
+                            </>
                           }
                         />
+                        <div
+                          ref={setBelowEditorElement}
+                          className="space-y-3 empty:hidden"
+                        />
+                        {!selected && agent?.ready && !sandboxOptions.length ? (
+                          <p className="px-3 pt-3 text-center text-[11px] text-muted-foreground">
+                            {t("attachSandbox")}
+                          </p>
+                        ) : null}
                       </div>
-                      <WorkComposer
-                        key={composerScope}
-                        agentId={controlAgent?.id}
-                        sandboxId={controlSandbox?.id}
-                        workSessionId={selected?.id}
-                        conversationId={selected?.conversationId}
-                        commands={commands}
-                        draft={composer.draft}
-                        onDraftChange={composer.setDraft}
-                        attachments={composer.attachments}
-                        onAttachmentsChange={composer.setAttachments}
-                        references={composer.references}
-                        onReferencesChange={composer.setReferences}
-                        supportsAttachments={
-                          !sessionReadOnly &&
-                          (selected
-                            ? controlSandbox?.kind
-                            : activeSandbox?.kind) === "docker"
-                        }
-                        onError={composer.setError}
-                        onPendingChange={composer.setComposerPending}
-                        waitingQuestion={selected?.waitingQuestion}
-                        toolbarStart={null}
-                        disabled={
-                          sessionReadOnly ||
-                          unappliedDraft ||
-                          Boolean(busy) ||
-                          messageQueue.forbidden ||
-                          (!canSend && !selectedActive && !localCommand) ||
-                          composerPending
-                        }
-                        loading={running && !messageQueue.fallback}
-                        onRunningSubmit={
-                          selectedActive && !messageQueue.fallback
-                            ? (mode) => void composer.sendQueuedMessage(mode)
-                            : undefined
-                        }
-                        queuePending={messageQueue.pending}
-                        onStop={
-                          selected && busy !== "cancel"
-                            ? () => void composer.postAction("cancel")
-                            : undefined
-                        }
-                        onSubmit={() => void composer.sendMessage()}
-                        toolbarEnd={
-                          <>
-                            <ConversationContextUsage
-                              busy={running}
-                              usage={contextUsage}
-                            />
-                            <ComposerModelSelect
-                              providers={providers}
-                              defaultSelection={composer.defaultModelSelection}
-                              value={composer.modelChoice}
-                              onChange={composer.setModelChoice}
-                            />
-                            {composer.reasoningAvailable && (
-                              <ReasoningEffortControl
-                                value={composer.reasoningEffort}
-                                inherited={
-                                  controlAgent?.reasoningEffort ?? null
-                                }
-                                disabled={
-                                  sessionReadOnly ||
-                                  unappliedDraft ||
-                                  Boolean(busy) ||
-                                  running ||
-                                  composerPending
-                                }
-                                onChange={composer.setReasoningEffort}
-                              />
-                            )}
-                          </>
-                        }
-                      />
-                      <div
-                        ref={setBelowEditorElement}
-                        className="space-y-3 empty:hidden"
-                      />
-                      {!selected && agent?.ready && !sandboxOptions.length ? (
-                        <p className="px-3 pt-3 text-center text-[11px] text-muted-foreground">
-                          {t("attachSandbox")}
-                        </p>
-                      ) : null}
                     </div>
-                  </div>
-                )}
-            </section>
-          </AnimatedSidebarInset>
-          <WorkspacePanels
-            panels={panels}
-            hidden={viewingA2A}
-            workspace={{
-              slug,
-              sessionKey: conversation?.id ?? selected?.id ?? "new",
-              sandbox: controlSandbox,
-              pending: Boolean(workspacePending),
-              readOnly: sessionReadOnly,
-              initialPath: activeWorkingDirectory,
-              rpcApiBase: workspaceRpcApiBase,
-              terminalApiBase: workspaceTerminalApiBase,
-              unavailableLabel: workspaceUnavailableLabel,
-            }}
-          />
-        </div>
-      </ChatApp>
+                  )}
+              </section>
+            </AnimatedSidebarInset>
+            <WorkspacePanels
+              panels={panels}
+              hidden={false}
+              workspace={{
+                slug,
+                sessionKey: viewingA2A
+                  ? `a2a:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
+                  : (conversation?.id ?? selected?.id ?? "new"),
+                hasSandbox: hasWorkspacePanel,
+                sandbox: controlSandbox,
+                pending: Boolean(workspacePending),
+                readOnly: sessionReadOnly || controlSandbox?.readOnly === true,
+                initialPath: activeWorkingDirectory,
+                rpcApiBase: workspaceRpcApiBase,
+                terminalApiBase: workspaceTerminalApiBase,
+                unavailableLabel: workspaceUnavailableLabel,
+              }}
+            />
+          </div>
+        </ChatApp>
+      </ArtifactInspectorContext.Provider>
     </SubagentConversationScope.Provider>
   );
 }

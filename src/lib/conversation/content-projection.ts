@@ -9,13 +9,17 @@ import {
 } from "@/lib/agents/stream-rules";
 import { agentTimelineDisplayParts } from "@/lib/agents/turn-timeline";
 import {
+  TODO_LIST_PART,
   assertNever,
   contentProcessStatus,
+  extractTodoItemsFromSteps,
   interleaveLiveText,
   isProcessDataType,
+  parseTodoBlockItems,
   workToolName,
   type ContentBlock,
   type ContentStep,
+  type TodoBlockItem,
   type ToolBlockStatus,
 } from "./content-blocks";
 
@@ -123,14 +127,16 @@ export function projectContent(
   { streaming }: { streaming: boolean },
 ): ContentBlock[] {
   const parts = contentParts(stored, streaming);
-  const blocks: ContentBlock[] = [];
+  const bodyBlocks: ContentBlock[] = [];
+  const deliverableBlocks: ContentBlock[] = [];
   const ruleTriggerIds = new Set<string>();
   const maintenance: ContentBlock[] = [];
+  let explicitTodos: TodoBlockItem[] | null = null;
   const appendStep = (step: ContentStep, partIndex: number) => {
-    const previous = blocks.at(-1);
+    const previous = bodyBlocks.at(-1);
     if (previous?.kind === "process") previous.steps.push(step);
     else
-      blocks.push({
+      bodyBlocks.push({
         kind: "process",
         id: `${messageId}:process:${partIndex}`,
         status: "complete",
@@ -140,11 +146,16 @@ export function projectContent(
 
   parts.forEach((part, partIndex) => {
     const id = `${messageId}:part:${partIndex}`;
+    if (part.type === TODO_LIST_PART) {
+      const parsed = parseTodoBlockItems(part.data ?? part.todos);
+      if (parsed !== null) explicitTodos = parsed;
+      return;
+    }
     if (part.type === STREAM_RULE_TRIGGER_PART) {
       const parsed = StreamRuleTriggerSchema.safeParse(part.data);
       if (parsed.success && !ruleTriggerIds.has(parsed.data.id)) {
         ruleTriggerIds.add(parsed.data.id);
-        blocks.push({
+        bodyBlocks.push({
           kind: "stream-rule",
           id: `${messageId}:rule:${parsed.data.id}`,
           trigger: parsed.data,
@@ -164,7 +175,7 @@ export function projectContent(
     }
     if (part.type === "text") {
       // Empty text slots still delimit process groups and retain their identity.
-      blocks.push({
+      bodyBlocks.push({
         kind: "text",
         id,
         text: typeof part.text === "string" ? part.text : "",
@@ -254,11 +265,14 @@ export function projectContent(
       const filename = part.filename ?? toolplane?.filename;
       const producer = toolplane?.producer?.name;
       const size = toolplane?.size;
-      blocks.push({
+      deliverableBlocks.push({
         kind: "file",
         id,
         partIndex,
         url,
+        ...(typeof part.textContent === "string"
+          ? { textContent: part.textContent }
+          : {}),
         filename: typeof filename === "string" ? filename : undefined,
         ...(typeof producer === "string" && { producer }),
         ...(typeof size === "number" &&
@@ -275,12 +289,36 @@ export function projectContent(
       });
     }
   });
-  // Runtime metadata precedes persisted text but follows streamed text. Keep
-  // committed context operations at the turn boundary in both projections.
-  blocks.push(...maintenance);
+  const allSteps = bodyBlocks.flatMap((block) =>
+    block.kind === "process" ? block.steps : [],
+  );
+  const todos =
+    explicitTodos !== null
+      ? explicitTodos
+      : extractTodoItemsFromSteps(allSteps);
 
+  // Canonical turn order across Agent, Channel, and A2A:
+  // 1) Todo step checklist -> 2) Thinking & tool process + text -> 3) Deliverables -> 4) Context maintenance.
+  const blocks: ContentBlock[] = [
+    ...(todos.length
+      ? [
+          {
+            kind: "todo-list" as const,
+            id: `${messageId}:todos`,
+            todos,
+          },
+        ]
+      : []),
+    ...bodyBlocks,
+    ...deliverableBlocks,
+    ...maintenance,
+  ];
+
+  const lastContentIndex = blocks.findLastIndex(
+    (block) => block.kind === "text" || block.kind === "process",
+  );
   blocks.forEach((block, index) => {
-    const last = index === blocks.length - 1;
+    const last = index === lastContentIndex;
     if (block.kind === "text") block.streaming &&= last;
     if (block.kind !== "process") return;
     block.steps.forEach((step, stepIndex) => {
@@ -305,6 +343,7 @@ type LiveActivity = {
 export function liveTurnParts(output: {
   text: string;
   activities: readonly LiveActivity[];
+  todos?: readonly TodoBlockItem[];
   budgetWarning?: unknown;
   streamRuleTriggers?: readonly StreamRuleTrigger[];
   startedAt?: number;
@@ -312,6 +351,9 @@ export function liveTurnParts(output: {
   modelName?: string;
 }): Part[] {
   return [
+    ...(output.todos?.length
+      ? [{ type: TODO_LIST_PART, data: { todos: output.todos } }]
+      : []),
     ...interleaveLiveText(output.activities, output.text).map((part): Part => {
       switch (part.type) {
         case "text":

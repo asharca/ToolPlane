@@ -40,8 +40,8 @@ import {
   type TaskGrant,
 } from "@/lib/a2a/principal";
 import {
-  sandboxSessionBusy,
-  withSandboxSessionLease,
+  sandboxExecutionBusy,
+  withSandboxExecutionLease,
   SandboxExecutionBusyError,
 } from "@/lib/agents/sandbox-execution-gate";
 import { PiRuntimeInterruptedError } from "@/lib/agents/pi-harness";
@@ -580,9 +580,9 @@ export function executeAgentTask(
             controller.signal,
           );
           const { sandboxId } = mapping;
-          if (sandboxSessionBusy(sandboxId, sessionId))
+          if (sandboxExecutionBusy(sandboxId))
             throw new SandboxExecutionBusyError();
-          return withSandboxSessionLease(sandboxId, sessionId, () => {
+          return withSandboxExecutionLease(sandboxId, () => {
             reserved = true;
             return run(cleanup ? undefined : mapping);
           });

@@ -38,8 +38,49 @@ import {
   type ConversationDetail,
   type WorkAgent,
   type WorkItem,
+  type WorkMessage,
+  type WorkPart,
   type WorkTreeAction,
 } from "./work-types";
+
+export type PendingWorkTurn = {
+  scope: string;
+  userMessage: WorkMessage;
+  startedAt: number;
+};
+
+function mergeRestoredDraft(current: string, restored: string): string {
+  if (!restored) return current;
+  if (!current) return restored;
+  if (current === restored || current.startsWith(`${restored}\n`))
+    return current;
+  return `${restored}\n${current}`;
+}
+
+function buildOptimisticUserMessage(
+  id: string,
+  text: string,
+  files: readonly File[],
+  refs: readonly ComposerReference[],
+): WorkMessage {
+  const parts: WorkPart[] = [];
+  if (text.trim()) {
+    parts.push({ type: "text", text });
+  } else if (refs.length) {
+    parts.push({
+      type: "text",
+      text: refs.map((ref) => `@${ref.label}`).join(" "),
+    });
+  }
+  for (const file of files) {
+    parts.push({
+      type: "file",
+      filename: file.name,
+      mediaType: file.type || "application/octet-stream",
+    });
+  }
+  return { id, role: "user", parts };
+}
 
 /**
  * The Work composer's draft and its actions: create a Work session, send a
@@ -75,6 +116,7 @@ export function useWorkComposer({
   setLiveSelected,
   setFollowingOutput,
   setDraftSelectionKey,
+  setOptimisticWorkSessionId,
   resetStream,
 }: {
   slug: string;
@@ -110,6 +152,7 @@ export function useWorkComposer({
   setLiveSelected: Dispatch<SetStateAction<WorkItem | null>>;
   setFollowingOutput: Dispatch<SetStateAction<boolean>>;
   setDraftSelectionKey: Dispatch<SetStateAction<string | null>>;
+  setOptimisticWorkSessionId?: Dispatch<SetStateAction<string | null>>;
   resetStream: (workSessionId: string) => void;
 }) {
   const t = useTranslations("console.work");
@@ -133,6 +176,7 @@ export function useWorkComposer({
   const commandsT = useTranslations("console.runtimeCommands");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<PendingWorkTurn | null>(null);
   const treeActionInFlight = useRef(false);
   const defaultModelSelection =
     controlAgent?.providerId && controlAgent.model
@@ -216,8 +260,25 @@ export function useWorkComposer({
     )
       return;
     const runtimeKind = agent.runtimeKind;
+    const submittedDraft = draft;
+    const trimmedDraft = submittedDraft.trim();
+    const submittedAttachments = attachments;
+    const submittedReferences = references;
+    const startedAt = Date.now();
+    const optimisticUserMessage = buildOptimisticUserMessage(
+      `optimistic-user:${startedAt}`,
+      submittedDraft,
+      submittedAttachments,
+      submittedReferences,
+    );
     setBusy("create");
     setError(null);
+    setPendingTurn({
+      scope: composerScope,
+      userMessage: optimisticUserMessage,
+      startedAt,
+    });
+    setDraft("");
     let attachmentIds: string[] = [];
     try {
       attachmentIds = await uploadAttachments();
@@ -228,12 +289,14 @@ export function useWorkComposer({
           json: {
             agentId,
             sandboxId: activeSandboxId,
-            task: draft.trim(),
+            task: trimmedDraft,
             ...(modelChoices[conversationScope]
               ? { modelOverride: modelChoices[conversationScope] }
               : {}),
             ...(reasoningAvailable ? { reasoningEffort } : {}),
-            ...(references.length ? { references } : {}),
+            ...(submittedReferences.length
+              ? { references: submittedReferences }
+              : {}),
             workingDirectory,
             attachmentIds,
           },
@@ -253,44 +316,48 @@ export function useWorkComposer({
         ...choices,
         [nextScope]: reasoningEffort,
       }));
-      setItems((current) => [
-        {
-          id: workSessionId,
-          agentId,
-          title: conversationTitleFromParts([
-            {
-              type: "text",
-              text:
-                draft.trim() ||
-                references[0]?.label ||
-                attachments[0]?.name ||
-                "",
-            },
-          ]),
-          titlePending: true,
-          optimistic: true,
-          task: draft.trim(),
-          acceptanceCriteria: null,
-          runtimeKind,
-          status: "queued",
-          waitingQuestion: null,
-          result: null,
-          error: null,
-          artifacts: [],
-          conversationId: "",
-          sandbox: null,
-          messages: [],
-        },
-        ...current,
-      ]);
-      setDraft("");
+      const optimisticItem: WorkItem = {
+        id: workSessionId,
+        agentId,
+        title: conversationTitleFromParts([
+          {
+            type: "text",
+            text:
+              trimmedDraft ||
+              submittedReferences[0]?.label ||
+              submittedAttachments[0]?.name ||
+              "",
+          },
+        ]),
+        titlePending: true,
+        optimistic: true,
+        task: trimmedDraft,
+        acceptanceCriteria: null,
+        runtimeKind,
+        readOnly: false,
+        status: "queued",
+        startedAt: new Date(startedAt).toISOString(),
+        waitingQuestion: null,
+        result: null,
+        error: null,
+        artifacts: [],
+        conversationId: "",
+        sandbox: null,
+        messages: [optimisticUserMessage],
+      };
+      setItems((current) => [optimisticItem, ...current]);
+      setLiveSelected(optimisticItem);
+      setOptimisticWorkSessionId?.(workSessionId);
+      setPendingTurn(null);
       setAttachments([]);
       setReferenceSelection({ scope: "", items: [] });
       setDraftSelectionKey(null);
       setBusy(null);
       router.push(workHref(slug, workSessionId));
     } catch (cause) {
-      await discardUploaded(attachmentIds);
+      setPendingTurn(null);
+      setDraft((current) => mergeRestoredDraft(current, submittedDraft));
+      await discardUploaded(attachmentIds).catch(() => undefined);
       setError(displayErrorText(cause, t("createError")));
       setBusy(null);
     }
@@ -480,33 +547,74 @@ export function useWorkComposer({
     }
     if (!canSend && !messageQueue.fallback) return;
     if (!selected) return createWork();
+    const submittedDraft = draft;
+    const submittedAttachments = attachments;
+    const submittedReferences = references;
+    const startedAt = Date.now();
+    const optimisticUserMessage = buildOptimisticUserMessage(
+      `optimistic-user:${startedAt}`,
+      submittedDraft,
+      submittedAttachments,
+      submittedReferences,
+    );
     setBusy("input");
     setError(null);
+    setPendingTurn({
+      scope: composerScope,
+      userMessage: optimisticUserMessage,
+      startedAt,
+    });
+    setDraft("");
     let attachmentIds: string[] = [];
     try {
       attachmentIds = await uploadAttachments();
     } catch (cause) {
+      setPendingTurn(null);
+      setDraft((current) => mergeRestoredDraft(current, submittedDraft));
       setError(displayErrorText(cause, tAgents("attachmentUploadFailed")));
       setBusy(null);
       return;
     }
-    if (
-      await postAction("input", {
-        input,
-        ...(modelChoices[conversationScope]
-          ? { modelOverride: modelChoices[conversationScope] }
-          : {}),
-        ...(reasoningAvailable ? { reasoningEffort } : {}),
-        ...(references.length ? { references } : {}),
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-      })
-    ) {
-      setDraft("");
-      setAttachments([]);
-      setReferenceSelection({ scope: "", items: [] });
-    } else {
-      await discardUploaded(attachmentIds);
+    const result = await apiRequest(
+      `/api/v1/work-sessions/${selected.id}/input`,
+      {
+        method: "POST",
+        json: {
+          input,
+          ...(modelChoices[conversationScope]
+            ? { modelOverride: modelChoices[conversationScope] }
+            : {}),
+          ...(reasoningAvailable ? { reasoningEffort } : {}),
+          ...(submittedReferences.length
+            ? { references: submittedReferences }
+            : {}),
+          ...(attachmentIds.length ? { attachmentIds } : {}),
+        },
+      },
+    );
+    if (!result.ok) {
+      setPendingTurn(null);
+      setDraft((current) => mergeRestoredDraft(current, submittedDraft));
+      await discardUploaded(attachmentIds).catch(() => undefined);
+      setError(result.message ?? t("createError"));
+      setBusy(null);
+      return;
     }
+    setAttachments([]);
+    setReferenceSelection({ scope: "", items: [] });
+    resetStream(selected.id);
+    setLiveSelected({
+      ...selected,
+      status: "queued",
+      error: null,
+      result: null,
+      completedAt: null,
+      waitingQuestion: null,
+      messages: [...selected.messages, optimisticUserMessage],
+    });
+    setPendingTurn(null);
+    setBusy(null);
+    void refreshSelected();
   }
 
   /** Starting a new Work clears the draft and anything attached to it. */
@@ -514,6 +622,7 @@ export function useWorkComposer({
     setDraft("");
     setAttachments([]);
     setReferenceSelection({ scope: "", items: [] });
+    setPendingTurn(null);
     setError(null);
   }
   return {
@@ -530,6 +639,7 @@ export function useWorkComposer({
     error,
     setError,
     busy,
+    pendingTurn: pendingTurn?.scope === composerScope ? pendingTurn : null,
     defaultModelSelection,
     modelChoice: modelChoices[conversationScope] ?? null,
     setModelChoice: (value: ModelSelection | null) =>

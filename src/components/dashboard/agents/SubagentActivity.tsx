@@ -14,8 +14,10 @@ import {
   toolResultUnboundedHeight,
 } from "../ConversationMessage";
 import { ToolResult } from "@/components/agents/tool-result";
-import { displayToolName } from "@/lib/conversation/content-blocks";
-import { toolInputSummary } from "../ConversationContentBlocks";
+import {
+  displayToolName,
+  toolInputSummary,
+} from "@/lib/conversation/content-blocks";
 import { ConversationToolDiff } from "../ConversationToolDiff";
 import { ConversationToolOutput } from "../ConversationToolOutput";
 

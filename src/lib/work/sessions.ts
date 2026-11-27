@@ -466,7 +466,7 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
       agentId: agent.id,
       agentRevisionId: revision.id,
       legacyRevisionUnresolved: false,
-      sandboxId,
+      sandboxId: null,
       conversationId: conversation.id,
       a2aActorId: input.a2aActorId,
       task,
@@ -904,8 +904,6 @@ export async function deleteWorkSession(
             workspaceId,
             attachment.storagePath,
           );
-        // Commit FK cleanup before the lifecycle clears its pending-delete
-        // marker. Shared Agent sandbox/deployment rows are never deleted.
         await db.conversation.delete({ where: { id: work.conversationId } });
       },
     );

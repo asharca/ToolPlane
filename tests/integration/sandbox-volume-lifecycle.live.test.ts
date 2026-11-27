@@ -7,7 +7,8 @@ import {
   createDockerVolume,
   digestDockerVolume,
   initializeDockerSessionWorkspace,
-  removeDockerSessionWorkspace,
+  capturePiSessionState,
+  restorePiSessionState,
   removeDockerVolumeStrict,
 } from "@/lib/sandboxes/runtime";
 
@@ -180,17 +181,38 @@ async function alpine(volume: string, script: string): Promise<string> {
       ).toBe("unpublished");
       await alpine(
         sharedVolume,
-        "mkdir -p /data/.toolplane/runtime-packages; printf 'shared-install' > /data/.toolplane/runtime-packages/retained",
+        `mkdir -p /data/.toolplane/agent-home /data/shared; echo private > /data/shared/private; ln -s /workspace/shared '/data/${first}/shared'`,
       );
-      await removeDockerSessionWorkspace(sharedVolume, first);
+      const destination = `toolplane_test_session_${suffix}`;
+      volumes.push(destination);
+      await createDockerVolume(destination);
+      await initializeDockerSessionWorkspace(destination, first, {
+        volumeName: sharedVolume,
+        directory: first,
+      });
       expect(
         await alpine(
-          sharedVolume,
-          `test ! -e '/data/${first}' && cat '/data/${second}/file with spaces.txt'; printf '|'; cat /data/.toolplane/runtime-packages/retained`,
+          destination,
+          `test ! -e /data/shared && test ! -L '/data/${first}/shared' && test ! -e '/data/${second}' && test ! -e /data/.toolplane/agent-home && cat '/data/${first}/file with spaces.txt'`,
         ),
-      ).toBe("original|shared-install");
-      expect(await digestDockerVolume(sourceVolume)).toBe(checksum);
-      await removeDockerSessionWorkspace(sharedVolume, first);
+      ).toBe("retained-edit");
+      const stateRoot = `/workspace/${first}/.toolplane/runtimes/pi-sdk/agents/retained`;
+      const state = `${stateRoot.slice("/workspace/".length)}/sessions`;
+      await alpine(
+        destination,
+        `mkdir -p '/data/${state}'; echo continued > '/data/${state}/saved.jsonl'`,
+      );
+      const checkpoint = await capturePiSessionState(destination, stateRoot);
+      await removeDockerVolumeStrict(destination);
+      await createDockerVolume(destination);
+      await initializeDockerSessionWorkspace(destination, first);
+      await restorePiSessionState(destination, stateRoot, checkpoint);
+      expect(
+        await alpine(
+          destination,
+          `test ! -e '/data/${first}/file with spaces.txt' && cat '/data/${state}/saved.jsonl'`,
+        ),
+      ).toBe("continued");
     }, 120_000);
   },
 );

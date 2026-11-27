@@ -153,12 +153,14 @@ afterAll(async () => {
 });
 
 async function createSession(status: WorkSessionStatus = "idle") {
+  const conversationId = randomUUID();
   const deployment = await db.deployment.create({
     data: {
       workspaceId,
       name: "Saved files",
       source: "sandbox",
       sourceRef: "docker",
+      status: "stopped",
     },
   });
   const sandbox = await db.sandbox.create({
@@ -172,6 +174,9 @@ async function createSession(status: WorkSessionStatus = "idle") {
       network: "isolated",
       config: {
         managedBy: "agent-conversation",
+        scope: "session",
+        ownerKind: "conversation",
+        ownerId: conversationId,
         agentId,
         sourceSandboxId: "revision",
         agentRevisionId: oldRevisionId,
@@ -180,6 +185,7 @@ async function createSession(status: WorkSessionStatus = "idle") {
   });
   const conversation = await db.conversation.create({
     data: {
+      id: conversationId,
       agentId,
       agentRevisionId: oldRevisionId,
       legacyRevisionUnresolved: false,
@@ -398,31 +404,13 @@ it("rejects queued Work and an admitted conversation turn without moving either 
   ).toBe(oldRevisionId);
 });
 
-it("upgrades one shared-sandbox session without moving another pin or its environment, and rejects implicit environment cutover", async () => {
+it("upgrades the session's environment without moving its sibling's immutable pin", async () => {
   const { conversation, sandbox } = await createSession();
-  const sharedConfig = {
-    managedBy: "agent-conversation",
-    scope: "agent",
-    agentId,
-    sourceSandboxId: "revision",
-    agentRevisionId: oldRevisionId,
-  };
-  await db.sandbox.update({
-    where: { id: sandbox.id },
-    data: { config: sharedConfig },
-  });
-  const other = await db.conversation.create({
-    data: {
-      agentId,
-      agentRevisionId: oldRevisionId,
-      legacyRevisionUnresolved: false,
-      sandboxId: sandbox.id,
-    },
-  });
+  const { conversation: other, sandbox: sibling } = await createSession();
   expect((await request("POST", conversation.id)).status).toBe(200);
   expect(
     (await db.sandbox.findUniqueOrThrow({ where: { id: sandbox.id } })).config,
-  ).toEqual(sharedConfig);
+  ).toMatchObject({ agentRevisionId: newRevisionId });
   expect(
     (await db.conversation.findUniqueOrThrow({ where: { id: other.id } }))
       .agentRevisionId,
@@ -442,25 +430,24 @@ it("upgrades one shared-sandbox session without moving another pin or its enviro
     data: { currentRevisionVersion: 3 },
   });
   const response = await request("POST", conversation.id, 3);
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({
-    error: "AGENT_SHARED_ENVIRONMENT_CONFLICT",
-  });
+  expect(response.status).toBe(200);
   expect(
     (
       await db.conversation.findUniqueOrThrow({
         where: { id: conversation.id },
       })
     ).agentRevisionId,
-  ).toBe(newRevisionId);
+  ).toBe(changedEnvironment.id);
   expect(
     (await db.conversation.findUniqueOrThrow({ where: { id: other.id } }))
       .agentRevisionId,
   ).toBe(oldRevisionId);
   expect(
-    (await db.sandbox.findUniqueOrThrow({ where: { id: sandbox.id } })).config,
-  ).toEqual(sharedConfig);
-  expect(changedEnvironment.id).not.toBe(oldRevisionId);
+    await db.sandbox.findUniqueOrThrow({ where: { id: sibling.id } }),
+  ).toMatchObject({
+    network: "isolated",
+    config: { agentRevisionId: oldRevisionId },
+  });
 });
 
 it("shows exact historical prompt changes only to an authorized workspace member", async () => {

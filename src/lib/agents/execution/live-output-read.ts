@@ -7,6 +7,7 @@ import { isLocalGrant, type TaskGrant } from "@/lib/a2a/principal";
 import { redactText } from "@/lib/observability/redaction";
 import { db } from "@/lib/db";
 import { taskOutput } from "./live-output";
+import { nativeUiView } from "./native-ui";
 import type { LiveTaskOutput } from "./live-output-types";
 
 const stage = z.enum([
@@ -16,11 +17,32 @@ const stage = z.enum([
   "generating",
   "tool-running",
 ]);
+const todoReplaySchema = z.object({
+  id: z.number().int(),
+  text: z.string().max(1024),
+  done: z.boolean(),
+  status: z
+    .enum(["pending", "in_progress", "completed", "abandoned", "blocked"])
+    .optional(),
+  phase: z.string().max(240).optional(),
+  blocker: z.string().max(512).optional(),
+  source: z
+    .object({
+      subagentId: z.string(),
+      subagentVersionId: z.string().optional(),
+      subagentName: z.string().optional(),
+      parentToolCallId: z.string().optional(),
+      depth: z.number().optional(),
+    })
+    .optional(),
+});
+
 /** Durable copy of a settled local task's output in `toolplaneLiveOutput`. */
 export const taskOutputReplaySchema = z.object({
   taskId: z.string(),
   text: z.string().max(65_536),
   truncated: z.boolean().optional(),
+  todos: z.array(todoReplaySchema).max(64).optional(),
   activities: z
     .array(
       z.object({
@@ -83,19 +105,47 @@ export function readTaskOutput(row: A2ATask): LiveTaskOutput {
             .join("\n"),
         );
   const text = observedText.slice(0, 65_536);
+  const projectedTodos = local
+    ? nativeUiView(row.uiProjection)
+        .todos.slice(0, 64)
+        .map((todo) => ({
+          id: todo.id,
+          text: redactText(todo.text.slice(0, 512)),
+          done: todo.done,
+          ...(todo.status ? { status: todo.status } : {}),
+          ...(todo.phase
+            ? { phase: redactText(todo.phase.slice(0, 120)) }
+            : {}),
+          ...(todo.blocker
+            ? { blocker: redactText(todo.blocker.slice(0, 240)) }
+            : {}),
+          ...(todo.source ? { source: todo.source } : {}),
+        }))
+    : [];
   const live = local ? taskOutput(row.id) : null;
-  if (live && (done ? live.done : live.active))
-    return done && !live.text ? { ...live, text } : live;
+  if (live && (done ? live.done : live.active)) {
+    const mergedTodos = live.todos?.length ? live.todos : projectedTodos;
+    return {
+      ...live,
+      ...(done && !live.text ? { text } : {}),
+      ...(mergedTodos.length ? { todos: mergedTodos } : {}),
+    };
+  }
   const replay = local
     ? taskOutputReplaySchema.safeParse(task.metadata?.toolplaneLiveOutput)
     : null;
-  if (done && replay?.success && replay.data.taskId === row.id)
+  if (done && replay?.success && replay.data.taskId === row.id) {
+    const mergedTodos = replay.data.todos?.length
+      ? replay.data.todos
+      : projectedTodos;
     return {
       ...replay.data,
       text: replay.data.text || text,
+      ...(mergedTodos.length ? { todos: mergedTodos } : {}),
       active: false,
       done: true,
     };
+  }
   const executionStage = z
     .object({ executionStage: stage.optional() })
     .safeParse(row.uiProjection);
@@ -105,6 +155,7 @@ export function readTaskOutput(row: A2ATask): LiveTaskOutput {
   return {
     taskId: row.id,
     text,
+    ...(projectedTodos.length ? { todos: projectedTodos } : {}),
     ...(observedText.length > 65_536 ? { truncated: true } : {}),
     activities:
       done && local

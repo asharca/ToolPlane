@@ -1014,7 +1014,6 @@ it("runs immutable V1 across reconnects and synchronizes code-changing V2 only a
           packageRoot: "/opt/pi-sdk",
           cwd: "/tmp/workspace",
           workspaceRoot: "/tmp/workspace",
-          sharedDir: "/tmp/shared",
           agentDir: "/tmp/private",
           sessionsDir: `/tmp/sessions/${session}`,
           statePath: `/tmp/private/${session}.json`,

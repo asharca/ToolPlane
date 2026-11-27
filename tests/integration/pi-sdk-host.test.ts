@@ -488,7 +488,6 @@ export default function(pi) {
     packageRoot: resolve("."),
     cwd: workspace,
     workspaceRoot: root,
-    sharedDir: join(root, "agent-shared"),
     agentDir,
     sessionsDir,
     statePath: join(agentDir, "state.json"),
@@ -1017,6 +1016,124 @@ describe("official Pi SDK headless session host", () => {
     expect(host.events).toContainEqual({
       type: "message_queue",
       queue: { messages: [], pendingMessageCount: 0 },
+    });
+    await host.stop();
+  }, 60_000);
+
+  it("edits, deletes, and promotes a queued follow-up message to steer immediately after the running tool", async () => {
+    const f = await setup();
+    const toolStarted = Promise.withResolvers<void>();
+    f.behavior.streamCompletion = async (response) => {
+      if (f.requests.length === 1) {
+        completion(
+          response,
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: "queue-mutate-tool",
+                type: "function",
+                function: {
+                  name: "bash",
+                  arguments: JSON.stringify({
+                    command:
+                      "while [ ! -f release-queue-tool ]; do sleep 0.01; done; printf TOOL_DONE",
+                  }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      } else {
+        const bodyText = JSON.stringify(f.requests.at(-1)?.body.messages);
+        const promotedApplied =
+          bodyText.includes("EDITED_AND_PROMOTED") &&
+          !bodyText.includes("TO_BE_DELETED");
+        completion(
+          response,
+          { content: promotedApplied ? "PROMOTED_STEER_OK" : "WRONG_QUEUE" },
+          "stop",
+        );
+      }
+    };
+    const host = await f.launch({ defaultTools: ["bash"] }, (event) => {
+      if (event.type === "tool_execution_start") toolStarted.resolve();
+    });
+    const run = host.request("prompt", "Wait on bash tool");
+    await toolStarted.promise;
+
+    await host.request("follow_up", "TO_BE_DELETED", f.context, {
+      messageId: "msg-del",
+    });
+    await host.request("follow_up", "INITIAL_DRAFT", f.context, {
+      messageId: "msg-edit",
+    });
+
+    const edited = await host.request(
+      "edit_queued",
+      "EDITED_AND_PROMOTED",
+      f.context,
+      {
+        targetId: "msg-edit",
+      },
+    );
+    expect(edited).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 2,
+          messages: [
+            { id: "msg-del", mode: "follow_up", text: "TO_BE_DELETED" },
+            { id: "msg-edit", mode: "follow_up", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    const removed = await host.request("remove_queued", undefined, f.context, {
+      targetId: "msg-del",
+    });
+    expect(removed).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 1,
+          messages: [
+            { id: "msg-edit", mode: "follow_up", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    const promoted = await host.request(
+      "promote_queued",
+      undefined,
+      f.context,
+      {
+        targetId: "msg-edit",
+      },
+    );
+    expect(promoted).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 1,
+          messages: [
+            { id: "msg-edit", mode: "steer", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    await writeFile(join(f.workspace, "release-queue-tool"), "ok");
+    const result = await run;
+    expect(result).toMatchObject({
+      success: true,
+      result: { text: "PROMOTED_STEER_OK" },
     });
     await host.stop();
   }, 60_000);
@@ -3283,6 +3400,81 @@ describe("official Pi SDK headless session host", () => {
     expect(
       f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
     ).toEqual([]);
+  }, 60000);
+  it("supports structured todo plan and step-by-step status updates", async () => {
+    const f = await setup();
+    f.behavior.tool = "todo";
+    f.behavior.toolArgs = JSON.stringify({
+      action: "plan",
+      todos: [
+        { text: "Inspect codebase", status: "in_progress", phase: "Phase 1" },
+        { text: "Implement changes", status: "pending", phase: "Phase 1" },
+        { text: "Run checks", status: "pending", phase: "Phase 2" },
+      ],
+    });
+    const host = await f.launch();
+    expect((await host.request("prompt", "Plan multi-step work")).success).toBe(
+      true,
+    );
+    expect(
+      f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
+    ).toEqual([
+      {
+        id: 1,
+        text: "Inspect codebase",
+        done: false,
+        status: "in_progress",
+        phase: "Phase 1",
+      },
+      {
+        id: 2,
+        text: "Implement changes",
+        done: false,
+        status: "pending",
+        phase: "Phase 1",
+      },
+      {
+        id: 3,
+        text: "Run checks",
+        done: false,
+        status: "pending",
+        phase: "Phase 2",
+      },
+    ]);
+    f.behavior.toolArgs = JSON.stringify({
+      action: "update",
+      updates: [
+        { id: 1, status: "completed" },
+        { id: 2, status: "in_progress" },
+      ],
+    });
+    expect((await host.request("prompt", "Advance step")).success).toBe(true);
+    expect(
+      f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
+    ).toEqual([
+      {
+        id: 1,
+        text: "Inspect codebase",
+        done: true,
+        status: "completed",
+        phase: "Phase 1",
+      },
+      {
+        id: 2,
+        text: "Implement changes",
+        done: false,
+        status: "in_progress",
+        phase: "Phase 1",
+      },
+      {
+        id: 3,
+        text: "Run checks",
+        done: false,
+        status: "pending",
+        phase: "Phase 2",
+      },
+    ]);
+    await host.stop();
   }, 60000);
   it("prefers an admitted package's todo tool and rejects a conflicting package-only todos command", async () => {
     const f = await setup();

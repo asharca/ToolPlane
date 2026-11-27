@@ -8,12 +8,20 @@ import {
   isValidSkillImportMaxSkills,
 } from "@/lib/skills/limits";
 import { parseRemoteMcpPrivateHosts } from "../../../scripts/remote-mcp-private-hosts.mjs";
+import type { SandboxResourceLimits } from "@/lib/process/spawn-spec";
 
 export const MCP_STARTUP_TIMEOUTS_SETTING_KEY = "mcp.startupTimeouts";
 export const PRIVATE_HOSTS_SETTING_KEY = "network.privateHosts";
 export const SKILL_IMPORT_MAX_SKILLS_SETTING_KEY = "skills.maxImportSkills";
 export const AGENT_CONCURRENCY_SETTING_KEY = "agents.concurrency";
 export const AGENT_SANDBOX_AUTO_STOP_SETTING_KEY = "sandboxes.agentAutoStop";
+export const SANDBOX_RESOURCES_SETTING_KEY = "sandboxes.resources";
+export const DEFAULT_SANDBOX_CPUS = 8;
+export const DEFAULT_SANDBOX_MEMORY_GIB = 16;
+export const MAX_SANDBOX_CPUS = 128;
+export const MAX_SANDBOX_MEMORY_GIB = 1024;
+/** Fixed process budget for every Docker sandbox; CPU and memory are admin-set. */
+export const SANDBOX_PIDS_LIMIT = 4096;
 export const MAX_AGENT_CONCURRENCY = 32;
 export const MAX_TOTAL_AGENT_CONCURRENCY = 256;
 
@@ -113,6 +121,78 @@ export async function resetAgentSandboxAutoStopSettings(
   actorId: string,
 ): Promise<void> {
   await saveAuditedSetting(AGENT_SANDBOX_AUTO_STOP_SETTING_KEY, null, actorId);
+}
+
+export type SandboxResourceSettings = {
+  cpus: number;
+  memoryGiB: number;
+  source: "database" | "default";
+};
+
+export function isValidSandboxResources(
+  cpus: unknown,
+  memoryGiB: unknown,
+): boolean {
+  return (
+    typeof cpus === "number" &&
+    typeof memoryGiB === "number" &&
+    Number.isSafeInteger(cpus) &&
+    Number.isSafeInteger(memoryGiB) &&
+    cpus >= 1 &&
+    cpus <= MAX_SANDBOX_CPUS &&
+    memoryGiB >= 1 &&
+    memoryGiB <= MAX_SANDBOX_MEMORY_GIB
+  );
+}
+
+/** CPU and memory of every Docker sandbox, applied when the sandbox starts. */
+export async function getSandboxResourceSettings(
+  client: Pick<Prisma.TransactionClient, "systemSetting"> = db,
+): Promise<SandboxResourceSettings> {
+  const setting = await client.systemSetting.findUnique({
+    where: { key: SANDBOX_RESOURCES_SETTING_KEY },
+    select: { value: true },
+  });
+  if (!setting)
+    return {
+      cpus: DEFAULT_SANDBOX_CPUS,
+      memoryGiB: DEFAULT_SANDBOX_MEMORY_GIB,
+      source: "default",
+    };
+  const parsed = JSON.parse(setting.value);
+  if (!isValidSandboxResources(parsed?.cpus, parsed?.memoryGiB))
+    throw new Error("Invalid sandbox resource settings.");
+  return { cpus: parsed.cpus, memoryGiB: parsed.memoryGiB, source: "database" };
+}
+
+export function sandboxResourceLimits(
+  settings: Pick<SandboxResourceSettings, "cpus" | "memoryGiB">,
+): SandboxResourceLimits {
+  return {
+    cpus: settings.cpus,
+    memoryBytes: settings.memoryGiB * 1024 ** 3,
+    pidsLimit: SANDBOX_PIDS_LIMIT,
+  };
+}
+
+export async function updateSandboxResourceSettings(
+  cpus: number,
+  memoryGiB: number,
+  actorId: string,
+): Promise<void> {
+  if (!isValidSandboxResources(cpus, memoryGiB))
+    throw new Error("Invalid sandbox resource settings.");
+  await saveAuditedSetting(
+    SANDBOX_RESOURCES_SETTING_KEY,
+    JSON.stringify({ cpus, memoryGiB }),
+    actorId,
+  );
+}
+
+export async function resetSandboxResourceSettings(
+  actorId: string,
+): Promise<void> {
+  await saveAuditedSetting(SANDBOX_RESOURCES_SETTING_KEY, null, actorId);
 }
 
 export const DEFAULT_MCP_STARTUP_IDLE_TIMEOUT_MS = 90_000;

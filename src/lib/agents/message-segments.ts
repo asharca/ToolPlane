@@ -6,6 +6,10 @@ import {
   CONTEXT_MAINTENANCE_PART,
   type ContextMaintenance,
 } from "@/lib/agents/context-maintenance";
+import {
+  TODO_LIST_PART,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 
 export type AssistantSegment = {
   id: string;
@@ -23,6 +27,7 @@ export type AgentUIData = {
   model: { providerId: string; model: string };
   "agent-turn-model": { providerId: string; model: string };
   "agent-timeline": AgentTurnTimeline;
+  "todo-list": { todos: TodoBlockItem[] };
   "advisor-suggestions": AdvisorSuggestions;
   "subagent-activity": {
     type: "reasoning" | "tool";
@@ -98,6 +103,7 @@ export function expandAssistantMessages(
         ...(index === 0
           ? message.parts.filter(
               (part) =>
+                part.type === TODO_LIST_PART ||
                 part.type === "data-subagent-activity" ||
                 part.type === "data-hook-activity" ||
                 part.type === "data-advisor-suggestions",

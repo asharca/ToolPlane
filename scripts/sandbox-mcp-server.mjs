@@ -23,9 +23,12 @@ const VOLUME =
   process.env.SANDBOX_VOLUME ||
   `toolplane_sandbox_${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_")}`;
 const NETWORK = process.env.SANDBOX_NETWORK === "none" ? "none" : "mcp-sandbox";
+const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
+if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
+  throw new Error("Unsupported sandbox OCI runtime.");
 const RESOURCE_LIMITS = process.env.SANDBOX_RESOURCE_LIMITS_JSON
   ? JSON.parse(process.env.SANDBOX_RESOURCE_LIMITS_JSON)
-  : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 512 };
+  : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 4096 };
 if (
   !Number.isSafeInteger(RESOURCE_LIMITS.memoryBytes) ||
   RESOURCE_LIMITS.memoryBytes <= 0 ||
@@ -56,7 +59,6 @@ const SSH =
 const WORKSPACE_ROOT = "/workspace";
 // Keep in sync with SANDBOX_AGENT_HOME in src/lib/agents/sandbox-runtime.ts.
 const AGENT_HOME = `${WORKSPACE_ROOT}/.toolplane/agent-home`;
-const AGENT_SHARED = `${WORKSPACE_ROOT}/shared`;
 const AGENT_HOME_ENV = {
   HOME: AGENT_HOME,
   XDG_CONFIG_HOME: `${AGENT_HOME}/.config`,
@@ -66,7 +68,7 @@ const AGENT_HOME_ENV = {
 };
 // Login shells reset PATH from /etc/profile; ~/.profile restores ~/.local/bin.
 const AGENT_HOME_INIT = `set -eu
-mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" ${shQuote(AGENT_SHARED)}
+mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 chmod 700 "$HOME"
 test -e "$HOME/.profile" || cat > "$HOME/.profile" <<'EOF'
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
@@ -531,7 +533,7 @@ async function dockerInspectJson() {
   }
 }
 
-function hasExpectedDockerSandboxCaps(info) {
+function hasExpectedDockerSandboxConfig(info, runtime) {
   const hostConfig = info?.HostConfig ?? {};
   const capDrop = new Set(
     (hostConfig.CapDrop ?? []).map((cap) => String(cap).toUpperCase()),
@@ -554,6 +556,7 @@ function hasExpectedDockerSandboxCaps(info) {
     env.has(`${key}=${value}`),
   );
   return (
+    hostConfig.Runtime === runtime &&
     capDrop.has("ALL") &&
     DOCKER_SANDBOX_CAPS.every((cap) => capAdd.has(cap)) &&
     securityOpts.has("no-new-privileges") &&
@@ -568,6 +571,7 @@ function dockerCreateArgs() {
   const base = [
     "run",
     "-d",
+    ...(OCI_RUNTIME ? ["--runtime", OCI_RUNTIME] : []),
     "--name",
     CONTAINER,
     "--label",
@@ -636,17 +640,20 @@ async function syncDockerEnvironment({ replay }) {
     );
 }
 
-async function ensureDockerContainer() {
+async function ensureDockerContainer(runtime) {
   const info = await dockerInspectJson();
   if (info) {
-    if (!hasExpectedDockerSandboxCaps(info)) {
-      // Capture packages installed in the old rootfs before it is discarded.
-      if (info.State?.Running !== true)
-        await run("docker", ["start", CONTAINER], {
-          env: dockerEnv(),
-          timeoutMs: 30_000,
-        });
-      await syncDockerEnvironment({ replay: false });
+    if (!hasExpectedDockerSandboxConfig(info, runtime)) {
+      // A managed session must never start or execute in the wrong runtime.
+      // Its last saved inventory can still be replayed from the retained volume.
+      if (!OCI_RUNTIME || info.HostConfig?.Runtime === runtime) {
+        if (info.State?.Running !== true)
+          await run("docker", ["start", CONTAINER], {
+            env: dockerEnv(),
+            timeoutMs: 30_000,
+          });
+        await syncDockerEnvironment({ replay: false });
+      }
       const removed = await run("docker", ["rm", "-f", CONTAINER], {
         env: dockerEnv(),
         timeoutMs: 30_000,
@@ -664,8 +671,8 @@ async function ensureDockerContainer() {
       hostConfig.PidsLimit !== RESOURCE_LIMITS.pidsLimit ||
       hostConfig.NanoCpus !== Math.round(RESOURCE_LIMITS.cpus * 1e9)
     ) {
-      // Agent limits follow the admin concurrency setting; update in place so
-      // the container filesystem survives. Swap mirrors docker run's default.
+      // Apply resource changes in place to preserve the container filesystem.
+      // Swap mirrors docker run's default.
       const updated = await run(
         "docker",
         [
@@ -702,10 +709,80 @@ async function ensureDockerContainer() {
   await createDockerContainer();
 }
 
+// On a user network runsc cannot reach Docker's embedded DNS (127.0.0.11).
+// Docker exposes the upstream resolvers to containers on its default bridge.
+async function syncRunscDns() {
+  // Keep this probe on the session's runtime even when its image is customized.
+  const probe = await run(
+    "docker",
+    [
+      "run",
+      "--rm",
+      ...(OCI_RUNTIME ? ["--runtime", OCI_RUNTIME] : []),
+      "--network",
+      "bridge",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--entrypoint",
+      "sh",
+      IMAGE,
+      "-c",
+      "cat /etc/resolv.conf",
+    ],
+    { env: dockerEnv(), timeoutMs: 60_000 },
+  );
+  const servers =
+    probe.exitCode === 0
+      ? probe.stdout
+          .split("\n")
+          .map((line) => /^nameserver\s+(\S+)/.exec(line)?.[1])
+          .filter(Boolean)
+      : [];
+  if (servers.length === 0) {
+    process.stderr.write(
+      `sandbox-mcp-server: runsc DNS resolvers unavailable: ${probe.stderr.trim() || probe.exitCode}\n`,
+    );
+    return;
+  }
+  const written = await run(
+    "docker",
+    ["exec", "-i", "-u", "0", CONTAINER, "sh", "-c", "cat > /etc/resolv.conf"],
+    {
+      env: dockerEnv(),
+      timeoutMs: 30_000,
+      stdin: `${servers.map((server) => `nameserver ${server}`).join("\n")}\n`,
+    },
+  );
+  if (written.exitCode !== 0)
+    process.stderr.write(
+      `sandbox-mcp-server: runsc DNS setup failed: ${written.stderr.trim() || written.exitCode}\n`,
+    );
+}
+
 async function ensureRuntime() {
   if (SSH) return SSH.ready();
   if (KIND === "connector") return;
-  await ensureDockerContainer();
+  let runtime = OCI_RUNTIME;
+  if (!runtime) {
+    const info = await run(
+      "docker",
+      ["info", "--format", "{{.DefaultRuntime}}"],
+      {
+        env: dockerEnv(),
+        timeoutMs: 30_000,
+      },
+    );
+    runtime = info.stdout.trim();
+    if (info.exitCode !== 0 || !runtime)
+      throw new Error(
+        info.stderr || "Cannot determine the default Docker runtime.",
+      );
+  }
+  await ensureDockerContainer(runtime);
+  if (runtime === "runsc" && NETWORK !== "none") await syncRunscDns();
   await syncDockerEnvironment({ replay: true });
   const home = await run(
     "docker",
@@ -723,13 +800,13 @@ function workspacePath(raw) {
 }
 
 // Optional `root` confines a file operation, after symlink resolution, to that
-// workspace subtree or the Agent shared directory. Returns null for a bad root.
+// workspace subtree. Returns null for a bad root.
 function confineGuard(target, root) {
   if (root === undefined) return "";
   const rel = safeRel(root);
   if (rel === null || typeof root !== "string") return null;
   const base = `${WORKSPACE_ROOT}${rel ? `/${rel}` : ""}`;
-  return `resolved="$(realpath -m -- ${shQuote(target)})" && case "$resolved" in ${shQuote(base)}|${shQuote(base)}/*|${shQuote(AGENT_SHARED)}|${shQuote(AGENT_SHARED)}/*) ;; *) echo 'Path is outside the workspace.' >&2; exit 73 ;; esac && `;
+  return `resolved="$(realpath -m -- ${shQuote(target)})" && case "$resolved" in ${shQuote(base)}|${shQuote(base)}/*) ;; *) echo 'Path is outside the workspace.' >&2; exit 73 ;; esac && `;
 }
 
 async function dockerShell({ command, cwd = ".", stdin = "", timeoutMs }) {

@@ -994,6 +994,20 @@ describe("agents mutations", () => {
           sandboxId: sessionCopy.id,
         },
       });
+      await db.sandbox.update({
+        where: { id: sessionCopy.id },
+        data: {
+          config: {
+            managedBy: "agent-conversation",
+            scope: "session",
+            agentId: owner.id,
+            ownerKind: "conversation",
+            ownerId: conversation.id,
+            agentRevisionId: revision.id,
+            sourceSandboxId: "revision",
+          },
+        },
+      });
       const token = {
         workspaceId,
         agentId: owner.id,

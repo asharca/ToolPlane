@@ -11,6 +11,12 @@
 @source "../../node_modules/@streamdown/code/dist/*.js";
 @source "../../node_modules/@streamdown/mermaid/dist/*.js";
 
+/* Map Streamdown's sidebar surface utilities onto the card surface so mermaid
+   and static code blocks never fall back to transparent fills or currentColor borders. */
+@theme inline {
+  --color-sidebar: var(--card);
+}
+
 /* Fields read as fields through a faint fill plus a border clearly stronger
    than structural --border (about 1.6:1), without outlining every control in
    near-text contrast. Structural borders stay on --border. */

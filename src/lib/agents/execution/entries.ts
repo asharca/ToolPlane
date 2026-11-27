@@ -46,6 +46,10 @@ import {
   agentTurnTimeline,
   type AgentTurnTimeline,
 } from "@/lib/agents/turn-timeline";
+import {
+  TODO_LIST_PART,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 import { taskOutputReplaySchema } from "./live-output-read";
 import {
   runtimeFailureText,
@@ -630,7 +634,8 @@ export type AgentEntryRuntimePart =
   | { type: typeof COMMAND_RESULT_PART; data: RuntimeCommandResult }
   | StreamRuleTriggerPart
   | { type: typeof CONTEXT_MAINTENANCE_PART; data: ContextMaintenance }
-  | { type: typeof AGENT_TURN_TIMELINE_PART; data: AgentTurnTimeline };
+  | { type: typeof AGENT_TURN_TIMELINE_PART; data: AgentTurnTimeline }
+  | { type: typeof TODO_LIST_PART; data: { todos: TodoBlockItem[] } };
 const piSdkMetadataSchema = z
   .object({
     commands: RuntimeCommandsSchema,
@@ -669,7 +674,20 @@ export function agentEntryRuntimeParts(task: Task): AgentEntryRuntimePart[] {
       ...(typeof startedAt === "number" ? { startedAt } : {}),
     },
   };
-  if (task.status?.state !== TaskState.TASK_STATE_COMPLETED) return [identity];
+  const settledTodos = live?.todos?.length
+    ? live.todos
+    : replay.success &&
+        replay.data.taskId === task.id &&
+        replay.data.todos?.length
+      ? replay.data.todos
+      : undefined;
+  const baseParts: AgentEntryRuntimePart[] = [
+    identity,
+    ...(settledTodos
+      ? [{ type: TODO_LIST_PART, data: { todos: settledTodos } } as const]
+      : []),
+  ];
+  if (task.status?.state !== TaskState.TASK_STATE_COMPLETED) return baseParts;
   for (let index = task.artifacts.length - 1; index >= 0; index--) {
     const artifact = task.artifacts[index];
     if (!artifact.parts.some((part) => part.content?.$case === "text"))
@@ -684,7 +702,7 @@ export function agentEntryRuntimeParts(task: Task): AgentEntryRuntimePart[] {
     const { commands, usage, commandResult, model, contextMaintenance } =
       parsed.data;
     const parts: AgentEntryRuntimePart[] = [
-      identity,
+      ...baseParts,
       {
         type: RUNTIME_COMMANDS_PART,
         data: { runtimeKind, commands },
@@ -710,5 +728,5 @@ export function agentEntryRuntimeParts(task: Task): AgentEntryRuntimePart[] {
       parts.push({ type: CONTEXT_MAINTENANCE_PART, data: marker });
     return parts;
   }
-  return [identity];
+  return baseParts;
 }

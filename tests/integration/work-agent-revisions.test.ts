@@ -203,6 +203,46 @@ async function fixture() {
   });
   return { agent, config, revision };
 }
+async function mapWorkRuntime(
+  work: {
+    id: string;
+    conversationId: string;
+    agentId: string;
+    agentRevisionId: string | null;
+  },
+  sourceSandboxId: string,
+) {
+  const deployment = await db.deployment.create({
+    data: { workspaceId, source: "sandbox", status: "running" },
+  });
+  const sandbox = await db.sandbox.create({
+    data: {
+      workspaceId,
+      name: "Pinned session",
+      slug: randomUUID(),
+      deploymentId: deployment.id,
+      config: {
+        managedBy: "agent-conversation",
+        scope: "session",
+        agentId: work.agentId,
+        ownerKind: "conversation",
+        ownerId: work.conversationId,
+        agentRevisionId: work.agentRevisionId,
+        sourceSandboxId,
+      },
+    },
+  });
+  await db.conversation.update({
+    where: { id: work.conversationId },
+    data: { sandboxId: sandbox.id },
+  });
+  await db.workSession.update({
+    where: { id: work.id },
+    data: { sandboxId: sandbox.id },
+  });
+  return sandbox.id;
+}
+
 describe.sequential("Work and local A2A owner revisions", () => {
   it("revalidates Agent mentions against the Work pin and rebuilds client-provided instructions", async () => {
     const { agent, config, revision } = await fixture();
@@ -856,17 +896,15 @@ describe.sequential("Work and local A2A owner revisions", () => {
       a2aActorId: userId,
       task: "Fallback authorization",
     });
-    if (!work?.sandboxId) throw new Error("Missing Work sandbox");
-    await db.conversation.update({
-      where: { id: work.conversationId },
-      data: { sandboxId: work.sandboxId },
-    });
+    if (!work || !config.sandboxTemplateId)
+      throw new Error("Missing Work fixture");
+    const sandboxId = await mapWorkRuntime(work, config.sandboxTemplateId);
     const token = {
       workspaceId,
       agentId: agent.id,
       agentRevisionId: published.id,
       providerId,
-      sandboxId: work.sandboxId,
+      sandboxId,
       conversationId: work.conversationId,
       deploymentIds: [],
       exp: Math.floor(Date.now() / 1000) + 300,
@@ -943,22 +981,20 @@ describe.sequential("Work and local A2A owner revisions", () => {
     ).toBe(1);
   });
   it("persists native Work todos and scopes dialogs to the live turn and initiating browser actor", async () => {
-    const { agent, revision } = await fixture();
+    const { agent, config, revision } = await fixture();
     const work = await createWorkSession({
       workspaceId,
       agentId: agent.id,
       a2aActorId: userId,
       task: "Native Work UI",
     });
-    if (!work?.sandboxId) throw new Error("Missing Work fixture");
+    if (!work || !config.sandboxTemplateId)
+      throw new Error("Missing Work fixture");
+    const sandboxId = await mapWorkRuntime(work, config.sandboxTemplateId);
     browserActor.id = userId;
     await db.workSession.update({
       where: { id: work.id },
       data: { status: "running" },
-    });
-    await db.conversation.update({
-      where: { id: work.conversationId },
-      data: { sandboxId: work.sandboxId },
     });
     const scope = {
       conversationId: work.conversationId,
@@ -968,7 +1004,7 @@ describe.sequential("Work and local A2A owner revisions", () => {
     };
     const claims = {
       ...scope,
-      sandboxId: work.sandboxId,
+      sandboxId,
       providerId,
       deploymentIds: [],
       exp: Math.floor(Date.now() / 1000) + 300,

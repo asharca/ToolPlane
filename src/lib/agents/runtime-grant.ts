@@ -4,7 +4,6 @@ import {
   UnsupportedOperationError,
 } from "@a2a-js/sdk/errors";
 import type { Prisma } from "@prisma/client";
-import { isDeepStrictEqual } from "node:util";
 import { db } from "@/lib/db";
 import type {
   AgentPluginProxyTokenPayload,
@@ -28,7 +27,6 @@ import {
   isExternalSandboxAccess,
   narrowExternalSandboxAccess,
 } from "@/lib/sandboxes/external";
-import { AgentRevisionConfigSchema } from "./revision-types";
 import { enrichLogContext } from "@/lib/observability/context";
 import { recordEvent } from "@/lib/observability/events";
 import { entryConversationIds } from "./entry-kinds";
@@ -187,6 +185,9 @@ async function verifyActiveRuntimeSession(
       id: token.sandboxId,
       workspaceId: token.workspaceId,
       kind: "docker",
+      deployment: {
+        status: { notIn: ["deleting", "archiving", "reclaiming"] },
+      },
     },
     select: { config: true },
   });
@@ -200,33 +201,14 @@ async function verifyActiveRuntimeSession(
   if (config.readOnly === true) return null;
   const conversationId = token.conversationId ?? contextConversationId;
   if (
-    conversationId &&
-    Array.isArray(config.pendingWorkspaceDeletes) &&
-    config.pendingWorkspaceDeletes.includes(conversationId)
+    config.managedBy !== "agent-conversation" ||
+    config.scope !== "session" ||
+    config.agentId !== token.agentId ||
+    config.agentRevisionId !== token.agentRevisionId ||
+    config.ownerKind !== (conversationId ? "conversation" : "context") ||
+    config.ownerId !== (conversationId ?? token.a2aContextId)
   )
     return null;
-  if (config.scope === "agent") {
-    if (
-      config.managedBy !== "agent-conversation" ||
-      config.agentId !== token.agentId ||
-      typeof config.agentRevisionId !== "string"
-    )
-      return null;
-    const pinned = await tx.agentRevision.findFirst({
-      where: { id: config.agentRevisionId, agentId: token.agentId },
-      select: { config: true },
-    });
-    if (!pinned) return null;
-    const environmentOwner = AgentRevisionConfigSchema.parse(pinned.config);
-    if (
-      environmentOwner.runtimeKind !== revision.config.runtimeKind ||
-      !isDeepStrictEqual(
-        environmentOwner.environment,
-        revision.config.environment,
-      )
-    )
-      return null;
-  }
   return { revision, agent, conversationId };
 }
 

@@ -29,8 +29,8 @@ import {
   AnimatedSidebarContent,
   AnimatedSidebarGroup,
   AnimatedSidebarGroupContent,
-  AnimatedSidebarRail,
 } from "@/components/motion/animated-sidebar";
+import { ChatAppSidebarRail } from "@/components/dashboard/chat/ChatApp";
 import {
   CenterMorphModal,
   CenterMorphModalContent,
@@ -1442,7 +1442,7 @@ export function WorkSidebar({
             </AnimatedSidebarGroupContent>
           </AnimatedSidebarGroup>
         </AnimatedSidebarContent>
-        <AnimatedSidebarRail />
+        <ChatAppSidebarRail label={t("resizeSidebar")} />
       </AnimatedSidebar>
       <SidebarGroupDialog
         initialName={groupEditor?.name ?? ""}

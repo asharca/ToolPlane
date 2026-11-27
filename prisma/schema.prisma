@@ -452,6 +452,7 @@ model Sandbox {
   hostRoot           String?
   network            String              @default("isolated")
   config             Json?
+  lastActiveAt       DateTime            @default(now())
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   agentLinks         AgentSandbox[]
@@ -1056,6 +1057,15 @@ model PiSessionPackageSet {
   @@index([sandboxId])
 }
 
+model PiSessionCheckpoint {
+  id             String        @id @default(cuid())
+  conversationId String?       @unique
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  contextId      String?       @unique
+  context        A2AContext?   @relation(fields: [contextId], references: [id], onDelete: Cascade)
+  archive        Bytes
+}
+
 model PiSessionPackage {
   packageSetId String
   packageSet PiSessionPackageSet @relation(fields: [packageSetId], references: [id], onDelete: Cascade)
@@ -1394,6 +1404,7 @@ model Conversation {
   agent                 Agent                    @relation(fields: [agentId], references: [id], onDelete: Cascade)
   sandboxId             String?
   sandbox               Sandbox?                 @relation(fields: [sandboxId], references: [id], onDelete: Restrict)
+  piCheckpoint          PiSessionCheckpoint?
   title                 String?
   // Provenance only; source history remains append-only even if its conversation is removed.
   branchedFromConversationId String?
@@ -1826,6 +1837,7 @@ model A2AContext {
   agent               Agent?               @relation(fields: [agentId], references: [id], onDelete: Cascade)
   sandboxId           String?
   sandbox             Sandbox? @relation(fields: [sandboxId], references: [id], onDelete: Restrict)
+  piCheckpoint        PiSessionCheckpoint?
   @@index([sandboxId])
   targetBinding       String?
   endpointId          String?
