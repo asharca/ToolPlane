@@ -70,7 +70,7 @@ export async function validateExternalSandboxes(
       })
     )
       throw new AgentConfigurationError(
-        "Only SSH, connector or standalone Docker sandboxes in this workspace can be attached.",
+        "Only VM, SSH, connector or standalone Docker sandboxes in this workspace can be attached.",
       );
   }
   return requested.map(({ sandboxId, access }) => ({ sandboxId, access }));

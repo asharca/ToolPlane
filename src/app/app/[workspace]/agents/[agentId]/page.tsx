@@ -34,6 +34,7 @@ import { listPluginBindingDeployments } from "@/lib/plugins/binding-deployments"
 import { reasoningModelIds } from "@/lib/agents/model";
 import { normalizeReasoningLevel } from "@/lib/agents/constants";
 import { A2A_LIMITS } from "@/lib/a2a/model";
+import { sandboxDisplayStatus } from "@/components/dashboard/sandboxes/vm";
 
 export const dynamic = "force-dynamic";
 
@@ -258,9 +259,10 @@ export default async function AgentDetailPage({
                 name: sandbox.name,
                 kind: sandbox.kind,
                 access: isExternalSandboxAccess(access) ? access : null,
-                status: effectiveStatus(
-                  sandbox.deploymentId,
+                status: sandboxDisplayStatus(
+                  sandbox.kind,
                   sandbox.deployment.status,
+                  (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
                 ),
               };
             }),

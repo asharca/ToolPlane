@@ -158,6 +158,59 @@ function agentTelemetry(
   return result;
 }
 
+// VM management suppresses request payloads. Admit only these fixed process
+// diagnostics, never command lines, paths, daemon output or guest content.
+const vmDiagnostic = z.object({
+  operation: z.enum([
+    "provision",
+    "read_allocation",
+    "prepare_image",
+    "load_ssh_adapter",
+    "ssh.sandbox_info",
+    "bridge.ready",
+    "cloud-localds",
+    "ssh-keygen",
+    "virsh.version",
+    "virsh.start",
+    "virsh.shutdown",
+    "virsh.destroy",
+    "virsh.domstate",
+    "virsh.domuuid",
+    "virsh.list",
+    "virsh.define",
+    "virsh.undefine",
+    "virsh.managedsave",
+    "virsh.vol-list",
+    "virsh.vol-path",
+    "virsh.vol-upload",
+    "virsh.vol-delete",
+    "virsh.vol-create-as",
+    "virsh.pool-refresh",
+    "virsh.pool-dumpxml",
+    "virsh.pool-list",
+    "virsh.pool-define-as",
+    "virsh.pool-start",
+    "virsh.pool-autostart",
+    "virsh.pool-build",
+    "virsh.net-list",
+    "virsh.net-dumpxml",
+    "virsh.net-update",
+    "virsh.net-define",
+    "virsh.net-start",
+    "virsh.net-autostart",
+    "virsh.nwfilter-define",
+    "virsh.nwfilter-list",
+    "virsh.nwfilter-dumpxml",
+  ]),
+  detail: z.enum([
+    "failed",
+    "permission_denied",
+    "unavailable",
+    "timed_out",
+    "invalid_volume_path",
+  ]),
+});
+
 async function persistEvent(entry: LogEntry): Promise<void> {
   const currentContext = getLogContext();
   if (!currentContext) return withLogContext({}, () => recordEvent(entry));
@@ -251,11 +304,18 @@ async function persistEvent(entry: LogEntry): Promise<void> {
       )
     : undefined;
   const tokenId = entryTokenId ?? contextTokenId;
-  const attributeData = validatedA2a
-    ? { ...agentTelemetry(attributes), a2a: validatedA2a }
-    : sensitive
-      ? agentTelemetry(attributes)
-      : (attributes ?? {});
+  const vmFailure =
+    entry.domain === "runtime" &&
+    ["runtime.vm.provision_failed", "runtime.vm.lifecycle_failed"].includes(
+      entry.eventName,
+    );
+  const attributeData = vmFailure
+    ? (vmDiagnostic.safeParse(attributes).data ?? {})
+    : validatedA2a
+      ? { ...agentTelemetry(attributes), a2a: validatedA2a }
+      : sensitive
+        ? agentTelemetry(attributes)
+        : (attributes ?? {});
   const safeAttributes = sanitizeLog(
     { data: attributeData, instance: process.pid, version },
     secrets,

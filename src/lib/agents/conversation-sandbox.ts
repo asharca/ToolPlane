@@ -17,7 +17,6 @@ import {
 import {
   allowProcessRestart,
   killProcess,
-  livePort,
   liveStatus,
   startProcess,
 } from "@/lib/process/supervisor";
@@ -80,6 +79,7 @@ import {
   recordSandboxActivity,
   frozenSandboxes,
   sandboxAccesses as accesses,
+  sandboxTerminalIdle as terminalIdle,
 } from "@/lib/sandboxes/activity";
 export { beginAgentConversationSandboxAccess } from "@/lib/sandboxes/activity";
 function managed(config: Prisma.JsonValue | null): ManagedConfig | null {
@@ -1016,22 +1016,6 @@ export async function deleteAgentContextSandbox(input: {
     await withAgentMaintenanceLease(input.agentId, () =>
       removeManagedSandbox(owned.id, input.workspaceId),
     );
-}
-
-async function terminalIdle(deploymentId: string) {
-  const port = livePort(deploymentId);
-  if (!port) return false;
-  const response = await fetch(`http://127.0.0.1:${port}/terminal/activity`, {
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) return false;
-  const value: unknown = await response.json();
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "active" in value &&
-    value.active === 0
-  );
 }
 
 function sessionSandboxWhere(

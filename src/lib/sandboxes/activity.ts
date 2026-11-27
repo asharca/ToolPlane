@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { logSystemEvent } from "@/lib/observability/system";
+import { livePort } from "@/lib/process/supervisor";
 type Access = { active: number; usedAt: number; persistedAt?: number };
 const root = globalThis as typeof globalThis & {
   __sandboxAccess?: Map<string, Access>;
@@ -51,4 +52,19 @@ export function beginAgentConversationSandboxAccess(
     entry.active -= 1;
     void recordSandboxActivity(sandboxId);
   };
+}
+export async function sandboxTerminalIdle(deploymentId: string) {
+  const port = livePort(deploymentId);
+  if (!port) return false;
+  const response = await fetch(`http://127.0.0.1:${port}/terminal/activity`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) return false;
+  const value: unknown = await response.json();
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "active" in value &&
+    value.active === 0
+  );
 }

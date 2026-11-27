@@ -305,6 +305,30 @@ describe("conversation workspace authorization and activity", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("closes the upstream terminal and revocation timer on request abort during a pending read", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const request = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))),
+    );
+    try {
+      const response = await GET(
+        new Request("http://localhost/stream", { signal: request.signal }),
+        context(["terminal", "session", "stream"]),
+      );
+      const pending = response.body?.getReader().read();
+      request.abort();
+      expect(m.release).toHaveBeenCalledOnce();
+      await expect(pending).resolves.toMatchObject({ done: true });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
   it.each([
     "membership",
     "credential",

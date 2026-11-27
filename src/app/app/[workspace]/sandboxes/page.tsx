@@ -7,7 +7,7 @@ import { ButtonLink } from "@/components/motion/button";
 import { getLocale, getTranslations } from "next-intl/server";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { Bot, Boxes, Cpu, Laptop, Terminal } from "lucide-react";
+import { Bot, Boxes, Cpu, Laptop, Monitor, Terminal } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { listSandboxes } from "@/lib/sandboxes/queries";
@@ -19,12 +19,8 @@ import {
   connectorFromConfig,
   type SandboxConnectorConfig,
 } from "@/lib/sandboxes/connector";
-import {
-  deleteSandboxAction,
-  restartSandboxAction,
-  startSandboxAction,
-  stopSandboxAction,
-} from "@/lib/sandboxes/actions";
+import { SandboxDeleteForm } from "@/components/dashboard/sandboxes/SandboxDeleteForm";
+import { SandboxLifecycleForm } from "@/components/dashboard/sandboxes/SandboxLifecycleForm";
 import {
   DEFAULT_SANDBOX_IMAGE,
   findSandboxImageOption,
@@ -35,14 +31,18 @@ import { SandboxStatusRefresher } from "@/components/dashboard/sandboxes/Sandbox
 import { SandboxCreateForm } from "@/components/dashboard/sandboxes/SandboxCreateForm";
 import { SandboxConnectorStatus } from "@/components/dashboard/sandboxes/SandboxConnectorStatus";
 import { SandboxBatchTable } from "@/components/dashboard/sandboxes/SandboxBatchTable";
+import {
+  VM_FAILURE_MESSAGES,
+  sandboxDisplayStatus,
+  vmFromConfig,
+  vmMemoryGiB,
+} from "@/components/dashboard/sandboxes/vm";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import {
   DashboardEmptyState,
   DashboardPage,
   DashboardToolbar,
 } from "@/components/dashboard/DashboardUI";
-import { SubmitButton } from "@/components/dashboard/SubmitButton";
-import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
@@ -97,6 +97,16 @@ function backingStore(
     return `${server.username}@${host}${server.port === 22 ? "" : `:${server.port}`} · ${server.root}`;
   }
   if (sandbox.kind === "host") return t("legacyHostDisabled");
+  if (sandbox.kind === "vm") {
+    const vm = vmFromConfig(sandbox.config);
+    return vm
+      ? t("vmResources", {
+          cpus: vm.cpus,
+          memory: vmMemoryGiB(vm.memoryMiB),
+          disk: vm.diskGiB,
+        })
+      : "—";
+  }
   const image = sandbox.image ?? DEFAULT_SANDBOX_IMAGE;
   const option = findSandboxImageOption(image);
   return option ? option.name : image;
@@ -108,8 +118,33 @@ function modeLabel(
 ): string {
   if (kind === "connector") return t("connectorMode");
   if (kind === "ssh") return t("sshMode");
+  if (kind === "vm") return t("vmMode");
   if (kind === "host") return t("disabledHostMode");
   return t("docker");
+}
+
+function kindIcon(
+  kind: string,
+  className: string,
+  fallback: "cpu" | "terminal",
+) {
+  if (kind === "connector") return <Laptop className={className} />;
+  if (kind === "vm") return <Monitor className={className} />;
+  return fallback === "cpu" ? (
+    <Cpu className={className} />
+  ) : (
+    <Terminal className={className} />
+  );
+}
+
+function vmFailureText(
+  sandbox: { kind: string; config: unknown },
+  status: string,
+  t: Awaited<ReturnType<typeof getTranslations>>,
+): string | null {
+  if (sandbox.kind !== "vm" || status !== "error") return null;
+  const code = vmFromConfig(sandbox.config)?.failureCode;
+  return code ? t(VM_FAILURE_MESSAGES[code]) : null;
 }
 
 function connectorMeta(
@@ -156,9 +191,10 @@ export default async function SandboxesPage({
     scope === "runtime" ? runtimeSandboxes : externalSandboxes
   ).map((sandbox) => ({ sandbox }));
   const anyProvisioning = sandboxRows.some(({ sandbox }) => {
-    const status = effectiveStatus(
-      sandbox.deploymentId,
+    const status = sandboxDisplayStatus(
+      sandbox.kind,
       sandbox.deployment.status,
+      (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
     );
     return (
       status === "provisioning" ||
@@ -227,13 +263,16 @@ export default async function SandboxesPage({
             (() => {
               const items = sandboxRows.map((row) => {
                 const s = row.sandbox;
-                const status = effectiveStatus(
-                  s.deploymentId,
+                const status = sandboxDisplayStatus(
+                  s.kind,
                   s.deployment.status,
+                  (dbStatus) => effectiveStatus(s.deploymentId, dbStatus),
                 );
                 const running =
                   status === "running" || status === "provisioning";
-                const lifecycleBlocked = LIFECYCLE_BLOCKED_STATUSES.has(status);
+                const lifecycleBlocked =
+                  LIFECYCLE_BLOCKED_STATUSES.has(status) ||
+                  (s.kind === "vm" && status === "provisioning");
                 const managed = s.role === "runtime";
                 const connector = connectorFromConfig(s.config);
                 const disabledLegacy =
@@ -271,44 +310,29 @@ export default async function SandboxesPage({
                     disabledLegacy ||
                     lifecycleBlocked ? null : running ? (
                       <>
-                        <form action={stopSandboxAction}>
-                          <input type="hidden" name="workspace" value={slug} />
-                          <input type="hidden" name="sandboxId" value={s.id} />
-                          <SubmitButton
-                            flash={false}
-                            pendingLabel={t("stopping")}
-                            variant="secondary"
-                            size="sm"
-                          >
-                            {t("stop")}
-                          </SubmitButton>
-                        </form>
-                        <form action={restartSandboxAction}>
-                          <input type="hidden" name="workspace" value={slug} />
-                          <input type="hidden" name="sandboxId" value={s.id} />
-                          <SubmitButton
-                            flash={false}
-                            pendingLabel={t("restarting")}
-                            variant="ghost"
-                            size="sm"
-                          >
-                            {t("restart")}
-                          </SubmitButton>
-                        </form>
+                        <SandboxLifecycleForm
+                          workspace={slug}
+                          sandboxId={s.id}
+                          deploymentId={s.deploymentId}
+                          operation="stop"
+                          variant="secondary"
+                        />
+                        <SandboxLifecycleForm
+                          workspace={slug}
+                          sandboxId={s.id}
+                          deploymentId={s.deploymentId}
+                          operation="restart"
+                          variant="ghost"
+                        />
                       </>
                     ) : (
-                      <form action={startSandboxAction}>
-                        <input type="hidden" name="workspace" value={slug} />
-                        <input type="hidden" name="sandboxId" value={s.id} />
-                        <SubmitButton
-                          flash={false}
-                          pendingLabel={t("starting")}
-                          variant="secondary"
-                          size="sm"
-                        >
-                          {t("start")}
-                        </SubmitButton>
-                      </form>
+                      <SandboxLifecycleForm
+                        workspace={slug}
+                        sandboxId={s.id}
+                        deploymentId={s.deploymentId}
+                        operation="start"
+                        variant="secondary"
+                      />
                     )}
                     {agent ? (
                       <ButtonLink
@@ -327,23 +351,38 @@ export default async function SandboxesPage({
                         {t("inspect")}
                       </ButtonLink>
                     ) : (
-                      <form action={deleteSandboxAction}>
-                        <input type="hidden" name="workspace" value={slug} />
-                        <input type="hidden" name="sandboxId" value={s.id} />
-                        <ConfirmSubmitButton
-                          triggerLabel={t("delete")}
-                          confirmLabel={common("confirm")}
-                          cancelLabel={common("cancel")}
-                          prompt={t("deleteSandboxShortPrompt", {
-                            name: s.name,
-                          })}
-                          pendingLabel={t("deletingSandbox")}
-                          promptClassName="max-w-36 text-right text-xs text-muted-foreground"
-                        />
-                      </form>
+                      <SandboxDeleteForm
+                        workspace={slug}
+                        sandboxId={s.id}
+                        deploymentId={s.deploymentId}
+                        triggerLabel={t("delete")}
+                        confirmLabel={common("confirm")}
+                        cancelLabel={common("cancel")}
+                        prompt={t("deleteSandboxShortPrompt", {
+                          name: s.name,
+                        })}
+                        pendingLabel={t("deletingSandbox")}
+                        promptClassName="max-w-36 text-right text-xs text-muted-foreground"
+                      />
                     )}
                   </div>
                 );
+                const failureText = vmFailureText(s, status, t);
+                const statusContent =
+                  managed && status === "stopped" ? (
+                    <AnimatedBadge key={s.id} status="neutral" size="sm">
+                      {t("runtimeStandby")}
+                    </AnimatedBadge>
+                  ) : (
+                    <div key={s.id} className="space-y-1">
+                      <StatusBadge status={status} />
+                      {failureText ? (
+                        <p className="text-xs text-destructive">
+                          {failureText}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
                 return {
                   s,
                   status,
@@ -356,6 +395,7 @@ export default async function SandboxesPage({
                   subtitle,
                   storeSummary,
                   actionsContent,
+                  statusContent,
                 };
               });
 
@@ -363,7 +403,7 @@ export default async function SandboxesPage({
                 <>
                   <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card md:hidden">
                     {items.map((item) => {
-                      const { s, status, managed, connector } = item;
+                      const { s, connector } = item;
                       return (
                         <li key={s.id} className="space-y-3 p-3.5">
                           <div className="flex items-start justify-between gap-2">
@@ -372,11 +412,7 @@ export default async function SandboxesPage({
                               className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                                {s.kind === "connector" ? (
-                                  <Laptop className="size-4" />
-                                ) : (
-                                  <Terminal className="size-4" />
-                                )}
+                                {kindIcon(s.kind, "size-4", "terminal")}
                               </span>
                               <span className="min-w-0 flex-1">
                                 <span className="block truncate font-medium text-foreground">
@@ -389,26 +425,14 @@ export default async function SandboxesPage({
                                 ) : null}
                               </span>
                             </Link>
-                            {managed && status === "stopped" ? (
-                              <AnimatedBadge status="neutral" size="sm">
-                                {t("runtimeStandby")}
-                              </AnimatedBadge>
-                            ) : (
-                              <StatusBadge status={status} />
-                            )}
+                            {item.statusContent}
                           </div>
                           <div className="space-y-1 text-xs text-muted-foreground">
                             <div className="flex flex-wrap items-center gap-2">
                               <AnimatedBadge
                                 status="neutral"
                                 size="sm"
-                                icon={
-                                  s.kind === "connector" ? (
-                                    <Laptop className="size-3.5" />
-                                  ) : (
-                                    <Cpu className="size-3.5" />
-                                  )
-                                }
+                                icon={kindIcon(s.kind, "size-3.5", "cpu")}
                               >
                                 {modeLabel(s.kind, t)}
                               </AnimatedBadge>
@@ -518,11 +542,7 @@ export default async function SandboxesPage({
                               >
                                 <div className="flex min-w-0 items-center gap-2.5">
                                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                                    {s.kind === "connector" ? (
-                                      <Laptop className="size-4" />
-                                    ) : (
-                                      <Terminal className="size-4" />
-                                    )}
+                                    {kindIcon(s.kind, "size-4", "terminal")}
                                   </span>
                                   <div className="min-w-0 flex-1">
                                     <div className="truncate font-medium text-foreground">
@@ -541,25 +561,13 @@ export default async function SandboxesPage({
                               <AnimatedBadge
                                 status="neutral"
                                 size="sm"
-                                icon={
-                                  s.kind === "connector" ? (
-                                    <Laptop className="size-3.5" />
-                                  ) : (
-                                    <Cpu className="size-3.5" />
-                                  )
-                                }
+                                icon={kindIcon(s.kind, "size-3.5", "cpu")}
                               >
                                 {modeLabel(s.kind, t)}
                               </AnimatedBadge>
                             </div>,
                             <div key="status" className="min-w-0">
-                              {managed && status === "stopped" ? (
-                                <AnimatedBadge status="neutral" size="sm">
-                                  {t("runtimeStandby")}
-                                </AnimatedBadge>
-                              ) : (
-                                <StatusBadge status={status} />
-                              )}
+                              {item.statusContent}
                             </div>,
                             <div key="storage" className="min-w-0 max-w-full">
                               <div
@@ -573,7 +581,9 @@ export default async function SandboxesPage({
                               >
                                 {s.kind === "connector"
                                   ? connectorMeta(connector, t)
-                                  : t("networkValue", { network: s.network })}
+                                  : s.kind === "vm"
+                                    ? t("vmNetwork")
+                                    : t("networkValue", { network: s.network })}
                               </div>
                               {s.kind === "connector" && connector ? (
                                 <div className="mt-1">

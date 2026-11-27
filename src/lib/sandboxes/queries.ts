@@ -1,12 +1,18 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { isSessionSandbox } from "./external";
+import { publicVmConfig } from "./vm/config";
+import { readSandboxEnv } from "./env";
 
 type SandboxOwner = { id: string; name: string };
 type SandboxRole = "runtime" | "template" | "history" | "external";
 
 async function withSandboxMetadata<
-  T extends { config: unknown; agentLinks: { agent: SandboxOwner }[] },
+  T extends {
+    kind: string;
+    config: unknown;
+    agentLinks: { agent: SandboxOwner }[];
+  },
 >(workspaceId: string, sandboxes: T[]) {
   const metadata = sandboxes.map((sandbox) => {
     const config =
@@ -47,6 +53,14 @@ async function withSandboxMetadata<
     const { role, managed, agentId } = metadata[index];
     return {
       ...sandbox,
+      ...(sandbox.kind === "vm"
+        ? {
+            config: {
+              ...publicVmConfig(sandbox.config),
+              env: readSandboxEnv(sandbox.config),
+            },
+          }
+        : {}),
       ownerAgent: managed
         ? (agentId && ownersById.get(agentId)) || null
         : (sandbox.agentLinks[0]?.agent ?? null),

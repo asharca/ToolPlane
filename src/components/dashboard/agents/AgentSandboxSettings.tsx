@@ -2,7 +2,7 @@
 
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslations } from "next-intl";
-import { Box, Cable, Server, Trash2 } from "lucide-react";
+import { Box, Cable, Monitor, Server, Trash2 } from "lucide-react";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { FormSelect } from "@/components/ui/FormSelect";
 import {
@@ -28,7 +28,9 @@ function kindLabel(kind: string) {
     ? "sshMode"
     : kind === "connector"
       ? "connectorMode"
-      : "docker";
+      : kind === "vm"
+        ? "vmMode"
+        : "docker";
 }
 
 /** The Agent's own sandbox and the external sandboxes it may reach. */
@@ -111,7 +113,9 @@ export function AgentSandboxSettings({
                 ? Cable
                 : sandbox.kind === "ssh"
                   ? Server
-                  : Box;
+                  : sandbox.kind === "vm"
+                    ? Monitor
+                    : Box;
             return (
               <div
                 key={sandbox.id}

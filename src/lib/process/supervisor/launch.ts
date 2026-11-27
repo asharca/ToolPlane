@@ -215,7 +215,8 @@ export async function launchProcess(
       ? await ensureConnectorBroker()
       : null;
   const sshWorkspaceId =
-    spec.kind === "sandbox" && spec.sandboxKind === "ssh"
+    spec.kind === "sandbox" &&
+    (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm")
       ? (workspaceId ??
         (
           await db.deployment.findUnique({
@@ -290,7 +291,10 @@ export async function launchProcess(
     }
     // Credentials are written only by the launch-lock holder: a concurrent
     // launch must never rewrite files a live child is reading.
-    if (spec.kind === "sandbox" && spec.sandboxKind === "ssh")
+    if (
+      spec.kind === "sandbox" &&
+      (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm")
+    )
       sshRuntime = await prepareSshRuntime({
         sandboxId: spec.sandboxId,
         workspaceId: sshWorkspaceId ?? "",
@@ -306,7 +310,7 @@ export async function launchProcess(
       });
       if (!sandbox) throw new Error("sandboxUnavailable");
       workspaceTransport = {
-        kind: sandbox.kind,
+        kind: sandbox.kind === "vm" ? "ssh" : sandbox.kind,
         cwd: spec.workspaceSandbox.cwd,
       };
       if (sandbox.kind === "docker")
@@ -315,7 +319,7 @@ export async function launchProcess(
         const broker = await ensureConnectorBroker();
         workspaceTransport.url = `${broker.internalUrl}/internal/connectors/${encodeURIComponent(sandbox.id)}/request`;
         workspaceTransport.token = broker.internalToken;
-      } else if (sandbox.kind === "ssh") {
+      } else if (sandbox.kind === "ssh" || sandbox.kind === "vm") {
         sshRuntime = await prepareSshRuntime({
           workspaceId,
           sandboxId: sandbox.id,
@@ -364,7 +368,8 @@ export async function launchProcess(
     releaseLaunchLock();
     if (
       workspaceTransport?.kind === "ssh" ||
-      (spec.kind === "sandbox" && spec.sandboxKind === "ssh")
+      (spec.kind === "sandbox" &&
+        (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm"))
     )
       await removeSshRuntimeDirectory(sshRuntimeDirectory(deploymentId));
     await persist(deploymentId, "error");

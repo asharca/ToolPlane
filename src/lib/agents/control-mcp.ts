@@ -150,7 +150,7 @@ export const AGENT_CONTROL_MCP_TOOLS = [
   {
     name: "create_agent",
     description:
-      "Create a native Pi SDK Agent draft atomically from existing workspace resources. Each Agent receives its own fixed sandbox; externalSandboxes optionally attaches SSH, connector or standalone Docker sandboxes (access read, write, or full including shell). Use providerId/model/systemPrompt to configure its model. Execution requires explicit revision publication after configuration. This call is non-idempotent; after an uncertain timeout, call list_agents before retrying.",
+      "Create a native Pi SDK Agent draft atomically from existing workspace resources. Each Agent receives its own fixed sandbox; externalSandboxes optionally attaches VM, SSH, connector or standalone Docker sandboxes (access read, write, or full including shell). Use providerId/model/systemPrompt to configure its model. Execution requires explicit revision publication after configuration. This call is non-idempotent; after an uncertain timeout, call list_agents before retrying.",
     inputSchema: {
       type: "object",
       properties: {

@@ -62,7 +62,7 @@ export type SpawnSpec =
       kind: "sandbox";
       name: string;
       sandboxId: string;
-      sandboxKind: "docker" | "connector" | "ssh";
+      sandboxKind: "docker" | "connector" | "ssh" | "vm";
       image?: string;
       volumeName?: string;
       network: McpNetwork;
@@ -377,7 +377,7 @@ function readCfg(installCfg: unknown): {
 
 function readSandboxCfg(installCfg: unknown): {
   sandboxId: string;
-  kind: "docker" | "connector" | "ssh";
+  kind: "docker" | "connector" | "ssh" | "vm";
   image?: string;
   volumeName?: string;
   network: McpNetwork;
@@ -399,8 +399,8 @@ function readSandboxCfg(installCfg: unknown): {
   const connector = connectorFromConfig(installCfg);
   // SSH credentials live in SandboxSshServer and are loaded at launch.
   const kind =
-    c.kind === "ssh"
-      ? "ssh"
+    c.kind === "ssh" || c.kind === "vm"
+      ? c.kind
       : c.kind === "connector" && connector
         ? "connector"
         : "docker";

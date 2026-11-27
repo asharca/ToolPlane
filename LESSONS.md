@@ -93,6 +93,16 @@
 - **约束层（结构）**：`scripts/sandbox-mcp-server.mjs` 在 runsc 下每次启动都同步 DNS，宿主机 pids 上限保持 4096；`src/lib/process/session-mcp.ts` 拒绝把 MCP 放进会话沙箱，原因码为 `MCP_AGENT_SANDBOX_UNSUPPORTED`。Kata 路径已删除。
 - **确认日期**：2026-11-27。
 
+### TP-L071：KVM 电脑要在真实宿主机上验收开机、第二台创建和断连释放，单台成功不代表可用
+
+**规则**：改动 libvirt 资源、SSH 就绪或沙箱访问计数时，在启用 AppArmor 的宿主机上实际创建两台 VM（第二台复用已有池、网络和过滤器），通过网页 Server Action 启动、停止和删除，并在关闭浏览器后确认访问计数归零；只看单测或第一台 VM 成功会漏掉这些问题。
+
+- **错误与原因（2026-11-27）**：本机 Ubuntu 的 `virt-aa-helper` 未为 `type='volume'` 磁盘加入 backing chain，域定义成功，但 `virsh start` 时 QEMU 读取基础镜像被拒。主控在同一个域上改用 `virsh vol-path` 返回的文件路径后开机成功。
+- **约束与验证**：域定义只接受专用池中本沙箱的 overlay 和 seed 路径，并使用 `type='file'`。单测覆盖路径边界；运行时验收应在 AppArmor 生效的宿主机上启动真实 overlay，等到 SSH 可用。见 [`libvirt.ts`](src/lib/sandboxes/vm/libvirt.ts) 和 [`sandbox-vm.test.ts`](tests/unit/sandbox-vm.test.ts)。
+- **同日 SSH 就绪复验**：使用同一条数据库凭据，独立 Node 适配器的 `sandbox_info` 成功，网页 Start 却报 `VM_BOOT_TIMEOUT`。Turbopack 在 Server Action 中把 Python worker 的 `import.meta.url` 资源转换为浏览器 `/_next/static/media/…` URL，`readFileSync` 失败后被当作 guest 未就绪重试。改从应用部署目录加载随包发布的 worker 后，未重启开发服务器，同一沙箱网页 Start 成功，部署转为 `running`，桥上的 `sandbox_info` 返回正确 ID。以后用实际 Server Action 与桥调用验收这个边界。
+- **同日第二台 VM 复验**：首台成功没有覆盖共享资源复用。第二台重定义已有 nwfilter 时遗漏 libvirt 分配的 UUID，建域前即失败。共享过滤器应比较现有定义，更新时沿用原 UUID。回归连续 ensure 两次，实际验收需在共享池和网络已有 VM 时再创建一台，并从未分配凭据的错误状态重试。
+- **终端断开补充（2026-11-27）**：关闭整个浏览器标签页十秒后，从无终端的列表页删除 VM 仍返回 `active_access`。流代理仅在下游读取完成或取消时释放访问，无法覆盖无人再读取的终端响应。部署和会话代理统一绑定入站 `Request.signal`，中断时释放访问并取消上游 reader。回归在上游读取尚未返回时中止请求，检查访问计数、取消和鉴权定时器清理；在线验收比较连接前、连接中、断开后的计数。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文

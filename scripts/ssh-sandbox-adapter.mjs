@@ -2,13 +2,9 @@ import { spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-// Read lazily so server code can import the argument builder without the worker.
+// Read from the deployed application root. Server-action bundlers turn a
+// module-relative asset URL into a browser URL that fs cannot open.
 let worker;
-const workerSource = () =>
-  (worker ??= readFileSync(
-    new URL("./ssh-sandbox-worker.py", import.meta.url),
-    "utf8",
-  ));
 const MAX_RESPONSE = 7_500_000;
 const TOOLS = new Set([
   "sandbox_info",
@@ -197,6 +193,11 @@ export function createSshSandbox(raw, identity = {}) {
       throw new Error("SSH credential files have unsafe permissions.");
   }
   const localEnv = sshEnvironment(target);
+  worker ??= readFileSync(
+    path.join(process.cwd(), "scripts", "ssh-sandbox-worker.py"),
+    "utf8",
+  );
+  const remoteWorker = `/usr/bin/python3 -u -c ${quote(worker)}`;
 
   async function request(tool, args = {}, env = {}) {
     if (!TOOLS.has(tool)) throw new Error("Unknown SSH sandbox tool.");
@@ -216,15 +217,11 @@ export function createSshSandbox(raw, identity = {}) {
       throw new Error("SSH request exceeds limit.");
     if (active.size >= 4) throw new Error("SSH sandbox is busy.");
     return new Promise((resolve, reject) => {
-      const child = spawn(
-        "/usr/bin/ssh",
-        sshArguments(target, `/usr/bin/python3 -u -c ${quote(workerSource())}`),
-        {
-          shell: false,
-          env: localEnv,
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      );
+      const child = spawn("/usr/bin/ssh", sshArguments(target, remoteWorker), {
+        shell: false,
+        env: localEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       active.add(child);
       let settled = false;
       let size = 0;

@@ -44,6 +44,7 @@ import {
   Upload,
 } from "lucide-react";
 import { FilePreviewDialog } from "@/components/dashboard/FilePreviewDialog";
+import { registerSandboxConsole } from "./console-release";
 import { previewType } from "@/lib/file-preview";
 import {
   parseSandboxDirectoryText,
@@ -281,6 +282,8 @@ export function SandboxConsole({
     initialEntries.length ? `${rpcBase}:${normalizePath(initialPath)}` : "",
   );
   const treeScopeRef = useRef(`${rpcBase}:${normalizePath(initialPath)}`);
+  // Set while a stop/restart from this page needs the terminal closed.
+  const [terminalReleased, setTerminalReleased] = useState(false);
 
   const rootPath = normalizePath(initialPath);
   const [entriesByPath, setEntriesByPath] = useState<
@@ -573,6 +576,31 @@ export function SandboxConsole({
     },
   );
 
+  useEffect(
+    () =>
+      registerSandboxConsole(deploymentId, {
+        async release() {
+          const sessionId = sessionIdRef.current;
+          setTerminalReleased(true);
+          if (!sessionId) return;
+          sessionIdRef.current = null;
+          const close = () =>
+            apiRequest(`${terminalBase}/${sessionId}`, {
+              method: "DELETE",
+            }).then(
+              () => undefined,
+              () => undefined,
+            );
+          await inputWritesRef.current.then(close, close);
+        },
+        restore() {
+          setTerminalReleased(false);
+        },
+      }),
+    [deploymentId, terminalBase],
+  );
+
+  const terminalRunning = running && !terminalReleased;
   useEffect(() => {
     if (!terminalVisible) return;
     // Explicit reconnects change generation; ordinary data refreshes keep the PTY.
@@ -580,12 +608,12 @@ export function SandboxConsole({
     return startTerminal(
       terminalBase,
       initialPath,
-      running,
+      terminalRunning,
       waitingForConnector,
     );
   }, [
     initialPath,
-    running,
+    terminalRunning,
     terminalBase,
     terminalGeneration,
     terminalVisible,

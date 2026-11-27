@@ -39,6 +39,7 @@ const defaultDeps: ReconcileDeps = {
         sandbox: {
           select: {
             id: true,
+            kind: true,
             config: true,
           },
         },
@@ -47,7 +48,8 @@ const defaultDeps: ReconcileDeps = {
     // Bound legacy Agent runtimes are read-only history, never restart targets.
     // Pi session execution and lazy public endpoints own their own startup.
     return deployments.filter(
-      (deployment) => !isReadOnlySandbox(deployment),
+      (deployment) =>
+        deployment.sandbox?.kind !== "vm" && !isReadOnlySandbox(deployment),
     ) as RunningDeployment[];
   },
   start: startProcess,

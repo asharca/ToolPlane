@@ -19,6 +19,7 @@ import {
   Cable,
   Check,
   Container,
+  Monitor,
   Plus,
   Server,
   Sparkles,
@@ -40,6 +41,7 @@ import {
   useDirtyFields,
 } from "@/components/dashboard/dialog";
 import { SshSandboxCreate } from "./SshSandboxCreate";
+import { VmSandboxCreate } from "./VmSandboxCreate";
 
 type Mode = "docker" | "connector";
 
@@ -235,7 +237,7 @@ export function SandboxCreateForm({
   workspaceId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<Mode | "ssh">("docker");
+  const [mode, setMode] = useState<Mode | "ssh" | "vm">("docker");
   const [selectedImage, setSelectedImage] = useState(DEFAULT_SANDBOX_IMAGE);
   const [customImage, setCustomImage] = useState("");
   const t = useTranslations("console.sandboxes");
@@ -258,7 +260,7 @@ export function SandboxCreateForm({
           description={t("chooseASandboxSource")}
           className="border-b border-border"
         />
-        <div className="grid shrink-0 gap-3 border-b border-border px-6 py-4 sm:grid-cols-3">
+        <div className="grid shrink-0 gap-3 border-b border-border px-6 py-4 sm:grid-cols-2 lg:grid-cols-4">
           <ModeButton
             active={mode === "docker"}
             icon={Container}
@@ -284,6 +286,13 @@ export function SandboxCreateForm({
             description={t("sshConnectionHint")}
             onClick={() => setMode("ssh")}
           />
+          <ModeButton
+            active={mode === "vm"}
+            icon={Monitor}
+            title={t("vmMode")}
+            description={t("vmModeHint")}
+            onClick={() => setMode("vm")}
+          />
         </div>
         {mode === "ssh" ? (
           <>
@@ -292,6 +301,8 @@ export function SandboxCreateForm({
             </DialogBody>
             <DialogFooter cancel={<DialogCancel />} />
           </>
+        ) : mode === "vm" ? (
+          <VmSandboxCreate workspace={workspace} />
         ) : (
           <SandboxCreateFields
             workspace={workspace}

@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import { logSystemEvent } from "@/lib/observability/system";
 import type { Deployment, Sandbox } from "@prisma/client";
 import { beginWorkspaceOperation } from "@/lib/workspace/operation-gate";
 import { trackRuntimeOperation } from "@/lib/runtime/ownership-state";
@@ -18,10 +19,17 @@ const root = globalThis as typeof globalThis & {
   __sandboxOperationQueues?: Map<string, Promise<void>>;
 };
 
+export class SandboxActiveAccessError extends Error {
+  constructor() {
+    super("Sandbox has active file or terminal access.");
+  }
+}
+
 export function enqueueSandboxOperation<T>(
   workspaceId: string,
   sandboxId: string,
   operation: () => Promise<T>,
+  accessPolicy: "reject" | "drain" = "reject",
 ): Promise<T | undefined> {
   const release = beginWorkspaceOperation(workspaceId);
   if (!release) return Promise.resolve(undefined);
@@ -33,10 +41,44 @@ export function enqueueSandboxOperation<T>(
     .then(() =>
       trackRuntimeOperation(() =>
         withSandboxExecutionLease(sandboxId, async () => {
-          if (sandboxAccesses.get(sandboxId)?.active)
-            throw new Error("Sandbox has active file or terminal access.");
+          if (sandboxAccesses.get(sandboxId)?.active) {
+            if (accessPolicy === "reject") throw new SandboxActiveAccessError();
+            // Only hold a user-requested drain for this workspace's sandbox.
+            const owned = await db.sandbox.findFirst({
+              where: { id: sandboxId, workspaceId },
+              select: { id: true },
+            });
+            if (!owned) return undefined;
+          }
           frozenSandboxes.add(sandboxId);
           try {
+            // Closing a PTY can acknowledge before its event stream releases
+            // access. Freeze reconnects while the outstanding stream ends.
+            if (
+              accessPolicy === "drain" &&
+              sandboxAccesses.get(sandboxId)?.active
+            ) {
+              const deadline = performance.now() + 5_000;
+              while (sandboxAccesses.get(sandboxId)?.active) {
+                const remaining = deadline - performance.now();
+                if (remaining <= 0) {
+                  logSystemEvent("runtime.sandbox.access_drain_timeout", {
+                    domain: "runtime",
+                    level: "warn",
+                    workspaceId,
+                    attributes: {
+                      sandboxId,
+                      activeAccesses:
+                        sandboxAccesses.get(sandboxId)?.active ?? 0,
+                    },
+                  });
+                  throw new SandboxActiveAccessError();
+                }
+                const { promise, resolve } = Promise.withResolvers<void>();
+                setTimeout(resolve, Math.min(50, Math.ceil(remaining)));
+                await promise;
+              }
+            }
             return await operation();
           } finally {
             frozenSandboxes.delete(sandboxId);

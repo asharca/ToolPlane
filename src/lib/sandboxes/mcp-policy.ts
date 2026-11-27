@@ -34,7 +34,8 @@ export function sandboxMcpExportable(sandbox: {
   return (
     sandbox.kind === "docker" ||
     sandbox.kind === "connector" ||
-    sandbox.kind === "ssh"
+    sandbox.kind === "ssh" ||
+    sandbox.kind === "vm"
   );
 }
 export function normalizeSandboxMcpTools(raw: unknown): SandboxMcpTool[] {

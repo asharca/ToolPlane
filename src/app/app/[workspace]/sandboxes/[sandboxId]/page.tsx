@@ -7,7 +7,14 @@ import { Input } from "@/components/motion/input";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
-import { Cpu, FolderOpen, Globe2, Laptop, Terminal } from "lucide-react";
+import {
+  Cpu,
+  FolderOpen,
+  Globe2,
+  Laptop,
+  Monitor,
+  Terminal,
+} from "lucide-react";
 import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { sandboxMcpResource } from "@/lib/sandboxes/oauth-policy";
@@ -32,24 +39,28 @@ import { connectorStatus } from "@/lib/sandboxes/connector-broker";
 import { dockerSandboxDisplays } from "@/lib/sandboxes/desktop";
 import { readConnectorSetupTokenCookie } from "@/lib/sandboxes/connector-setup-token";
 import {
-  deleteSandboxAction,
   generateConnectorCommandAction,
   renameSandboxAction,
-  restartSandboxAction,
-  startSandboxAction,
-  stopSandboxAction,
   updateSandboxEnvAction,
 } from "@/lib/sandboxes/actions";
 import { readSandboxEnv, sandboxEnvToText } from "@/lib/sandboxes/env";
 import { effectiveStatus } from "@/lib/process/supervisor";
 import { mcpRpc } from "@/lib/process/mcp-client";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
+import { SandboxLifecycleForm } from "@/components/dashboard/sandboxes/SandboxLifecycleForm";
+import { SandboxDeleteForm } from "@/components/dashboard/sandboxes/SandboxDeleteForm";
 import {
   DashboardPage,
   DashboardPanel,
 } from "@/components/dashboard/DashboardUI";
 import { SandboxWorkspace } from "@/components/dashboard/sandboxes/SandboxWorkspace";
 import { SandboxConnectorStatus } from "@/components/dashboard/sandboxes/SandboxConnectorStatus";
+import {
+  VM_FAILURE_MESSAGES,
+  sandboxDisplayStatus,
+  vmFromConfig,
+  vmMemoryGiB,
+} from "@/components/dashboard/sandboxes/vm";
 import {
   SandboxNameField,
   SandboxSettingsDialog,
@@ -58,7 +69,6 @@ import {
 import { DialogField } from "@/components/dashboard/dialog";
 import { SandboxDataManagement } from "@/components/dashboard/sandboxes/SandboxDataManagement";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
-import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
 import { SandboxStatusRefresher } from "@/components/dashboard/sandboxes/SandboxStatusRefresher";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
@@ -142,9 +152,10 @@ export default async function SandboxDetailPage({
       sandbox.config.readOnly === true,
   );
 
-  const status = effectiveStatus(
-    sandbox.deploymentId,
+  const status = sandboxDisplayStatus(
+    sandbox.kind,
     sandbox.deployment.status,
+    (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
   );
   const running = status === "running" || status === "provisioning";
   const lifecycleBlocked =
@@ -160,6 +171,12 @@ export default async function SandboxDetailPage({
       "deleting",
     ].includes(status);
   const connector = connectorFromConfig(sandbox.config);
+  const vm = sandbox.kind === "vm" ? vmFromConfig(sandbox.config) : null;
+  const vmFailure =
+    status === "error" && vm?.failureCode
+      ? t(VM_FAILURE_MESSAGES[vm.failureCode])
+      : null;
+  const vmProvisioning = sandbox.kind === "vm" && status === "provisioning";
   const sshServer = sandbox.sshServer;
   const sshHost =
     sshServer?.host.includes(":") && !sshServer.host.startsWith("[")
@@ -180,7 +197,9 @@ export default async function SandboxDetailPage({
           : t("legacySshDisabled")
         : sandbox.kind === "host"
           ? t("disabledHostMode")
-          : t("dockerLinux");
+          : sandbox.kind === "vm"
+            ? t("vmMode")
+            : t("dockerLinux");
   const backingStore =
     sandbox.kind === "connector"
       ? connector
@@ -192,17 +211,27 @@ export default async function SandboxDetailPage({
           ? sshServer
             ? `${sshServer.username}@${sshHost}${sshServer.port === 22 ? "" : `:${sshServer.port}`} · ${sshServer.root}`
             : t("legacySshDisabled")
-          : (sandbox.image ?? "");
+          : sandbox.kind === "vm"
+            ? vm
+              ? t("vmResources", {
+                  cpus: vm.cpus,
+                  memory: vmMemoryGiB(vm.memoryMiB),
+                  disk: vm.diskGiB,
+                })
+              : "—"
+            : (sandbox.image ?? "");
   const network =
     sandbox.kind === "ssh"
       ? t("sshHostNetwork")
-      : sandbox.kind === "connector"
-        ? connector
-          ? t("websocketAgent")
-          : t("missingConnector")
-        : sandbox.network === "none"
-          ? t("networkNone")
-          : t("networkIsolated");
+      : sandbox.kind === "vm"
+        ? t("vmNetwork")
+        : sandbox.kind === "connector"
+          ? connector
+            ? t("websocketAgent")
+            : t("missingConnector")
+          : sandbox.network === "none"
+            ? t("networkNone")
+            : t("networkIsolated");
   const tokenParam = connector
     ? ((await readConnectorSetupTokenCookie(sandbox.id))?.trim() ?? "")
     : "";
@@ -389,6 +418,8 @@ export default async function SandboxDetailPage({
               <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 {sandbox.kind === "connector" ? (
                   <Laptop className="size-5" />
+                ) : sandbox.kind === "vm" ? (
+                  <Monitor className="size-5" />
                 ) : (
                   <Terminal className="size-5" />
                 )}
@@ -402,6 +433,8 @@ export default async function SandboxDetailPage({
                   <span className="inline-flex items-center gap-1">
                     {sandbox.kind === "connector" ? (
                       <Laptop className="size-3.5" />
+                    ) : sandbox.kind === "vm" ? (
+                      <Monitor className="size-3.5" />
                     ) : (
                       <Cpu className="size-3.5" />
                     )}
@@ -426,6 +459,11 @@ export default async function SandboxDetailPage({
               ) : (
                 <StatusBadge status={status} />
               )}
+              {vmFailure ? (
+                <span role="status" className="text-xs text-destructive">
+                  {vmFailure}
+                </span>
+              ) : null}
               {sandbox.kind === "connector" && connector ? (
                 <SandboxConnectorStatus
                   workspace={slug}
@@ -503,7 +541,10 @@ export default async function SandboxDetailPage({
                     ) : null}
 
                     <section className="py-5">
-                      <SandboxSettingsForm action={updateSandboxEnvAction}>
+                      <SandboxSettingsForm
+                        action={updateSandboxEnvAction}
+                        releaseDeploymentId={sandbox.deploymentId}
+                      >
                         <input type="hidden" name="workspace" value={slug} />
                         <input
                           type="hidden"
@@ -617,34 +658,29 @@ export default async function SandboxDetailPage({
                             {t(
                               sandbox.kind === "docker"
                                 ? "deleteSandboxDescription"
-                                : "deleteExternalSandboxDescription",
+                                : sandbox.kind === "vm"
+                                  ? "vmDeleteDescription"
+                                  : "deleteExternalSandboxDescription",
                             )}
                           </p>
-                          <form action={deleteSandboxAction}>
-                            <input
-                              type="hidden"
-                              name="workspace"
-                              value={slug}
-                            />
-                            <input
-                              type="hidden"
-                              name="sandboxId"
-                              value={sandbox.id}
-                            />
-                            <ConfirmSubmitButton
-                              triggerLabel={t("delete")}
-                              confirmLabel={common("confirm")}
-                              cancelLabel={common("cancel")}
-                              prompt={t(
-                                sandbox.kind === "docker"
-                                  ? "deleteSandboxPrompt"
+                          <SandboxDeleteForm
+                            workspace={slug}
+                            sandboxId={sandbox.id}
+                            deploymentId={sandbox.deploymentId}
+                            triggerLabel={t("delete")}
+                            confirmLabel={common("confirm")}
+                            cancelLabel={common("cancel")}
+                            prompt={t(
+                              sandbox.kind === "docker"
+                                ? "deleteSandboxPrompt"
+                                : sandbox.kind === "vm"
+                                  ? "vmDeletePrompt"
                                   : "deleteExternalSandboxPrompt",
-                                { name: sandbox.name },
-                              )}
-                              pendingLabel={t("deletingSandbox")}
-                              promptClassName="max-w-sm text-xs text-muted-foreground"
-                            />
-                          </form>
+                              { name: sandbox.name },
+                            )}
+                            pendingLabel={t("deletingSandbox")}
+                            promptClassName="max-w-sm text-xs text-muted-foreground"
+                          />
                         </div>
                       </section>
                     )}
@@ -664,46 +700,33 @@ export default async function SandboxDetailPage({
                   {ownerAgent ? t("openAgent") : t("attachToAgent")}
                 </ButtonLink>
               ) : null}
-              {disabledLegacy || lifecycleBlocked ? null : running ? (
+              {disabledLegacy ||
+              lifecycleBlocked ||
+              vmProvisioning ? null : running ? (
                 <>
-                  <form action={stopSandboxAction}>
-                    <input type="hidden" name="workspace" value={slug} />
-                    <input type="hidden" name="sandboxId" value={sandbox.id} />
-                    <SubmitButton
-                      flash={false}
-                      pendingLabel={t("stopping")}
-                      variant="secondary"
-                      size="sm"
-                    >
-                      {t("stop")}
-                    </SubmitButton>
-                  </form>
-                  <form action={restartSandboxAction}>
-                    <input type="hidden" name="workspace" value={slug} />
-                    <input type="hidden" name="sandboxId" value={sandbox.id} />
-                    <SubmitButton
-                      flash={false}
-                      pendingLabel={t("restarting")}
-                      variant="secondary"
-                      size="sm"
-                    >
-                      {t("restart")}
-                    </SubmitButton>
-                  </form>
+                  <SandboxLifecycleForm
+                    workspace={slug}
+                    sandboxId={sandbox.id}
+                    deploymentId={sandbox.deploymentId}
+                    operation="stop"
+                    variant="secondary"
+                  />
+                  <SandboxLifecycleForm
+                    workspace={slug}
+                    sandboxId={sandbox.id}
+                    deploymentId={sandbox.deploymentId}
+                    operation="restart"
+                    variant="secondary"
+                  />
                 </>
               ) : (
-                <form action={startSandboxAction}>
-                  <input type="hidden" name="workspace" value={slug} />
-                  <input type="hidden" name="sandboxId" value={sandbox.id} />
-                  <SubmitButton
-                    flash={false}
-                    pendingLabel={t("starting")}
-                    variant="primary"
-                    size="sm"
-                  >
-                    {t("start")}
-                  </SubmitButton>
-                </form>
+                <SandboxLifecycleForm
+                  workspace={slug}
+                  sandboxId={sandbox.id}
+                  deploymentId={sandbox.deploymentId}
+                  operation="start"
+                  variant="primary"
+                />
               )}
             </div>
           </div>
@@ -782,13 +805,15 @@ export default async function SandboxDetailPage({
               deploymentId={sandbox.deploymentId}
               running={canUseConsole}
               offlineHint={
-                sandbox.role === "runtime"
-                  ? t("runtimeOfflineHint")
-                  : template
-                    ? t("templateOfflineHint")
-                    : sandbox.role === "history"
-                      ? t("historyOfflineHint")
-                      : undefined
+                vmProvisioning
+                  ? t("batchMessage.provisioning")
+                  : sandbox.role === "runtime"
+                    ? t("runtimeOfflineHint")
+                    : template
+                      ? t("templateOfflineHint")
+                      : sandbox.role === "history"
+                        ? t("historyOfflineHint")
+                        : undefined
               }
               initialPath={initialDirectory.path}
               initialEntries={initialDirectory.entries}

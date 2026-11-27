@@ -33,7 +33,9 @@ export async function stopAgentRuntimeAction(
       const stop = new FormData();
       stop.set("workspace", slug);
       stop.set("sandboxId", sandbox.id);
-      await stopSandboxAction(stop);
+      const result = await stopSandboxAction(stop);
+      if (result.outcome !== "success")
+        return { error: "Could not stop the Agent runtime." };
     }
     revalidatePath(`/app/${slug}/agents/${agentId}`);
     return { savedAt: Date.now() };

@@ -39,6 +39,7 @@ import {
 } from "@/lib/workspace/inspector-actions";
 import { runMcpConsoleToolAction } from "@/lib/workspace/actions";
 import { startSandboxAction } from "@/lib/sandboxes/actions";
+import { useLifecycleResultMessage } from "@/components/dashboard/sandboxes/SandboxLifecycleForm";
 
 type Tool = {
   name: string;
@@ -110,6 +111,7 @@ export function ToolPlayground({
   const t = useTranslations("console.mcp");
   const common = useTranslations("common");
   const router = useRouter();
+  const lifecycleResultMessage = useLifecycleResultMessage();
   const argumentsId = useId();
   const sandboxSelectId = useId();
   const [toolFilter, setToolFilter] = useState("");
@@ -216,7 +218,12 @@ export function ToolPlayground({
     form.set("workspace", workspace);
     form.set("sandboxId", selectedSandbox.id);
     try {
-      await startSandboxAction(form);
+      const result = await startSandboxAction(form);
+      if (result.outcome !== "success") {
+        setStartingSandboxId("");
+        setError(lifecycleResultMessage(result.message));
+        return;
+      }
       router.refresh();
     } catch {
       setStartingSandboxId("");

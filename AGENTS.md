@@ -89,6 +89,7 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   Hermes Agent records and their history are removed by the runtime-removal migration.
 - Return plaintext API tokens only at creation; persist only their hashes.
   Keep credentials out of logs, test artifacts, and committed files.
+- VM computers use isolated libvirt ports, filtered egress and encrypted SSH credentials. Mount the host-privileged libvirt socket only with the opt-in KVM Compose override.
 
 ## Setup and commands
 

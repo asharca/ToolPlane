@@ -63,6 +63,7 @@ vi.mock("@/lib/db", () => ({
       findFirst: mocks.sandboxFindFirst,
       create: mocks.sandboxCreate,
       update: mocks.sandboxUpdate,
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     sandboxSnapshot: {
       findFirst: mocks.sandboxSnapshotFindFirst,
@@ -132,8 +133,14 @@ import {
   stopSandboxAction,
   updateSandboxEnvAction,
 } from "@/lib/sandboxes/actions";
+import { withDeploymentSandboxAccess } from "@/lib/process/deployment-gateway";
 import { closeWorkspaceOperations } from "@/lib/workspace/operation-gate";
 import { ownership } from "@/lib/runtime/ownership-state";
+import {
+  beginAgentConversationSandboxAccess,
+  frozenSandboxes,
+  sandboxAccesses,
+} from "@/lib/sandboxes/activity";
 
 function renameForm(name: string): FormData {
   const fd = new FormData();
@@ -480,6 +487,104 @@ describe("renameSandboxAction", () => {
     );
     expect(mocks.sandboxUpdate).not.toHaveBeenCalled();
     expect(mocks.deploymentUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    startSandboxAction,
+    stopSandboxAction,
+    restartSandboxAction,
+    updateSandboxEnvAction,
+  ])(
+    "returns an actionable error while a terminal is open and succeeds after release",
+    async (action) => {
+      vi.useFakeTimers();
+      mocks.sandboxFindFirst.mockResolvedValue(dockerSandbox());
+      const release = beginAgentConversationSandboxAccess("sb1");
+      try {
+        const result = action(renameForm("ignored"));
+        await vi.advanceTimersByTimeAsync(5000);
+        await expect(result).resolves.toEqual({
+          sandboxId: "sb1",
+          outcome: "error",
+          message: "active_access",
+        });
+        expect(frozenSandboxes.has("sb1")).toBe(false);
+        expect(mocks.startProcess).not.toHaveBeenCalled();
+        expect(mocks.stopProcess).not.toHaveBeenCalled();
+        expect(mocks.restartProcess).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+      await expect(action(renameForm("ignored"))).resolves.toEqual({
+        sandboxId: "sb1",
+        outcome: "success",
+        message: "accepted",
+      });
+    },
+  );
+
+  it("returns active_access before deleting anything and redirects after the terminal releases", async () => {
+    vi.useFakeTimers();
+    const release = beginAgentConversationSandboxAccess("sb1");
+    mocks.sandboxFindFirst.mockResolvedValue(dockerSandbox());
+    try {
+      const result = deleteSandboxAction(renameForm("ignored"));
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(result).resolves.toEqual({
+        sandboxId: "sb1",
+        outcome: "error",
+        message: "active_access",
+      });
+      expect(mocks.killProcess).not.toHaveBeenCalled();
+      expect(mocks.deploymentDeleteMany).not.toHaveBeenCalled();
+      expect(mocks.allowProcessRestart).not.toHaveBeenCalled();
+      expect(mocks.redirect).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await deleteSandboxAction(renameForm("ignored"));
+    expect(mocks.deploymentDeleteMany).toHaveBeenCalledTimes(1);
+    expect(mocks.redirect).toHaveBeenCalledWith("/app/mine/sandboxes");
+  });
+
+  it("freezes reconnects while a closing terminal drains, then stops on the first request", async () => {
+    vi.useFakeTimers();
+    mocks.sandboxFindFirst.mockResolvedValue(dockerSandbox());
+    const release = beginAgentConversationSandboxAccess("sb1");
+    const result = stopSandboxAction(renameForm("ignored"));
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(frozenSandboxes.has("sb1")).toBe(true);
+      expect(() => beginAgentConversationSandboxAccess("sb1")).toThrow();
+      expect(mocks.stopProcess).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(result).resolves.toEqual({
+      sandboxId: "sb1",
+      outcome: "success",
+      message: "accepted",
+    });
+    expect(mocks.stopProcess).toHaveBeenCalledTimes(1);
+    expect(frozenSandboxes.has("sb1")).toBe(false);
+  });
+
+  it("releases a pending deployment response on request abort without downstream cancellation", async () => {
+    const request = new AbortController();
+    const cancel = vi.fn();
+    const response = await withDeploymentSandboxAccess(
+      "sb1",
+      request.signal,
+      async () => new Response(new ReadableStream({ cancel })),
+    );
+    const pending = response.body?.getReader().read();
+    expect(sandboxAccesses.get("sb1")?.active).toBe(1);
+    request.abort();
+    expect(sandboxAccesses.get("sb1")?.active).toBe(0);
+    await expect(pending).resolves.toMatchObject({ done: true });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(sandboxAccesses.get("sb1")?.active).toBe(0);
   });
 
   it("releases the sandbox queue after a lifecycle operation rejects", async () => {

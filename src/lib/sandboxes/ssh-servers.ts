@@ -7,6 +7,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { checkVmHost, startVm, verifyVmReservation } from "./vm/libvirt";
+import { VmError } from "./vm/config";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { publicRemoteAddress } from "@/lib/a2a/remote-network";
@@ -18,6 +21,7 @@ import {
   parseRemoteMcpPrivateHosts,
 } from "../../../scripts/remote-mcp-private-hosts.mjs";
 import {
+  createSshSandbox,
   sshArguments,
   sshEnvironment,
 } from "../../../scripts/ssh-sandbox-adapter.mjs";
@@ -395,10 +399,16 @@ export async function prepareSshRuntime(input: {
         deploymentId: input.deploymentId,
       },
     },
+    include: { sandbox: { select: { kind: true } } },
   });
   if (!row) throw new SshServerError("SSH_NOT_CONFIGURED");
   const hostKeys = z.array(SshHostKey).min(1).parse(row.hostKeys);
-  const address = await resolveSshAddress(row.host);
+  const vm = row.sandbox.kind === "vm";
+  if (vm) await checkVmHost();
+  const address = vm
+    ? await verifyVmReservation(input.sandboxId, row.host)
+    : await resolveSshAddress(row.host);
+  if (vm && !input.credentialOwnerId) await startVm(input.sandboxId);
   const directory = sshRuntimeDirectory(
     input.credentialOwnerId ?? input.deploymentId,
   );
@@ -418,6 +428,38 @@ export async function prepareSshRuntime(input: {
     },
     address,
   );
+  if (vm && !input.credentialOwnerId) {
+    const probe = (() => {
+      try {
+        return createSshSandbox(config);
+      } catch {
+        throw new VmError(
+          "VM_PROVISION_FAILED",
+          "load_ssh_adapter",
+          "unavailable",
+        );
+      }
+    })();
+    const deadline = Date.now() + 120_000;
+    try {
+      for (;;) {
+        try {
+          await probe.ready();
+          break;
+        } catch {
+          if (Date.now() >= deadline)
+            throw new VmError(
+              "VM_BOOT_TIMEOUT",
+              "ssh.sandbox_info",
+              "timed_out",
+            );
+          await delay(1500);
+        }
+      }
+    } finally {
+      probe.close();
+    }
+  }
   return { config, directory };
 }
 
