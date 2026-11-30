@@ -77,8 +77,10 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   tokens, provider keys, or MCP runtime tokens. Agent containers must not receive
   Postgres access, user-level ToolPlane tokens, unrelated credentials, or another
   session's writable volume. Each conversation (or unbound local A2A context) owns
-  one gVisor (`runsc`) sandbox; sessions share nothing, and sharing goes through an
-  explicitly attached external sandbox. Legacy Agent-wide sandboxes are read-only
+  one gVisor (`runsc`) sandbox; sessions share nothing writable, and sharing goes
+  through an explicitly attached external sandbox. The only common mount is the
+  read-only, credential-free Pi SDK volume (`src/lib/agents/pi-runtime.ts`); never
+  put session state, configuration or secrets in it. Legacy Agent-wide sandboxes are read-only
   archives. An MCP configured with `installCfg.runInAgentSandbox` is rejected with
   `MCP_AGENT_SANDBOX_UNSUPPORTED`. Keep secrets out of public responses,
   Deployment/Sandbox JSON and Docker inspect environment. See

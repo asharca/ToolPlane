@@ -51,6 +51,7 @@ import {
   isSupportedPiVersion,
   PI_SDK_VERSION,
   PI_SDK_VERSIONS,
+  PI_SDK_RUNTIME_DIRECTORY,
 } from "./pi-version";
 import type {
   AgentMessageQueue,
@@ -135,7 +136,7 @@ export const PI_SDK_RUNTIME = {
     `@earendil-works/pi-coding-agent@${PI_SDK_VERSION}`,
     `@earendil-works/pi-ai@${PI_SDK_VERSION}`,
   ],
-  directory: `/workspace/.toolplane/runtime-packages/pi-sdk-${PI_SDK_VERSION}`,
+  directory: PI_SDK_RUNTIME_DIRECTORY,
   binary: "pi",
   ignoreScripts: true,
   allowBuilds: [],

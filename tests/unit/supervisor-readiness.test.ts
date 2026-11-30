@@ -85,6 +85,9 @@ vi.mock("@/lib/process/deployment-runtime-container", () => ({
 vi.mock("@/lib/process/mcp-runtime-image", () => ({
   removeStaleSessionMcpCaptures: mocks.removeStaleSessionMcpCaptures,
 }));
+vi.mock("@/lib/agents/pi-runtime", () => ({
+  preparePiRuntimeVolume: async () => `toolplane-pi-sdk-${"0".repeat(32)}`,
+}));
 
 type Supervisor = typeof SupervisorModule;
 type FakeChild = ChildProcess & {

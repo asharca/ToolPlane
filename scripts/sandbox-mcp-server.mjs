@@ -5,7 +5,8 @@
 // sandbox operations through the in-process connector broker.
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import pty from "node-pty";
@@ -30,6 +31,17 @@ const NETWORK = process.env.SANDBOX_NETWORK === "none" ? "none" : "mcp-sandbox";
 const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
 if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
   throw new Error("Unsupported sandbox OCI runtime.");
+// Shared read-only Pi SDK tree, mounted only into newly created containers.
+const PI_RUNTIME_VOLUME = process.env.SANDBOX_PI_RUNTIME_VOLUME || "";
+const PI_RUNTIME_DIRECTORY = process.env.SANDBOX_PI_RUNTIME_DIRECTORY || "";
+if (
+  PI_RUNTIME_VOLUME &&
+  (!/^toolplane-pi-sdk-[a-f0-9]{32}$/.test(PI_RUNTIME_VOLUME) ||
+    !/^\/workspace\/\.toolplane\/runtime-packages\/pi-sdk-[0-9.]+$/.test(
+      PI_RUNTIME_DIRECTORY,
+    ))
+)
+  throw new Error("Invalid Pi runtime mount.");
 const RESOURCE_LIMITS = process.env.SANDBOX_RESOURCE_LIMITS_JSON
   ? JSON.parse(process.env.SANDBOX_RESOURCE_LIMITS_JSON)
   : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 4096 };
@@ -471,7 +483,21 @@ function dockerCreateArgs() {
     ),
   ];
 
-  return [...base, "-v", `${VOLUME}:/workspace`, IMAGE, "sleep", "infinity"];
+  const piRuntime = PI_RUNTIME_VOLUME
+    ? [
+        "--mount",
+        `type=volume,src=${PI_RUNTIME_VOLUME},dst=${PI_RUNTIME_DIRECTORY},volume-subpath=${PI_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
+      ]
+    : [];
+  return [
+    ...base,
+    "-v",
+    `${VOLUME}:/workspace`,
+    ...piRuntime,
+    IMAGE,
+    "sleep",
+    "infinity",
+  ];
 }
 
 async function createDockerContainer() {
@@ -584,7 +610,32 @@ async function ensureDockerContainer(runtime) {
 
 // On a user network runsc cannot reach Docker's embedded DNS (127.0.0.11).
 // Docker exposes the upstream resolvers to containers on its default bridge.
-async function syncRunscDns() {
+// Every session sandbox server is its own process; share the daemon's resolver
+// list briefly instead of starting a probe container for each sandbox.
+const DNS_CACHE = path.join(
+  os.tmpdir(),
+  `toolplane-runsc-dns-${process.getuid?.() ?? "user"}.json`,
+);
+const DNS_CACHE_MS = 10 * 60_000;
+const RESOLVER = /^[0-9a-fA-F:.]{2,45}$/;
+function cachedDnsServers() {
+  try {
+    const cached = JSON.parse(readFileSync(DNS_CACHE, "utf8"));
+    if (
+      Date.now() - cached.at < DNS_CACHE_MS &&
+      Array.isArray(cached.servers) &&
+      cached.servers.length > 0 &&
+      cached.servers.every(
+        (server) => typeof server === "string" && RESOLVER.test(server),
+      )
+    )
+      return cached.servers;
+  } catch {
+    // Missing or unreadable: probe below.
+  }
+  return null;
+}
+async function probeDnsServers() {
   // Keep this probe on the session's runtime even when its image is customized.
   const probe = await run(
     "docker",
@@ -612,8 +663,26 @@ async function syncRunscDns() {
       ? probe.stdout
           .split("\n")
           .map((line) => /^nameserver\s+(\S+)/.exec(line)?.[1])
-          .filter(Boolean)
+          .filter((server) => server && RESOLVER.test(server))
       : [];
+  if (servers.length > 0) {
+    const temporary = `${DNS_CACHE}.${randomUUID()}`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ at: Date.now(), servers }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      renameSync(temporary, DNS_CACHE);
+    } catch {
+      // The cache only saves a probe; the resolved list is still applied.
+    }
+  }
+  return { servers, stderr: probe.stderr, exitCode: probe.exitCode };
+}
+async function syncRunscDns() {
+  const cached = cachedDnsServers();
+  const probe = cached ? { servers: cached } : await probeDnsServers();
+  const { servers } = probe;
   if (servers.length === 0) {
     process.stderr.write(
       `sandbox-mcp-server: runsc DNS resolvers unavailable: ${probe.stderr.trim() || probe.exitCode}\n`,

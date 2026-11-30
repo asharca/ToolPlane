@@ -5,8 +5,14 @@ import {
   createReadStream,
   createWriteStream,
   fchmodSync,
+  lstatSync,
+  mkdirSync,
   openSync,
+  readdirSync,
+  readlinkSync,
+  symlinkSync,
   readSync,
+  realpathSync,
   writeSync,
 } from "node:fs";
 import {
@@ -15,13 +21,10 @@ import {
   mkdir,
   open,
   readFile,
-  readdir,
-  readlink,
   realpath,
   rename,
   rm,
   stat,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -235,24 +238,31 @@ async function packageVersions(root) {
     constants.X_OK,
   );
 }
-async function entriesFor(root, normalizeLinks = false, archiveHash) {
+// Sync calls: this walk runs in a dedicated process, and each async filesystem
+// round trip costs far more under the gVisor workspace gofer.
+async function entriesFor(
+  root,
+  normalizeLinks = false,
+  archiveHash,
+  hashFiles = true,
+) {
   const entries = [];
-  async function visit(path) {
+  function visit(path) {
     if (entries.length >= 100_000) throw scope();
     const absolute = join(root, path);
-    const info = await lstat(/* turbopackIgnore: true */ absolute);
+    const info = lstatSync(/* turbopackIgnore: true */ absolute);
     if (info.isDirectory()) {
       entries.push({ path, type: "directory" });
-      for (const name of (
-        await readdir(/* turbopackIgnore: true */ absolute)
+      for (const name of readdirSync(
+        /* turbopackIgnore: true */ absolute,
       ).sort())
-        await visit(`${path}/${name}`);
+        visit(`${path}/${name}`);
     } else if (info.isSymbolicLink()) {
-      let target = await readlink(/* turbopackIgnore: true */ absolute);
+      let target = readlinkSync(/* turbopackIgnore: true */ absolute);
       if (
         !within(
           join(root, "node_modules"),
-          await realpath(/* turbopackIgnore: true */ absolute),
+          realpathSync(/* turbopackIgnore: true */ absolute),
         )
       )
         throw scope();
@@ -268,11 +278,11 @@ async function entriesFor(root, normalizeLinks = false, archiveHash) {
         type: "file",
         mode: info.mode & 0o777,
         size: info.size,
-        sha256: digest(absolute, archiveHash),
+        ...(hashFiles ? { sha256: digest(absolute, archiveHash) } : {}),
       });
     } else throw scope();
   }
-  await visit("node_modules");
+  visit("node_modules");
   return entries;
 }
 function archiveHeader(manifest) {
@@ -441,15 +451,18 @@ export async function installPiSdkRuntime(
       for (const entry of header.manifest.entries) {
         const path = join(stage, entry.path);
         if (entry.type === "directory")
-          await mkdir(/* turbopackIgnore: true */ path, { mode: 0o755 });
+          mkdirSync(/* turbopackIgnore: true */ path, { mode: 0o755 });
         else if (entry.type === "symlink")
-          await symlink(entry.target, /* turbopackIgnore: true */ path);
+          symlinkSync(entry.target, /* turbopackIgnore: true */ path);
         else {
           const output = openSync(
             /* turbopackIgnore: true */ path,
             "wx",
             0o600,
           );
+          // Hash the bytes as they are written so the tree is checked against
+          // the manifest without reading every file back from the workspace.
+          const written = createHash("sha256");
           try {
             let remaining = entry.size;
             let offset = position;
@@ -462,16 +475,12 @@ export async function installPiSdkRuntime(
                 offset,
               );
               if (!size) throw new Error("PI_SDK_ARTIFACT_TRUNCATED");
-              let written = 0;
-              while (written < size) {
-                const count = writeSync(
-                  output,
-                  fileBuffer,
-                  written,
-                  size - written,
-                );
+              let done = 0;
+              written.update(fileBuffer.subarray(0, size));
+              while (done < size) {
+                const count = writeSync(output, fileBuffer, done, size - done);
                 if (!count) throw new Error("PI_SDK_INSTALL_INCOMPLETE");
-                written += count;
+                done += count;
               }
               remaining -= size;
               offset += size;
@@ -480,6 +489,8 @@ export async function installPiSdkRuntime(
           } finally {
             closeSync(output);
           }
+          if (written.digest("hex") !== entry.sha256)
+            throw new Error("PI_SDK_INTEGRITY_MISMATCH");
           position += entry.size;
         }
       }
@@ -489,7 +500,15 @@ export async function installPiSdkRuntime(
         JSON.stringify({ sha256, manifest: header.manifest }),
         { flag: "wx", mode: 0o600 },
       );
-      await verifyRoot(stage, sha256);
+      // Every file's content was hashed above; confirm the tree has exactly the
+      // manifest's entries, modes, sizes and link targets.
+      const tree = await entriesFor(stage, false, undefined, false);
+      const expected = header.manifest.entries.map(
+        ({ sha256: _, ...entry }) => entry,
+      );
+      if (JSON.stringify(tree) !== JSON.stringify(expected))
+        throw new Error("PI_SDK_INTEGRITY_MISMATCH");
+      await packageVersions(stage);
       await runtimeDirectory(directory);
       if (await exists(directory)) throw new Error("PI_SDK_INSTALL_INCOMPLETE");
       await rename(

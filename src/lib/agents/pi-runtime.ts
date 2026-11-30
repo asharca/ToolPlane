@@ -26,6 +26,7 @@ import {
 
 import {
   PI_PACKAGE_CAPTURE_IMAGE as IMAGE,
+  PI_SDK_RUNTIME_DIRECTORY,
   PI_SDK_VERSION as VERSION,
 } from "./pi-version";
 
@@ -373,5 +374,103 @@ export function preparePiRuntime(): Promise<Artifact> {
       throw new Error("PI_SDK_CACHE_DIGEST_MISMATCH");
     guard();
     return { path: result.path, sha256: result.sha256 };
+  }, true);
+}
+
+const runtimeVolumes = new Map<string, Promise<string>>();
+async function populateRuntimeVolume({ path, sha256 }: Artifact) {
+  const name = `toolplane-pi-sdk-${sha256.slice(0, 32)}`;
+  await command([
+    "volume",
+    "create",
+    "--label",
+    `toolplane.pi-sdk=${sha256}`,
+    name,
+  ]);
+  const installer = await readFile(
+    /* turbopackIgnore: true */ join(
+      process.cwd(),
+      "scripts",
+      "pi-sdk-install.mjs",
+    ),
+    "utf8",
+  );
+  // The installer is idempotent: an existing tree is fully re-verified and a
+  // partial one is rejected. Session sandboxes only read it through a mount.
+  const script = `${installer}
+const input = JSON.parse(process.argv[1]);
+await installPiSdkRuntime(input);
+(await import("node:fs")).chmodSync(input.directory, 0o755);
+`;
+  guard();
+  const child = spawn(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "--interactive",
+      "--network",
+      "none",
+      "--read-only",
+      "--user",
+      "0:0",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--mount",
+      `type=volume,src=${name},dst=/workspace`,
+      "--entrypoint",
+      "node",
+      IMAGE,
+      "--input-type=module",
+      "-e",
+      script,
+      JSON.stringify({ directory: PI_SDK_RUNTIME_DIRECTORY, sha256 }),
+    ],
+    { stdio: ["pipe", "ignore", "pipe"], signal: signal() },
+  );
+  let stderr = "";
+  child.stderr.on("data", (bytes: Buffer) => {
+    if (stderr.length < 4096) stderr += bytes.toString("utf8");
+  });
+  const { promise: exited, resolve, reject } = Promise.withResolvers<void>();
+  child.once("error", reject);
+  child.once("close", (code) =>
+    code === 0
+      ? resolve()
+      : reject(new Error(`PI_SDK_VOLUME_PREPARE_FAILED: ${stderr}`)),
+  );
+  await Promise.all([
+    exited,
+    // An already verified tree returns before reading the archive; the exit
+    // code, not the unread stdin, decides the result.
+    pipeline(
+      createReadStream(/* turbopackIgnore: true */ path),
+      child.stdin,
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    }),
+  ]);
+  guard();
+  return name;
+}
+/**
+ * One read-only Pi SDK tree per artifact, mounted into new session sandboxes so
+ * they skip the per-session install. It holds only the public SDK dependencies
+ * of the shared artifact: no session state, configuration or credentials.
+ */
+export function preparePiRuntimeVolume(): Promise<string> {
+  return trackRuntimeOperation(async () => {
+    const artifact = await preparePiRuntime();
+    const current = runtimeVolumes.get(artifact.sha256);
+    if (current) return current;
+    const pending = populateRuntimeVolume(artifact);
+    runtimeVolumes.set(artifact.sha256, pending);
+    void pending.catch(() => {
+      if (runtimeVolumes.get(artifact.sha256) === pending)
+        runtimeVolumes.delete(artifact.sha256);
+    });
+    return pending;
   }, true);
 }

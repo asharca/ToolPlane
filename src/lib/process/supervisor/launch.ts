@@ -36,6 +36,8 @@ import type { SandboxResourceLimits, SpawnSpec } from "../spawn-spec";
 import { resolveMcpRuntimeSandbox } from "../mcp-runtime-target";
 import { deploymentWorkspaceMount } from "../deployment-workspace-volume";
 import { dockerCliEnv } from "./docker-env";
+import { preparePiRuntimeVolume } from "@/lib/agents/pi-runtime";
+import { PI_SDK_RUNTIME_DIRECTORY } from "@/lib/agents/pi-version";
 import {
   type Entry,
   type RuntimeRecord,
@@ -268,6 +270,7 @@ export async function launchProcess(
   let launchSpec = spec;
   let workspaceTransport: Record<string, unknown> | undefined;
   let sandboxOciRuntime: "runsc" | undefined;
+  let piRuntimeVolume: string | undefined;
   let sandboxLimits: SandboxResourceLimits | undefined;
   try {
     if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
@@ -285,6 +288,17 @@ export async function launchProcess(
             throw new Error(
               "Agent session sandboxes require the registered Docker runtime 'runsc'.",
             );
+          // Without the shared tree the session installs its own copy on its first turn.
+          piRuntimeVolume = await preparePiRuntimeVolume().catch((error) => {
+            void recordEvent({
+              domain: "runtime",
+              eventName: "runtime.pi_volume_unavailable",
+              deploymentId,
+              outcome: "error",
+              error,
+            });
+            return undefined;
+          });
         }
       }
       sandboxLimits = sandboxResourceLimits(await getSandboxResourceSettings());
@@ -483,6 +497,12 @@ export async function launchProcess(
               SANDBOX_ALLOW_SUDO: String(managedSpec.allowSudo === true),
               ...(sandboxOciRuntime
                 ? { SANDBOX_OCI_RUNTIME: sandboxOciRuntime }
+                : {}),
+              ...(piRuntimeVolume
+                ? {
+                    SANDBOX_PI_RUNTIME_VOLUME: piRuntimeVolume,
+                    SANDBOX_PI_RUNTIME_DIRECTORY: PI_SDK_RUNTIME_DIRECTORY,
+                  }
                 : {}),
               SANDBOX_ENV_JSON: JSON.stringify(managedSpec.env ?? {}),
               SANDBOX_RESOURCE_LIMITS_JSON: sandboxLimits
