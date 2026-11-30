@@ -9,13 +9,14 @@ import {
 } from "react";
 import { useTranslations } from "next-intl";
 import {
+  AppWindow,
   Boxes,
-  Computer,
   FileText,
   Folder,
   Maximize2,
   Minimize2,
   Monitor,
+  ScreenShare,
   TerminalSquare,
   X,
 } from "lucide-react";
@@ -47,13 +48,26 @@ import {
   useAgentComputer,
   type AgentComputerControl,
 } from "./ComputerPanel";
+import {
+  DesktopSwitchRow,
+  useAgentDesktop,
+  type AgentDesktopControl,
+  type DesktopActivity,
+} from "./DesktopSwitch";
 import type { WorkItem, WorkPanel } from "./work-types";
 
 const EMPTY_SANDBOX_DISPLAYS: SandboxDisplay[] = [];
 const EMPTY_ARTIFACTS: readonly SessionArtifactItem[] = [];
 const DESKTOP_PANEL_QUERY = "(min-width: 1280px)";
+const DESKTOP_DISPLAY_POLL_MS = 3000;
+/** About two minutes for a restarted sandbox to bring up its desktop. */
+const DESKTOP_DISPLAY_POLL_LIMIT = 40;
 
 type ControlSandbox = WorkItem["sandbox"];
+const IDLE_DESKTOP_ACTIVITY: DesktopActivity = {
+  aiActive: false,
+  aiActing: false,
+};
 
 export type WorkspacePanelsState = {
   desktopPanel: WorkPanel | null;
@@ -74,7 +88,9 @@ export type WorkspacePanelsState = {
   togglePanel: (panel: WorkPanel) => void;
   /** The Agent's dedicated computer switch, shown when `computer.visible`. */
   computer: AgentComputerControl;
-};
+  /** The desktop image switch, shown in the screen panel when `desktop.visible`. */
+  desktop: AgentDesktopControl;
+} & DesktopActivity;
 
 /**
  * Which workspace panel (artifacts, files, terminal, screen, computer) is open,
@@ -84,6 +100,12 @@ export type WorkspacePanelsState = {
 export function useWorkspacePanels({
   slug,
   agentId = null,
+  desktopAgentId = null,
+  conversationId = null,
+  desktopRevision,
+  refreshSession,
+  refreshSandbox,
+  desktopActivity = IDLE_DESKTOP_ACTIVITY,
   controlSandbox,
   composerScope,
   sessionScope = composerScope,
@@ -92,6 +114,18 @@ export function useWorkspacePanels({
   slug: string;
   /** Agent whose dedicated computer the panel switches; null hides it. */
   agentId?: string | null;
+  /** Executable Agent of the session whose desktop the screen panel switches; null hides it. */
+  desktopAgentId?: string | null;
+  /** Conversation moved onto the switched revision; null before the first message. */
+  conversationId?: string | null;
+  /** Agent and session revision identity; a change reloads the desktop state. */
+  desktopRevision?: string;
+  /** Reloads the page data (Agent revision, session) after a desktop switch. */
+  refreshSession?: () => void;
+  /** Reloads only the session record, polled while its sandbox restarts. */
+  refreshSandbox?: () => void;
+  /** Whether the live turn is using desktop tools. */
+  desktopActivity?: DesktopActivity;
   controlSandbox: ControlSandbox;
   composerScope: string;
   /** Session-only key so open panels bind to the active conversation and close when switching sessions. */
@@ -99,6 +133,17 @@ export function useWorkspacePanels({
   artifacts?: readonly SessionArtifactItem[];
 }): WorkspacePanelsState {
   const computer = useAgentComputer(slug, agentId);
+  const [screenReload, setScreenReload] = useState(0);
+  const desktop = useAgentDesktop({
+    slug,
+    agentId: desktopAgentId,
+    conversationId,
+    revision: desktopRevision,
+    onChanged: () => {
+      setScreenReload((current) => current + 1);
+      refreshSession?.();
+    },
+  });
   const [desktopPanelsByScope, setDesktopPanelsByScope] = useState<
     Record<string, WorkPanel | null>
   >({});
@@ -156,12 +201,36 @@ export function useWorkspacePanels({
     screenRunning && screenDisplays.key === screenKey
       ? screenDisplays.displays
       : EMPTY_SANDBOX_DISPLAYS;
-  const hasScreen = displays.length > 0;
+  // A session switched off the desktop keeps its last displays until the restart lands.
+  const hasScreen =
+    displays.length > 0 && !(desktop.visible && !desktop.checked);
   const controlRequest =
     screenControlRequest.scope === composerScope
       ? screenControlRequest.value
       : 0;
+  const awaitingDesktop =
+    desktop.visible && desktop.checked && !hasScreen && conversationId !== null;
+  const displayPollKey = awaitingDesktop
+    ? `${screenKey}:${conversationId}:${screenReload}`
+    : "";
+  const [displayPoll, setDisplayPoll] = useState({ key: "", tick: 0 });
+  const displayPollTick =
+    displayPoll.key === displayPollKey ? displayPoll.tick : 0;
+  const refreshSandboxRef = useRef(refreshSandbox);
+  refreshSandboxRef.current = refreshSandbox;
 
+  useEffect(() => {
+    if (!displayPollKey || displayPollTick >= DESKTOP_DISPLAY_POLL_LIMIT)
+      return;
+    const timer = window.setTimeout(() => {
+      setDisplayPoll({ key: displayPollKey, tick: displayPollTick + 1 });
+      // A restarting sandbox reports running again only through fresh session data.
+      if (!screenRunning) refreshSandboxRef.current?.();
+    }, DESKTOP_DISPLAY_POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [displayPollKey, displayPollTick, screenRunning]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A desktop switch or poll tick refetches the same sandbox.
   useEffect(() => {
     if (!screenSandboxId || !screenRunning) {
       setScreenDisplays({ key: screenKey, displays: EMPTY_SANDBOX_DISPLAYS });
@@ -182,7 +251,14 @@ export function useWorkspacePanels({
       });
     });
     return () => controller.abort();
-  }, [screenSandboxId, screenRunning, screenKey, slug]);
+  }, [
+    screenSandboxId,
+    screenRunning,
+    screenKey,
+    slug,
+    screenReload,
+    displayPollTick,
+  ]);
 
   const openScreen = useCallback(() => {
     if (!hasScreen) return;
@@ -319,7 +395,23 @@ export function useWorkspacePanels({
     releaseScreenControl,
     togglePanel,
     computer,
+    desktop,
+    aiActive: desktopActivity.aiActive,
+    aiActing: desktopActivity.aiActing,
   };
+}
+
+/** Pulsing marker shown while the AI uses the desktop. */
+function AiActivityDot({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("pointer-events-none relative flex size-2", className)}
+    >
+      <span className="absolute inline-flex size-full animate-ping rounded-full bg-primary opacity-75" />
+      <span className="relative inline-flex size-2 rounded-full bg-primary" />
+    </span>
+  );
 }
 
 /** Header buttons that open the conversation's workspace panels. */
@@ -340,7 +432,13 @@ export function WorkspacePanelToggles({
     panels.desktopPanel === "artifacts" ||
     panels.mobilePanel === "artifacts";
   const showComputer = panels.computer.visible;
-  if (!showArtifacts && !hasSandbox && !showComputer) return null;
+  const showScreen = (hasSandbox && panels.hasScreen) || panels.desktop.visible;
+  const browserBusy = panels.desktop.visible && panels.aiActive;
+  const screenLabel = panels.desktop.visible
+    ? tAgents(browserBusy ? "desktop.aiUsing" : "builtinFeatures.desktop.name")
+    : tSandboxes("screen");
+  if (!showArtifacts && !hasSandbox && !showComputer && !showScreen)
+    return null;
   const activeButtonClass = (active: boolean) =>
     cn(
       "size-7 rounded-md transition-colors",
@@ -401,27 +499,36 @@ export function WorkspacePanelToggles({
           >
             <TerminalSquare className="size-4" />
           </Button>
-          {panels.hasScreen ? (
-            <Button
-              type="button"
-              onClick={() => panels.togglePanel("screen")}
-              aria-label={tSandboxes("screen")}
-              title={tSandboxes("screen")}
-              aria-pressed={
-                panels.desktopPanel === "screen" ||
-                panels.mobilePanel === "screen"
-              }
-              variant="ghost"
-              size="icon"
-              className={activeButtonClass(
-                panels.desktopPanel === "screen" ||
-                  panels.mobilePanel === "screen",
-              )}
-            >
-              <Monitor className="size-4" />
-            </Button>
-          ) : null}
         </>
+      ) : null}
+      {showScreen ? (
+        <Button
+          type="button"
+          onClick={() => panels.togglePanel("screen")}
+          aria-label={screenLabel}
+          title={screenLabel}
+          aria-pressed={
+            panels.desktopPanel === "screen" || panels.mobilePanel === "screen"
+          }
+          variant="ghost"
+          size="icon"
+          className={cn(
+            "relative",
+            activeButtonClass(
+              panels.desktopPanel === "screen" ||
+                panels.mobilePanel === "screen",
+            ),
+          )}
+        >
+          {panels.desktop.visible ? (
+            <AppWindow className="size-4" />
+          ) : (
+            <ScreenShare className="size-4" />
+          )}
+          {browserBusy ? (
+            <AiActivityDot className="absolute top-0.5 right-0.5" />
+          ) : null}
+        </Button>
       ) : null}
       {showComputer ? (
         <Button
@@ -434,7 +541,7 @@ export function WorkspacePanelToggles({
           size="icon"
           className={activeButtonClass(panels.desktopPanel === "computer")}
         >
-          <Computer className="size-4" />
+          <Monitor className="size-4" />
         </Button>
       ) : null}
     </div>
@@ -581,13 +688,19 @@ function PanelBody({
   panels,
   workspace,
   showFileTabs = true,
+  screenControlling,
+  onScreenControlChange,
 }: {
   panel: WorkPanel;
   panels: WorkspacePanelsState;
   workspace: PanelWorkspace;
   showFileTabs?: boolean;
+  /** The user is driving the screen viewer. */
+  screenControlling: boolean;
+  onScreenControlChange: (controlling: boolean) => void;
 }) {
   const t = useTranslations("console.work");
+  const tAgents = useTranslations("console.agents");
   const { sandbox } = workspace;
   if (panel === "artifacts")
     return <ArtifactsPanelBody panels={panels} showFileTabs={showFileTabs} />;
@@ -595,8 +708,8 @@ function PanelBody({
     return (
       <ComputerPanelBody slug={workspace.slug} control={panels.computer} />
     );
-  if (panel === "screen" && sandbox && panels.hasScreen)
-    return (
+  const screen =
+    panel === "screen" && sandbox && panels.hasScreen ? (
       <SandboxScreen
         key={sandbox.id}
         workspace={workspace.slug}
@@ -605,8 +718,73 @@ function PanelBody({
         running={sandbox.running}
         controlRequest={panels.controlRequest}
         releaseRequest={panels.screenReleaseRequest}
+        onControlChange={onScreenControlChange}
       />
+    ) : null;
+  if (panel === "screen" && panels.desktop.visible) {
+    const aiWatching = panels.aiActive && !screenControlling;
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <DesktopSwitchRow control={panels.desktop} />
+        {screen && (panels.aiActive || screenControlling) ? (
+          <div
+            role="status"
+            className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-primary/5 px-4 py-2"
+          >
+            <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+              {aiWatching ? <AiActivityDot className="shrink-0" /> : null}
+              <span className="truncate">
+                {tAgents(
+                  !screenControlling
+                    ? "desktop.aiActive"
+                    : panels.aiActive
+                      ? "desktop.aiPaused"
+                      : "desktop.youControl",
+                )}
+              </span>
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant={screenControlling ? "outline" : "primary"}
+              className="h-7 shrink-0 rounded-md px-2.5 text-xs"
+              onClick={
+                screenControlling
+                  ? panels.releaseScreenControl
+                  : panels.openScreen
+              }
+            >
+              {tAgents(
+                !screenControlling
+                  ? "desktop.takeOver"
+                  : panels.aiActive
+                    ? "desktop.handBack"
+                    : "desktop.handBackShort",
+              )}
+            </Button>
+          </div>
+        ) : null}
+        {screen ? (
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            {screen}
+            {aiWatching ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 animate-pulse ring-2 ring-inset ring-primary"
+              />
+            ) : null}
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground">
+            {tAgents(
+              panels.desktop.checked ? "desktop.starting" : "desktop.off",
+            )}
+          </p>
+        )}
+      </div>
     );
+  }
+  if (screen) return screen;
   if (sandbox && !workspace.pending)
     return (
       <SandboxConsole
@@ -669,45 +847,55 @@ export function WorkspacePanels({
   const hasSandbox = workspace.hasSandbox ?? true;
   const showArtifactsTab =
     panels.artifacts.length > 0 || desktopPanel === "artifacts";
+  const screenOpenable =
+    (hasSandbox && panels.hasScreen) || panels.desktop.visible;
   const effectiveDesktopPanel =
     desktopPanel === "computer"
       ? panels.computer.visible
         ? "computer"
         : null
-      : desktopPanel !== null && !hasSandbox && desktopPanel !== "artifacts"
-        ? showArtifactsTab
-          ? "artifacts"
-          : null
-        : desktopPanel;
+      : desktopPanel === "screen" && screenOpenable
+        ? "screen"
+        : desktopPanel !== null && !hasSandbox && desktopPanel !== "artifacts"
+          ? showArtifactsTab
+            ? "artifacts"
+            : null
+          : desktopPanel;
   const effectiveMobilePanel =
     mobilePanel === "computer"
       ? panels.computer.visible
         ? "computer"
         : null
-      : mobilePanel !== null && !hasSandbox && mobilePanel !== "artifacts"
-        ? panels.artifacts.length > 0
-          ? "artifacts"
-          : null
-        : mobilePanel;
+      : mobilePanel === "screen" && screenOpenable
+        ? "screen"
+        : mobilePanel !== null && !hasSandbox && mobilePanel !== "artifacts"
+          ? panels.artifacts.length > 0
+            ? "artifacts"
+            : null
+          : mobilePanel;
   const desktopOpen =
     !hidden &&
     effectiveDesktopPanel !== null &&
-    (effectiveDesktopPanel !== "screen" || panels.hasScreen);
+    (effectiveDesktopPanel !== "screen" || screenOpenable);
   const mobileOpen =
     !hidden &&
     effectiveMobilePanel !== null &&
-    (effectiveMobilePanel !== "screen" || panels.hasScreen);
+    (effectiveMobilePanel !== "screen" || screenOpenable);
   const panelTitle = (panel: WorkPanel | null) =>
     panel === "artifacts"
       ? t("artifacts")
       : panel === "files"
         ? t("sandboxFiles")
         : panel === "screen"
-          ? tSandboxes("screen")
+          ? panels.desktop.visible
+            ? tAgents("builtinFeatures.desktop.name")
+            : tSandboxes("screen")
           : panel === "computer"
             ? tAgents("computerTitle")
             : tSandboxes("terminal");
+  const ScreenIcon = panels.desktop.visible ? AppWindow : ScreenShare;
   const mobileTitle = panelTitle(effectiveMobilePanel);
+  const [screenControlling, setScreenControlling] = useState(false);
   const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
   const widthRef = useRef(DEFAULT_PANEL_WIDTH);
   widthRef.current = panelWidth;
@@ -796,9 +984,9 @@ export function WorkspacePanels({
                 ) : effectiveDesktopPanel === "files" ? (
                   <Folder className="size-3.5 text-muted-foreground" />
                 ) : effectiveDesktopPanel === "screen" ? (
-                  <Monitor className="size-3.5 text-muted-foreground" />
+                  <ScreenIcon className="size-3.5 text-muted-foreground" />
                 ) : effectiveDesktopPanel === "computer" ? (
-                  <Computer className="size-3.5 text-muted-foreground" />
+                  <Monitor className="size-3.5 text-muted-foreground" />
                 ) : (
                   <TerminalSquare className="size-3.5 text-muted-foreground" />
                 )}
@@ -864,6 +1052,8 @@ export function WorkspacePanels({
               panels={panels}
               workspace={workspace}
               showFileTabs={false}
+              screenControlling={screenControlling}
+              onScreenControlChange={setScreenControlling}
             />
           </div>
         </aside>
@@ -879,7 +1069,8 @@ export function WorkspacePanels({
             ariaLabel={mobileTitle}
             closeButtonLabel={t("closeWorkspace")}
             className={
-              effectiveMobilePanel === "computer"
+              effectiveMobilePanel === "computer" ||
+              (effectiveMobilePanel === "screen" && !panels.hasScreen)
                 ? "flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col"
                 : "flex h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col"
             }
@@ -892,9 +1083,9 @@ export function WorkspacePanels({
                 ) : effectiveMobilePanel === "files" ? (
                   <Folder className="size-4" />
                 ) : effectiveMobilePanel === "screen" ? (
-                  <Monitor className="size-4" />
+                  <ScreenIcon className="size-4" />
                 ) : effectiveMobilePanel === "computer" ? (
-                  <Computer className="size-4" />
+                  <Monitor className="size-4" />
                 ) : (
                   <TerminalSquare className="size-4" />
                 )
@@ -905,6 +1096,8 @@ export function WorkspacePanels({
                 panel={effectiveMobilePanel}
                 panels={panels}
                 workspace={workspace}
+                screenControlling={screenControlling}
+                onScreenControlChange={setScreenControlling}
               />
             </div>
           </CenterMorphModalContent>

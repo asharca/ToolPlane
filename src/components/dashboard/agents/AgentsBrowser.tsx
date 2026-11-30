@@ -2,7 +2,6 @@
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
-import { Switch } from "@/components/motion/switch";
 import { CenterMorphModalClose } from "@/components/motion/center-morph-modal";
 import {
   DialogHeader,
@@ -369,14 +368,14 @@ export function AgentsBrowser({
                   step.id === "basic"
                     ? agentName !== "" ||
                       agentDescription !== "" ||
-                      desktop ||
                       maxSteps !== String(AGENT_STEP_BOUNDS.default) ||
                       providerId !== (defaultNativeModel?.providerId ?? "") ||
                       modelId !== (defaultNativeModel?.model ?? "")
                     : step.id === "instructions"
                       ? systemPrompt !== ""
                       : step.id === "builtInTools"
-                        ? disabledBuiltinTools.size > 0 ||
+                        ? desktop ||
+                          disabledBuiltinTools.size > 0 ||
                           enabledOptionalTools.size > 0
                         : step.id === "mcp"
                           ? selectedDeploymentIds.size > 0
@@ -484,19 +483,6 @@ export function AgentsBrowser({
                   />
                 </DialogField>
                 <DialogField
-                  label={t("desktopAndBrowser")}
-                  description={t("desktopAndBrowserHint")}
-                  dirty={desktop}
-                  layout="row"
-                >
-                  <Switch
-                    checked={desktop}
-                    onCheckedChange={setDesktop}
-                    disabled={createPending}
-                    ariaLabel={t("desktopAndBrowser")}
-                  />
-                </DialogField>
-                <DialogField
                   label={t("maxToolSteps")}
                   htmlFor="agent-create-max-steps"
                   dirty={maxSteps !== String(AGENT_STEP_BOUNDS.default)}
@@ -561,6 +547,7 @@ export function AgentsBrowser({
                     setEnabledOptionalTools(next.enabledOptionalTools);
                   }}
                   disabled={createPending}
+                  desktop={{ checked: desktop, onChange: setDesktop }}
                 />
               </section>
 

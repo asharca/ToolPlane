@@ -31,8 +31,6 @@ import { createContextMaintenance } from "./pi-sdk-context.mjs";
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 // Native tools inherit this: importing a skill must not add files to its pinned snapshot.
 process.env.PYTHONDONTWRITEBYTECODE = "1";
-process.env.TOOLPLANE_BROWSER_NETWORK =
-  config.browserNetwork === "isolated" ? "isolated" : "none";
 // The session volume holds both Pi state and HOME/XDG (CLI logins and user installs).
 mkdirSync(config.agentDir, { recursive: true, mode: 0o700 });
 process.env.PI_CODING_AGENT_DIR = config.agentDir;
@@ -1064,12 +1062,12 @@ function toolPayload(value, toolName) {
   if (value === undefined) return undefined;
   const text =
     typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  // Browser screenshots are already bounded at capture. Preserve their native
-  // image block for both realtime UI and persisted tool history, not base64 text
-  // cut in half by the ordinary textual-output budget.
+  // Keep a single desktop screenshot within the bound below as its native image
+  // block for realtime UI and persisted tool history, not base64 text cut in half
+  // by the ordinary textual-output budget.
   const image = value?.content?.[0];
   if (
-    toolName === "browser" &&
+    (toolName === "desktop_browser" || toolName === "desktop_computer") &&
     text.length <= 206_000 &&
     value.content.length === 1 &&
     image?.type === "image" &&

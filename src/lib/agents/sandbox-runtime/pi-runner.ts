@@ -218,15 +218,6 @@ export async function runPiSdk(
     hostSources.update(source).update(digest);
     hostFiles.push({ path: `${privateRoot}/${source}`, content });
   }
-  const browserNetwork = options.optionalBuiltinTools?.includes("browser")
-    ? ((
-        await db.sandbox.findFirst({
-          where: { id: options.sandboxId, workspaceId: options.workspaceId },
-          select: { network: true },
-        })
-      )?.network ?? "none")
-    : "none";
-  hostSources.update(`browser-network:${browserNetwork}`);
   const optionalBuiltinExtensions: string[] = [];
   for (const { name, content } of await piOptionalBuiltinExtensionSources(
     options.optionalBuiltinTools,
@@ -437,7 +428,6 @@ export async function runPiSdk(
       ],
       optionalBuiltinExtensions,
       nativeSubagentPolicy: options.nativeSubagentPolicy,
-      browserNetwork,
       resources,
       packages: packages.map(({ manifest: _manifest, ...item }) => item),
       packageVerifierPath: verifierPath,

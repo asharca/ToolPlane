@@ -115,6 +115,7 @@ import {
 import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import { WorkTranscript } from "./WorkTranscript";
 import { WorkSidebar, useWorkSidebarPreferences } from "./WorkSidebar";
+import { desktopActivity } from "./DesktopSwitch";
 import {
   WorkspacePanels,
   WorkspacePanelToggles,
@@ -579,6 +580,33 @@ export function WorkspaceWork({
   const panels = useWorkspacePanels({
     slug,
     agentId: viewingA2A ? null : activeAgentId || null,
+    desktopAgentId:
+      !viewingA2A &&
+      !sessionReadOnly &&
+      controlAgent &&
+      isExecutableAgentRuntimeKind(controlAgent.runtimeKind)
+        ? controlAgent.id
+        : null,
+    conversationId: conversation?.id ?? (selected?.conversationId || null),
+    desktopRevision: `${controlAgent?.currentRevisionVersion ?? ""}:${
+      conversation?.agentRevisionVersion ?? selected?.agentRevisionVersion ?? ""
+    }`,
+    refreshSession: () => {
+      void refreshSelected();
+      router.refresh();
+    },
+    // Work sessions reload their own record; a server-selected conversation needs the page data.
+    refreshSandbox: () => {
+      if (conversation) router.refresh();
+      else void refreshSelected();
+    },
+    // Server-selected conversations stream through the conversation events; Work sessions through their own stream.
+    desktopActivity: conversation
+      ? desktopActivity(
+          conversationLive.output?.activities ?? [],
+          conversationLive.output?.active === true,
+        )
+      : desktopActivity(stream.streamActivities, running),
     controlSandbox,
     composerScope: viewingA2A
       ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`

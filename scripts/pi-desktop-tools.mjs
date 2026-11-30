@@ -9,6 +9,8 @@ const MAX_ELEMENTS = 150;
 const COMMAND_TIMEOUT_MS = 20_000;
 const CDP_TIMEOUT_MS = 20_000;
 const NAVIGATION_TIMEOUT_MS = 20_000;
+const HANDBACK_POLL_MS = 1_000;
+const HANDBACK_WAIT_MS = 10 * 60_000;
 export const TAKEOVER_REASONS = [
   "captcha",
   "sso",
@@ -71,18 +73,31 @@ const delay = (ms, signal) =>
     );
   });
 
-async function assertAgentControl() {
+async function userControlsDesktop() {
   let expires = 0;
   try {
     expires = Number((await readFile(LEASE_PATH, "utf8")).trim());
   } catch {
-    return;
+    return false;
   }
-  if (Number.isFinite(expires) && expires > Date.now())
-    throw fail(
-      "DISPLAY_USER_CONTROLLED",
-      "The user is controlling the desktop. Do not act on the screen until they hand it back; continue other work or wait.",
-    );
+  return Number.isFinite(expires) && expires > Date.now();
+}
+
+/**
+ * The user took over the screen: pause until they hand it back (or their viewer
+ * lease lapses), so the Agent resumes on its own instead of failing the action.
+ */
+async function waitForAgentControl(signal) {
+  const deadline = Date.now() + HANDBACK_WAIT_MS;
+  while (await userControlsDesktop()) {
+    signal?.throwIfAborted();
+    if (Date.now() >= deadline)
+      throw fail(
+        "DISPLAY_USER_CONTROLLED",
+        "The user has kept control of the desktop for 10 minutes. Stop using the screen and tell the user what is left to do.",
+      );
+    await delay(HANDBACK_POLL_MS, signal);
+  }
 }
 
 function integer(value, name) {
@@ -121,7 +136,7 @@ function createComputerTool(env) {
   return {
     name: "desktop_computer",
     label: "Desktop",
-    description: `Operate the sandbox's graphical desktop (${env.size}, X display ${env.display}) that the user can watch live and take over. Coordinates are screen pixels from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "Escape"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. Prefer desktop_browser for web pages. If the user is controlling the screen, actions fail with DISPLAY_USER_CONTROLLED.`,
+    description: `Operate the sandbox's graphical desktop (${env.size}, X display ${env.display}) that the user can watch live and take over. Coordinates are screen pixels from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "Escape"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. Prefer desktop_browser for web pages. While the user has taken over the screen, actions wait until they hand it back; take a fresh screenshot afterwards because the screen may have changed.`,
     parameters: {
       type: "object",
       properties: {
@@ -156,7 +171,7 @@ function createComputerTool(env) {
       additionalProperties: false,
     },
     async execute(_toolCallId, params, signal) {
-      await assertAgentControl();
+      await waitForAgentControl(signal);
       const action = params?.action;
       if (action === "screenshot")
         return { content: [await screenshot(signal)], details: { action } };
@@ -429,7 +444,7 @@ function createBrowserTool(env) {
   return {
     name: "desktop_browser",
     label: "Browser",
-    description: `Control the Chromium window on the sandbox desktop (the user can watch and take over the same window). Actions: navigate (url); snapshot (page text plus numbered interactive elements); click (ref); type (ref, text, optional submit); press (key: ${Object.keys(KEYS).join(", ")}); scroll (direction, amount); back; screenshot. Element refs come from the latest snapshot and change after navigation. Sign-in pages, CAPTCHAs, passkeys, QR codes and payment verification need the user: call desktop_request_takeover instead of guessing credentials.`,
+    description: `Control the Chromium window on the sandbox desktop (the user can watch and take over the same window). Actions: navigate (url); snapshot (page text plus numbered interactive elements); click (ref); type (ref, text, optional submit); press (key: ${Object.keys(KEYS).join(", ")}); scroll (direction, amount); back; screenshot. Element refs come from the latest snapshot and change after navigation. While the user has taken over the screen, actions wait until they hand it back; take a fresh snapshot afterwards because the page may have changed. Sign-in pages, CAPTCHAs, passkeys, QR codes and payment verification need the user: call desktop_request_takeover instead of guessing credentials.`,
     parameters: {
       type: "object",
       properties: {
@@ -458,7 +473,7 @@ function createBrowserTool(env) {
       additionalProperties: false,
     },
     async execute(_toolCallId, params, signal) {
-      await assertAgentControl();
+      await waitForAgentControl(signal);
       const action = params?.action;
       const page = await cdpPage(env.cdpPort, signal);
       try {

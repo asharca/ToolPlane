@@ -959,6 +959,25 @@
       "AGENT_COMPUTER_FORBIDDEN": "Not allowed: creating a dedicated computer requires a workspace owner or admin, and switching it requires permission to manage this Agent.",
       "AGENT_COMPUTER_UNAVAILABLE": "The computer host is unavailable. Try again later or contact an admin.",
       "AGENT_COMPUTER_INVALID": "The default computer configuration is invalid. Contact a platform admin.",
+      "desktop": {
+        "turnedOn": "Browser turned on",
+        "turnedOff": "Browser turned off",
+        "starting": "The screen appears after the sandbox restarts",
+        "off": "When on, the Agent uses a browser you can watch and take over",
+        "aiActive": "AI is operating",
+        "aiUsing": "AI is using the browser",
+        "takeOver": "Take over",
+        "youControl": "You're in control",
+        "aiPaused": "You're in control; AI is paused",
+        "handBack": "Hand back to AI",
+        "handBackShort": "Hand back",
+        "errors": {
+          "AGENT_DESKTOP_FORBIDDEN": "You can't change this Agent",
+          "AGENT_DESKTOP_UNSUPPORTED": "Custom images don't support the browser",
+          "AGENT_DESKTOP_BUSY": "A turn is running. Try again later.",
+          "AGENT_DESKTOP_FAILED": "Couldn't switch the browser. Try again later."
+        }
+      },
       "promptInvocationDetails": "Prompt source and arguments",
       "promptInvocationSource": "Source",
       "promptInvocationArguments": "Arguments",
@@ -1458,9 +1477,10 @@
           "name": "Web search",
           "description": "Search the web and read pages"
         },
-        "browser": {
+        "desktop": {
           "name": "Browser",
-          "description": "Open pages, click, type, and take screenshots"
+          "description": "Browse with Chromium; you can watch and take over anytime",
+          "unavailable": "Custom images don't support the browser"
         },
         "memory": {
           "name": "Long-term memory",
@@ -1551,8 +1571,6 @@
       "provider": "Provider",
       "none": "— none —",
       "model": "Model",
-      "desktopAndBrowser": "Desktop and browser",
-      "desktopAndBrowserHint": "The Agent can operate a browser you can watch and take over.",
       "providerModelCount": "{count} cached models",
       "select": "— select —",
       "maxToolSteps": "Maximum tool-call rounds",

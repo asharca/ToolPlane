@@ -193,6 +193,8 @@ type Props = {
   externalSandboxes: AgentExternalSandbox[];
   /** The Agent's dedicated KVM computer; null until first enabled or after deletion. */
   computer: AgentComputer | null;
+  /** Whether the published revision runs the desktop image; unavailable for custom images. */
+  desktop: { available: boolean; enabled: boolean };
   publishedRevision?: {
     id: string;
     version: number;
@@ -303,6 +305,7 @@ export function AgentSettingsForm(props: Props) {
   const [enabledOptionalTools, setEnabledOptionalTools] = useState(
     () => new Set(props.optionalBuiltinTools),
   );
+  const [desktopEnabled, setDesktopEnabled] = useState(props.desktop.enabled);
   const [deploymentIds, setDeploymentIds] = useState(() =>
     selected(deployments),
   );
@@ -427,7 +430,8 @@ export function AgentSettingsForm(props: Props) {
     streamRules: streamRules.dirty,
     builtInTools:
       !sameSet(disabledTools, new Set(props.disabledBuiltinTools ?? [])) ||
-      !sameSet(enabledOptionalTools, new Set(props.optionalBuiltinTools)),
+      !sameSet(enabledOptionalTools, new Set(props.optionalBuiltinTools)) ||
+      desktopEnabled !== props.desktop.enabled,
     toolApproval:
       JSON.stringify(toolApproval) !==
       JSON.stringify(props.toolApproval ?? { mode: "off" }),
@@ -727,6 +731,8 @@ export function AgentSettingsForm(props: Props) {
       setDirty(false);
       const preparation = identity();
       if (environment.trim()) preparation.set("environment", environment);
+      if (desktopEnabled !== props.desktop.enabled)
+        preparation.set("desktop", desktopEnabled ? "on" : "off");
       const preview = await prepareAgentRevisionAction(preparation);
       if ("error" in preview) throw new DisplayError(preview.error);
       const prepared = {
@@ -838,6 +844,17 @@ export function AgentSettingsForm(props: Props) {
                     changed();
                   }}
                   memoryManagerOpen={props.initialMemoryManagerOpen}
+                  desktop={{
+                    checked: desktopEnabled,
+                    disabled: !props.desktop.available,
+                    hint: props.desktop.available
+                      ? undefined
+                      : t("builtinFeatures.desktop.unavailable"),
+                    onChange: (next) => {
+                      setDesktopEnabled(next);
+                      changed();
+                    },
+                  }}
                   memoryManager={
                     <AgentMemoriesPanel slug={slug} agentId={agentId} />
                   }

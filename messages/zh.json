@@ -959,6 +959,25 @@
       "AGENT_COMPUTER_FORBIDDEN": "没有权限：创建专属电脑需要工作区所有者或管理员，开关需要可管理此智能体。",
       "AGENT_COMPUTER_UNAVAILABLE": "电脑主机暂不可用，请稍后重试或联系管理员。",
       "AGENT_COMPUTER_INVALID": "专属电脑的默认配置无效，请联系平台管理员。",
+      "desktop": {
+        "turnedOn": "已开启浏览器",
+        "turnedOff": "已关闭浏览器",
+        "starting": "画面将在沙箱重启后出现",
+        "off": "开启后，智能体使用你可观看、可接管的浏览器",
+        "aiActive": "AI 正在操作",
+        "aiUsing": "AI 正在使用浏览器",
+        "takeOver": "接管",
+        "youControl": "你正在操作",
+        "aiPaused": "你正在操作，AI 已暂停",
+        "handBack": "交还给 AI",
+        "handBackShort": "交还",
+        "errors": {
+          "AGENT_DESKTOP_FORBIDDEN": "没有权限修改此智能体",
+          "AGENT_DESKTOP_UNSUPPORTED": "自定义镜像不支持浏览器",
+          "AGENT_DESKTOP_BUSY": "当前回合运行中，稍后再试",
+          "AGENT_DESKTOP_FAILED": "无法切换浏览器，请稍后重试"
+        }
+      },
       "promptInvocationDetails": "提示词来源与参数",
       "promptInvocationSource": "来源",
       "promptInvocationArguments": "参数",
@@ -1458,9 +1477,10 @@
           "name": "联网搜索",
           "description": "搜索网页并读取网页内容"
         },
-        "browser": {
+        "desktop": {
           "name": "浏览器",
-          "description": "打开网页，点击、输入并截图"
+          "description": "用 Chromium 浏览网页，你可以实时观看并随时接管",
+          "unavailable": "自定义镜像不支持浏览器"
         },
         "memory": {
           "name": "长期记忆",
@@ -1551,8 +1571,6 @@
       "provider": "提供商",
       "none": "— 无 —",
       "model": "模型",
-      "desktopAndBrowser": "桌面和浏览器",
-      "desktopAndBrowserHint": "智能体可操作浏览器，你可以实时查看并接管。",
       "providerModelCount": "已缓存 {count} 个模型",
       "select": "— 选择 —",
       "maxToolSteps": "最大工具调用轮次",

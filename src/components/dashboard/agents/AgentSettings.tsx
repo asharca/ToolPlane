@@ -69,6 +69,7 @@ type SettingsData = {
   ownSandbox: AgentOwnSandbox | null;
   externalSandboxes: AgentExternalSandbox[];
   computer: AgentComputer | null;
+  desktop: { available: boolean; enabled: boolean };
   agentQuota: QuotaView;
   publishedRevision?: {
     id: string;
@@ -296,6 +297,7 @@ export function AgentSettings({
                 ownSandbox={settings.ownSandbox}
                 externalSandboxes={settings.externalSandboxes}
                 computer={settings.computer}
+                desktop={settings.desktop}
                 runtimeKind={settings.runtimeKind}
                 publishedRevision={settings.publishedRevision}
                 canManageCredentials={settings.canManageCredentials}

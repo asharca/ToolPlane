@@ -1556,16 +1556,16 @@ describe("official Pi SDK headless session host", () => {
     const extension = join(f.workspace, "image-fixture.mjs");
     await writeFile(
       extension,
-      `export default pi=>pi.registerTool({name:'browser',label:'Image fixture',description:'Return a bounded JPEG transport fixture',parameters:{type:'object',properties:{}},async execute(){return ${JSON.stringify(result)};}});`,
+      `export default pi=>pi.registerTool({name:'desktop_browser',label:'Image fixture',description:'Return a bounded JPEG transport fixture',parameters:{type:'object',properties:{}},async execute(){return ${JSON.stringify(result)};}});`,
     );
     const events: Array<Record<string, unknown>> = [];
     const taskId = `image-transport-${randomUUID()}`;
     startTaskOutput(taskId);
-    f.behavior.tool = "browser";
+    f.behavior.tool = "desktop_browser";
     const host = await f.launch(
       {
         optionalBuiltinExtensions: [extension],
-        defaultTools: ["browser"],
+        defaultTools: ["desktop_browser"],
       },
       (event) => {
         events.push(event);
@@ -1582,11 +1582,13 @@ describe("official Pi SDK headless session host", () => {
       expect(response.success).toBe(true);
       const event = events.find(
         (entry) =>
-          entry.type === "tool_execution_end" && entry.toolName === "browser",
+          entry.type === "tool_execution_end" &&
+          entry.toolName === "desktop_browser",
       );
       expect(event).toMatchObject({ isError: false, result });
       const activity = taskOutput(taskId)?.activities.findLast(
-        (entry) => entry.type === "tool" && entry.toolName === "browser",
+        (entry) =>
+          entry.type === "tool" && entry.toolName === "desktop_browser",
       );
       expect(activity?.output).toEqual(result);
       const history = (
@@ -1599,7 +1601,7 @@ describe("official Pi SDK headless session host", () => {
         (entry) =>
           entry.type === "message" &&
           entry.message?.role === "toolResult" &&
-          entry.message.toolName === "browser",
+          entry.message.toolName === "desktop_browser",
       );
       expect(saved?.message.content).toEqual(result.content);
       expect(saved?.message.details).toEqual(result.details);
@@ -1608,85 +1610,6 @@ describe("official Pi SDK headless session host", () => {
       await host.stop();
     }
   }, 60_000);
-
-  it.skipIf(!process.env.TOOLPLANE_CHROMIUM_PATH)(
-    "preserves real browser screenshot images through native SDK events, live output and saved history",
-    async () => {
-      const f = await setup();
-      const html = join(f.workspace, "browser.html");
-      await writeFile(
-        html,
-        `<!doctype html><canvas width="400" height="300"></canvas><script>const c=document.querySelector('canvas').getContext('2d');const d=c.createImageData(400,300);let n=17;for(let i=0;i<d.data.length;i+=4){for(let j=0;j<3;j++){n=(n*1664525+1013904223)>>>0;d.data[i+j]=n>>>24;}d.data[i+3]=255;}c.putImageData(d,0,0);</script>`,
-      );
-      const events: Array<Record<string, unknown>> = [];
-      const taskId = `browser-image-${randomUUID()}`;
-      startTaskOutput(taskId);
-      f.behavior.tool = "browser";
-      f.behavior.toolArgs = JSON.stringify({
-        action: "open",
-        url: `file://${html}`,
-      });
-      const host = await f.launch(
-        {
-          optionalBuiltinExtensions: [
-            resolve("scripts/pi-optional-tools/browser.mjs"),
-          ],
-          defaultTools: ["browser"],
-          browserNetwork: "isolated",
-        },
-        (event) => {
-          events.push(event);
-          for (const activity of parsePiStreamLine(JSON.stringify(event))
-            ?.activities ?? [])
-            publishTaskActivity(taskId, activity);
-        },
-      );
-      expect((await host.request("prompt", "Open local HTML")).success).toBe(
-        true,
-      );
-      events.length = 0;
-      f.behavior.toolArgs = JSON.stringify({ action: "screenshot" });
-      const response = await host.request("prompt", "Capture screenshot");
-      expect(response.success).toBe(true);
-      const imageEvent = events.find(
-        (event) =>
-          event.type === "tool_execution_end" && event.toolName === "browser",
-      );
-      expect(imageEvent).toMatchObject({
-        isError: false,
-        result: {
-          content: [
-            {
-              type: "image",
-              mimeType: "image/jpeg",
-              data: expect.stringMatching(/^\/9j\//),
-            },
-          ],
-        },
-      });
-      const serialized = JSON.stringify(imageEvent?.result);
-      expect(serialized.length).toBeGreaterThan(20_000);
-      expect(serialized.length).toBeLessThan(206_000);
-      const imageActivity = taskOutput(taskId)?.activities.findLast(
-        (activity) =>
-          activity.type === "tool" && activity.toolName === "browser",
-      );
-      expect(imageActivity?.output).toEqual(imageEvent?.result);
-      expect(
-        await readFile(
-          assertDefined(response.result).state.sessionFile,
-          "utf8",
-        ),
-      ).toContain('"mimeType":"image/jpeg"');
-      f.behavior.toolArgs = JSON.stringify({ action: "close" });
-      expect((await host.request("prompt", "Close browser")).success).toBe(
-        true,
-      );
-      finishTaskOutput(taskId, "completed");
-      await host.stop();
-    },
-    60_000,
-  );
 
   it("keeps Python imports from changing skill files across continued native turns", async () => {
     const f = await setup();

@@ -17,15 +17,22 @@ import {
   EXTERNAL_SANDBOX_ACCESS,
   MAX_EXTERNAL_SANDBOXES,
 } from "@/lib/sandboxes/external";
-import { agentOptionalBuiltinTool } from "./runtime-kind";
+import {
+  agentOptionalBuiltinTool,
+  RETIRED_OPTIONAL_BUILTIN_TOOLS,
+} from "./runtime-kind";
 
 import { ToolApprovalPolicySchema } from "./tool-approval-policy";
 const reference = z.string().trim().min(1).max(240);
 const references = z.array(reference).max(1_000);
-export const OptionalBuiltinToolsSchema = references.refine(
-  (names) => names.every((name) => Boolean(agentOptionalBuiltinTool(name))),
-  { message: "OPTIONAL_BUILTIN_TOOLS_INVALID" },
-);
+export const OptionalBuiltinToolsSchema = references
+  .transform((names) =>
+    names.filter((name) => !RETIRED_OPTIONAL_BUILTIN_TOOLS.includes(name)),
+  )
+  .refine(
+    (names) => names.every((name) => Boolean(agentOptionalBuiltinTool(name))),
+    { message: "OPTIONAL_BUILTIN_TOOLS_INVALID" },
+  );
 const revisionModel = z
   .object({ providerId: reference, model: reference })
   .strict();

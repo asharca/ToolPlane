@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { listSandboxes } from "@/lib/sandboxes/queries";
 import { agentComputerView } from "@/lib/agents/computer";
+import { getAgentDesktopState } from "@/lib/agents/desktop";
 import {
   isExternalSandboxAccess,
   isExternalSandboxCandidate,
@@ -95,6 +96,7 @@ export default async function AgentDetailPage({
     externalLinks,
     agentQuota,
     computer,
+    desktop,
   ] = await Promise.all([
     listAgentChannelConnections(ws.id, agentId),
     listProviders(ws.id),
@@ -118,6 +120,7 @@ export default async function AgentDetailPage({
     }),
     getAgentQuota(ws.id),
     agentComputerView(ws.id, agentId),
+    getAgentDesktopState(ws, agentId),
   ]);
   const ownSandboxId = agent.sandboxes.find(
     (link) => link.isDefault,
@@ -236,6 +239,7 @@ export default async function AgentDetailPage({
               }
             : null,
           computer,
+          desktop: { available: desktop.available, enabled: desktop.enabled },
           agentQuota,
           // Attached rows stay listed in any state so saving never detaches them silently.
           externalSandboxes: sandboxes

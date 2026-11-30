@@ -68,6 +68,7 @@ export function SandboxScreen({
   controlRequest = 0,
   releaseRequest = 0,
   sessionErrorFallback,
+  onControlChange,
 }: {
   workspace: string;
   sandboxId: string;
@@ -78,6 +79,8 @@ export function SandboxScreen({
   releaseRequest?: number;
   /** Replaces the generic error for session refusals with this error code. */
   sessionErrorFallback?: (code: string) => ReactNode;
+  /** Whether the viewer currently sends input; false again on unmount. */
+  onControlChange?: (controlling: boolean) => void;
 }) {
   const t = useTranslations("console.sandboxes");
   const errorT = useTranslations("errors");
@@ -264,6 +267,18 @@ export function SandboxScreen({
     lastReleaseRequest.current = releaseRequest;
     setViewOnly(true);
   }, [releaseRequest]);
+
+  const reportedControl =
+    displayControl === true &&
+    !viewOnly &&
+    running &&
+    (displayTransport !== "rfb" || rfbStatus === "connected");
+  const onControlChangeRef = useRef(onControlChange);
+  onControlChangeRef.current = onControlChange;
+  useEffect(() => {
+    onControlChangeRef.current?.(reportedControl);
+  }, [reportedControl]);
+  useEffect(() => () => onControlChangeRef.current?.(false), []);
 
   const resetVirtualKeyboard = () => {
     if (!virtualKeyboard.current) return;

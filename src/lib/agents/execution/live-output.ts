@@ -383,10 +383,11 @@ function safeValue(
   if (value === undefined) return undefined;
   const data = sanitizeLog(value, secrets).data;
   const text = JSON.stringify(data);
-  // Keep only the browser's single, bounded JPEG image intact; ordinary logs
-  // and untrusted oversized tool values retain the existing 2 KiB budget.
+  // Keep only a desktop tool's single, bounded JPEG screenshot intact; ordinary
+  // logs and untrusted oversized tool values retain the existing 2 KiB budget.
   const imageResult =
-    toolName === "browser" && text.length <= 206_000
+    (toolName === "desktop_browser" || toolName === "desktop_computer") &&
+    text.length <= 206_000
       ? typeof data === "string"
         ? parseImageResult(data)
         : data
