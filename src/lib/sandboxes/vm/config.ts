@@ -1,12 +1,37 @@
 import { createHash } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { z } from "zod";
+import {
+  EGRESS_LIMITS,
+  type ComputerLayoutView,
+  type EgressMode,
+} from "./computer-contract";
 
 export const IMAGE = "ubuntu-24.04-20261017";
 export const POOL = "toolplane-vm";
 export const NETWORK = "toolplane-vm";
 export const POOL_PATH = "/var/lib/libvirt/images/toolplane-vm";
 export const BASE = `base-${IMAGE}.qcow2`;
+export const SYSTEM_DISK_GIB = 20;
+export const egressPolicy = z
+  .object({
+    mode: z.enum(["all", "allowlist", "blocklist"]),
+    hosts: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .max(EGRESS_LIMITS.hostLength)
+          .regex(
+            /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
+          ),
+      )
+      .max(EGRESS_LIMITS.hosts)
+      .transform((hosts) => [...new Set(hosts)]),
+  })
+  .strict();
+export type EgressPolicy = z.infer<typeof egressPolicy>;
 export const VmInput = z
   .object({
     name: z.string().trim().min(1).max(80),
@@ -42,13 +67,29 @@ export const storedVmResources = z.object({
   image: z.literal(IMAGE),
 });
 const publicConfig = z.object({
-  vm: storedVmResources.extend({ failureCode: failures.optional() }),
+  vm: storedVmResources.extend({
+    failureCode: failures.optional(),
+    systemDiskGiB: z.literal(SYSTEM_DISK_GIB).optional(),
+    dataDiskGiB: storedVmResources.shape.diskGiB.optional(),
+  }),
 });
 export function publicVmConfig(config: unknown) {
-  return publicConfig.safeParse(config).data ?? {};
+  const vm = publicConfig.safeParse(config).data?.vm;
+  if (!vm) return {};
+  const layout: ComputerLayoutView = {
+    rebuildable:
+      vm.systemDiskGiB === SYSTEM_DISK_GIB && vm.dataDiskGiB === vm.diskGiB,
+    systemDiskGiB: vm.systemDiskGiB ?? null,
+    dataDiskGiB: vm.dataDiskGiB ?? null,
+  };
+  return { vm: { ...vm, ...layout } };
 }
 export const storedVmAllocation = publicConfig.shape.vm.extend({
   ip: z.ipv4(),
+  egress: egressPolicy.optional(),
+  egressPending: egressPolicy.optional(),
+  pendingBoot: z.enum(["first_boot", "rebuild"]).optional(),
+  rebuildPhase: z.enum(["replace", "boot"]).optional(),
 });
 export class VmError extends Error {
   constructor(
@@ -124,7 +165,36 @@ export function networkXml() {
   return `<network><name>${NETWORK}</name><forward mode='nat'/><bridge name='tpvm0'/><port isolated='yes'/><ip address='${net.gateway}' netmask='${net.netmask}'><dhcp><range start='${ipv4Address(net.dhcpStart)}' end='${ipv4Address(net.dhcpEnd)}'/></dhcp></ip></network>`;
 }
 export const FILTER = "toolplane-vm-egress";
-export function filterXml() {
+export function vmProxyPort() {
+  const port = Number(process.env.TOOLPLANE_VM_PROXY_PORT ?? 3128);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new VmError("VM_HOST_UNAVAILABLE", "proxy.port");
+  return port;
+}
+export function guestProxyFiles(mode: EgressMode = "all") {
+  const url = `http://${vmSubnet().gateway}:${vmProxyPort()}`;
+  const noProxy = mode === "all" ? "*" : "127.0.0.1,localhost,::1";
+  const apt = mode === "all" ? "DIRECT" : url;
+  const env = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]
+    .map((key) => `${key}=${url}`)
+    .concat(`no_proxy=${noProxy}`, `NO_PROXY=${noProxy}`);
+  return [
+    {
+      path: "/etc/environment",
+      append: true,
+      content: `\n# ToolPlane proxy begin\n${env.join("\n")}\n# ToolPlane proxy end\n`,
+    },
+    {
+      path: "/etc/profile.d/toolplane-proxy.sh",
+      content: env.map((line) => `export ${line}\n`).join(""),
+    },
+    {
+      path: "/etc/apt/apt.conf.d/80toolplane-proxy",
+      content: `Acquire::http::Proxy "${apt}";\nAcquire::https::Proxy "${apt}";\n`,
+    },
+  ];
+}
+function ipv4Rules(mode?: EgressMode) {
   const denied = [
     ["10.0.0.0", 8],
     ["172.16.0.0", 12],
@@ -133,25 +203,45 @@ export function filterXml() {
     ["100.64.0.0", 10],
     ["127.0.0.0", 8],
   ];
-  return `<filter name='${FILTER}' chain='ipv4' priority='-700'>
-<rule action='accept' direction='out' priority='100'><all state='ESTABLISHED,RELATED'/></rule>
+  // On tightening, previously established direct connections must lose access too.
+  // Keep guest replies to the pinned SSH bridge, DNS/DHCP and proxy flows.
+  const established =
+    mode && mode !== "all"
+      ? "<tcp srcportstart='22' state='ESTABLISHED'/>"
+      : "<all state='ESTABLISHED,RELATED'/>";
+  return `<rule action='accept' direction='out' priority='100'>${established}</rule>
 <rule action='accept' direction='out' priority='110'><udp dstipaddr='$GATEWAY' dstportstart='53'/></rule>
 <rule action='accept' direction='out' priority='111'><tcp dstipaddr='$GATEWAY' dstportstart='53'/></rule>
 <rule action='accept' direction='out' priority='112'><udp dstipaddr='255.255.255.255' srcportstart='68' dstportstart='67'/></rule>
 <rule action='accept' direction='out' priority='113'><udp dstipaddr='$GATEWAY' srcportstart='68' dstportstart='67'/></rule>
+${mode ? `<rule action='accept' direction='out' priority='115'><tcp dstipaddr='$GATEWAY' dstportstart='${vmProxyPort()}'/></rule>` : ""}
 ${denied.map(([ip, mask], i) => `<rule action='drop' direction='out' priority='${200 + i}'><all dstipaddr='${ip}' dstipmask='${mask}'/></rule>`).join("\n")}
-</filter>`;
+${mode && mode !== "all" ? "<rule action='drop' direction='out' priority='300'><all/></rule>" : ""}`;
+}
+export function filterXml() {
+  return `<filter name='${FILTER}' chain='ipv4' priority='-700'>${ipv4Rules()}</filter>`;
 }
 // Enforce L2/IP anti-spoofing as well: a guest administrator controls its NIC.
 export function nicFilterXml() {
   return `<filter name='toolplane-vm-nic' chain='root'><filterref filter='clean-traffic'/><filterref filter='${FILTER}'/><rule action='drop' direction='out' priority='-900'><mac protocolid='ipv6'/></rule></filter>`;
 }
+export function vmNicFilterXml(id: string, mode: EgressMode) {
+  return `<filter name='${vmIdentity(id).domain}' chain='root'><filterref filter='clean-traffic'/>
+<rule action='drop' direction='out' priority='-900'><mac protocolid='ipv6'/></rule>
+${ipv4Rules(mode)}</filter>`;
+}
 export function domainXml(
   id: string,
   spec: VmSpec,
   ip: string,
-  volumes: { disk: string; seed: string },
+  volumes: {
+    disk: string;
+    seed: string;
+    data?: string;
+    initializeHome?: boolean;
+  },
   uuid?: string,
+  dedicatedFilter = volumes.data !== undefined,
 ) {
   const { domain, mac } = vmIdentity(id);
   vmSpec({
@@ -165,6 +255,8 @@ export function domainXml(
   // traversal, sibling pools, other guests' disks and XML metacharacters.
   if (
     volumes.disk !== `${POOL_PATH}/${id}.qcow2` ||
+    (volumes.data !== undefined &&
+      volumes.data !== `${POOL_PATH}/${id}-data.qcow2`) ||
     volumes.seed !== `${POOL_PATH}/${id}-seed.iso`
   )
     throw new VmError(
@@ -176,8 +268,9 @@ export function domainXml(
     throw new VmError();
   return `<domain type='kvm'><name>${domain}</name>${uuid ? `<uuid>${uuid}</uuid>` : ""}<memory unit='MiB'>${spec.memoryMiB}</memory><vcpu>${spec.cpus}</vcpu><os><type arch='x86_64'>hvm</type><boot dev='hd'/></os><features><acpi/><apic/></features><cpu mode='host-passthrough'/><devices>
 <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${volumes.disk}'/><target dev='vda' bus='virtio'/></disk>
+${volumes.data ? `<disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${volumes.data}'/><target dev='vdb' bus='virtio'/><serial>${volumes.initializeHome ? "tp-home-init" : "tp-home"}</serial></disk>` : ""}
 <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='${volumes.seed}'/><target dev='sda' bus='sata'/><readonly/></disk>
-<interface type='network'><mac address='${mac}'/><source network='${NETWORK}'/><port isolated='yes'/><model type='virtio'/><filterref filter='toolplane-vm-nic'><parameter name='GATEWAY' value='${vmSubnet().gateway}'/><parameter name='IP' value='${ip}'/></filterref></interface><serial type='pty'/><console type='pty'/></devices></domain>`;
+<interface type='network'><mac address='${mac}'/><source network='${NETWORK}'/><port isolated='yes'/><model type='virtio'/><filterref filter='${dedicatedFilter ? domain : "toolplane-vm-nic"}'><parameter name='GATEWAY' value='${vmSubnet().gateway}'/><parameter name='IP' value='${ip}'/></filterref></interface><serial type='pty'/><console type='pty'/></devices></domain>`;
 }
 export function cloudInit(
   id: string,
@@ -189,6 +282,21 @@ export function cloudInit(
     "#cloud-config\n" +
     JSON.stringify({
       hostname: vmIdentity(id).domain,
+      // The pinned Noble image runs disk_setup and mounts before users_groups.
+      fs_setup: [
+        {
+          device: "/dev/vdb",
+          partition: "none",
+          filesystem: "ext4",
+          label: "tp-home",
+          overwrite: false,
+          // Only the initial allocation advertises the initialization serial. Even
+          // an unrecognizable filesystem on a retained disk is left intact on rebuild.
+          cmd: 'set -e; [ /dev/disk/by-id/virtio-tp-home-init -ef /dev/vdb ] || exit 0; sig=$(wipefs --noheadings --output TYPE /dev/vdb); [ -n "$sig" ] || mkfs.ext4 -F -L tp-home /dev/vdb',
+        },
+      ],
+      mounts: [["/dev/vdb", "/home", "ext4", "defaults", "0", "2"]],
+      write_files: guestProxyFiles(),
       users: [
         {
           name: "toolplane",
@@ -199,7 +307,8 @@ export function cloudInit(
       ],
       ssh_pwauth: false,
       ssh_deletekeys: true,
-      ssh_genkeytypes: [],
+      // The schema requires at least one type; ed25519 is supplied by ssh_keys.
+      ssh_genkeytypes: ["ed25519"],
       ssh_keys: {
         ed25519_private: hostPrivate,
         ed25519_public: hostPublic.trim(),

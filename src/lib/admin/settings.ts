@@ -8,6 +8,9 @@ import {
   isValidSkillImportMaxSkills,
 } from "@/lib/skills/limits";
 import { parseRemoteMcpPrivateHosts } from "../../../scripts/remote-mcp-private-hosts.mjs";
+import type { AgentComputerSpec } from "@/lib/agents/computer-types";
+import { VmInput } from "@/lib/sandboxes/vm/config";
+import { setupTemplateSelection } from "@/lib/sandboxes/vm/setup-templates";
 import type { SandboxResourceLimits } from "@/lib/process/spawn-spec";
 
 export const MCP_STARTUP_TIMEOUTS_SETTING_KEY = "mcp.startupTimeouts";
@@ -193,6 +196,58 @@ export async function resetSandboxResourceSettings(
   actorId: string,
 ): Promise<void> {
   await saveAuditedSetting(SANDBOX_RESOURCES_SETTING_KEY, null, actorId);
+}
+
+export const AGENT_COMPUTER_DEFAULTS_SETTING_KEY = "agents.computerDefaults";
+const agentComputerDefaultsSchema = VmInput.omit({ name: true })
+  .required()
+  .extend({ templates: setupTemplateSelection.unwrap() })
+  .strict();
+const DEFAULT_AGENT_COMPUTER: AgentComputerSpec = {
+  cpus: 4,
+  memoryGiB: 8,
+  diskGiB: 50,
+  templates: [],
+};
+
+/** Hardware and setup templates of every new Agent computer; users only toggle it. */
+export async function getAgentComputerDefaults(
+  client: Pick<Prisma.TransactionClient, "systemSetting"> = db,
+): Promise<AgentComputerSpec & { source: "database" | "default" }> {
+  const setting = await client.systemSetting.findUnique({
+    where: { key: AGENT_COMPUTER_DEFAULTS_SETTING_KEY },
+    select: { value: true },
+  });
+  if (!setting) return { ...DEFAULT_AGENT_COMPUTER, source: "default" };
+  const parsed = agentComputerDefaultsSchema.safeParse(
+    JSON.parse(setting.value),
+  );
+  if (!parsed.success) throw new Error("Invalid Agent computer defaults.");
+  return { ...parsed.data, source: "database" };
+}
+
+export function parseAgentComputerDefaults(
+  value: unknown,
+): AgentComputerSpec | null {
+  const parsed = agentComputerDefaultsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function updateAgentComputerDefaults(
+  spec: AgentComputerSpec,
+  actorId: string,
+): Promise<void> {
+  await saveAuditedSetting(
+    AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
+    JSON.stringify(agentComputerDefaultsSchema.parse(spec)),
+    actorId,
+  );
+}
+
+export async function resetAgentComputerDefaults(
+  actorId: string,
+): Promise<void> {
+  await saveAuditedSetting(AGENT_COMPUTER_DEFAULTS_SETTING_KEY, null, actorId);
 }
 
 export const DEFAULT_MCP_STARTUP_IDLE_TIMEOUT_MS = 90_000;

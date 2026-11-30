@@ -39,6 +39,7 @@ const { domain, mac } = vmIdentity(id);
 const spec = vmSpec(VmInput.parse({ name: "Computer" }));
 const volumes = {
   disk: `${POOL_PATH}/${id}.qcow2`,
+  data: `${POOL_PATH}/${id}-data.qcow2`,
   seed: `${POOL_PATH}/${id}-seed.iso`,
 };
 afterEach(() => {
@@ -87,6 +88,7 @@ it("keeps untrusted names out of XML and encodes multiline cloud-init key values
   );
   expect(xml).not.toContain(name);
   expect(xml).toContain(`<source file='${volumes.disk}'/>`);
+  expect(xml).toContain(`<source file='${volumes.data}'/>`);
   expect(xml).toContain(`<source file='${volumes.seed}'/>`);
   expect(xml).not.toContain("type='volume'");
   for (const disk of [
@@ -101,7 +103,7 @@ it("keeps untrusted names out of XML and encodes multiline cloud-init key values
   expect(xml).toContain("<parameter name='IP' value='10.200.4.2'/>");
   expect(xml).toContain("name='GATEWAY' value='10.200.4.1'");
   expect(networkXml()).toContain("<port isolated='yes'/>");
-  expect(xml).toContain("filterref filter='toolplane-vm-nic'");
+  expect(xml).toContain(`filterref filter='${domain}'`);
   expect(nicFilterXml()).toContain("filterref filter='toolplane-vm-egress'");
   for (const cidr of [
     "10.0.0.0",
@@ -223,9 +225,12 @@ it("redefines the existing domain UUID with its resolved pool paths on retry", a
 });
 
 it("classifies a denied disk open without forwarding the daemon error", async () => {
-  execute.mockResolvedValueOnce({ stdout: "shut off" }).mockRejectedValueOnce({
-    stderr: "Could not open sensitive-path: Permission denied",
-  });
+  execute
+    .mockResolvedValueOnce({ stdout: "shut off" })
+    .mockResolvedValueOnce({ stdout: "Managed save: no" })
+    .mockRejectedValueOnce({
+      stderr: "Could not open sensitive-path: Permission denied",
+    });
   const failure = await startVm(id).catch((error) => error);
   expect(failure).toMatchObject({
     code: "VM_PROVISION_FAILED",
@@ -242,15 +247,19 @@ it("restores a saved guest, suspends to disk, and waits for a fresh boot on rest
     expect(bin).toBe("virsh");
     expect(target).toBe(domain);
     if (command === "domstate") return { stdout: state };
+    if (command === "dominfo")
+      return {
+        stdout: `Managed save: ${actions.at(-1) === "managedsave" ? "yes" : "no"}`,
+      };
     actions.push(command);
     state = command === "start" ? "running" : "shut off";
     return { stdout: "" };
   });
-  await startVm(id);
-  await startVm(id);
+  expect(await startVm(id)).toBe("cold");
+  expect(await startVm(id)).toBe("running");
   await saveVm(id);
   await saveVm(id);
-  await startVm(id);
+  expect(await startVm(id)).toBe("resume");
   await restartVm(id);
   expect(actions).toEqual([
     "start",

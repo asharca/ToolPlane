@@ -1,4 +1,5 @@
 import "server-only";
+import type { Prisma } from "@prisma/client";
 import { getAgentSandboxAutoStopSettings } from "@/lib/admin/settings";
 import {
   SandboxExecutionBusyError,
@@ -12,8 +13,8 @@ import {
   enqueueSandboxOperation,
   SandboxActiveAccessError,
 } from "../lifecycle";
-import { VmError } from "./config";
-import { deleteVmResources, listVmDomains } from "./libvirt";
+import { storedVmAllocation, VmError } from "./config";
+import { deleteVmResources, listVmDomains, listVmDataVolumes } from "./libvirt";
 import { deleteVm, runVmLifecycle, setVmOutcome } from "./lifecycle";
 
 export async function reconcileVms() {
@@ -23,6 +24,7 @@ export async function reconcileVms() {
     select: {
       id: true,
       workspaceId: true,
+      config: true,
       deployment: { select: { status: true } },
     },
   });
@@ -37,8 +39,23 @@ export async function reconcileVms() {
         attributes: { domain },
       });
   }
+  // Orphan home disks may hold user data. Report their generated names for operator recovery.
+  for (const { id, volume } of await listVmDataVolumes().catch(() => [])) {
+    if (!known.has(`toolplane-vm-${id}`))
+      logSystemEvent("runtime.vm.orphan_data_volume", {
+        domain: "runtime",
+        level: "warn",
+        attributes: { volume },
+      });
+  }
   for (const row of rows) {
+    const allocation = storedVmAllocation.safeParse(
+      (row.config as { vm?: unknown } | null)?.vm,
+    );
+    const interrupted =
+      allocation.success && allocation.data.pendingBoot === "rebuild";
     if (
+      !interrupted &&
       !["provisioning", "deleting", "running"].includes(row.deployment.status)
     )
       continue;
@@ -52,11 +69,28 @@ export async function reconcileVms() {
       });
       if (!sandbox) return;
       if (sandbox.deployment.status === "deleting") return deleteVm(sandbox);
+      const vm = storedVmAllocation.safeParse(
+        (sandbox.config as { vm?: unknown } | null)?.vm,
+      );
+      if (vm.success && vm.data.pendingBoot === "rebuild") {
+        if (!sandbox.sshServer)
+          throw new VmError("VM_PROVISION_FAILED", "read_allocation");
+        return runVmLifecycle(sandbox, "rebuild");
+      }
       if (!["provisioning", "running"].includes(sandbox.deployment.status))
         return;
       if (sandbox.sshServer) return runVmLifecycle(sandbox, "start");
       // No credentials were committed. The incomplete guest has never been
       // handed to a user and cannot be bootstrapped with a replacement key.
+      const raw = (sandbox.config as { vm?: Prisma.JsonObject } | null)?.vm;
+      if (
+        !raw ||
+        "ip" in raw ||
+        "pendingBoot" in raw ||
+        "rebuildPhase" in raw ||
+        sandbox.deployment.status !== "provisioning"
+      )
+        throw new VmError("VM_PROVISION_FAILED", "read_allocation");
       try {
         await deleteVmResources(sandbox.id);
       } catch (error) {

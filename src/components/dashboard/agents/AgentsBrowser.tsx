@@ -17,6 +17,7 @@ import {
   Fragment,
   startTransition,
   useActionState,
+  useId,
   useState,
   type ReactNode,
 } from "react";
@@ -39,6 +40,10 @@ import {
   X,
 } from "lucide-react";
 import { createAgentAction } from "@/lib/agents/config-actions";
+import {
+  AGENT_QUOTA_EXCEEDED,
+  type QuotaView,
+} from "@/lib/workspace/quota-contract";
 import {
   DashboardEmptyState,
   DashboardPage,
@@ -125,12 +130,14 @@ export function AgentsBrowser({
   slug,
   workspaceId = "",
   agentControlEndpoint,
+  agentQuota,
   agents,
   createOptions,
 }: {
   slug: string;
   workspaceId?: string;
   agentControlEndpoint?: string;
+  agentQuota: QuotaView;
   agents: AgentRow[];
   createOptions: CreateOptions;
 }) {
@@ -192,6 +199,21 @@ export function AgentsBrowser({
     () => new Set(),
   );
   const builtinFeatures = useTranslations("console.agents.builtinFeatures");
+  const agentLimit = agentQuota.limit;
+  const agentQuotaFull = agentLimit !== null && agentQuota.used >= agentLimit;
+  const agentQuotaReasonId = useId();
+  const agentQuotaUsage =
+    agentLimit === null ? null : (
+      <span className="text-sm tabular-nums text-muted-foreground">
+        {t("agentQuotaUsage", { used: agentQuota.used, limit: agentLimit })}
+      </span>
+    );
+  const agentQuotaReason =
+    agentLimit !== null && agentQuotaFull ? (
+      <p id={agentQuotaReasonId} className="text-sm text-muted-foreground">
+        {t("agentQuotaReached", { limit: agentLimit })}
+      </p>
+    ) : null;
   const setupCount = agents.filter(
     (agent) =>
       isExecutableAgentRuntimeKind(agent.runtimeKind) && !isAgentReady(agent),
@@ -267,7 +289,7 @@ export function AgentsBrowser({
               {t("agentDescription")}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!createOnly && agentControlEndpoint ? (
               <ConnectDialog
                 endpoint={agentControlEndpoint}
@@ -276,6 +298,7 @@ export function AgentsBrowser({
                 variant="outline"
               />
             ) : null}
+            {!creating ? agentQuotaUsage : null}
             <Button
               type="button"
               onClick={() => {
@@ -286,6 +309,10 @@ export function AgentsBrowser({
               }}
               aria-controls="agent-create-form"
               aria-expanded={creating}
+              disabled={agentQuotaFull && !creating}
+              aria-describedby={
+                agentQuotaFull && !creating ? agentQuotaReasonId : undefined
+              }
               variant={"primary"}
             >
               {creating ? (
@@ -296,6 +323,9 @@ export function AgentsBrowser({
               {creating ? t("cancel") : t("newAgent")}
             </Button>
           </div>
+          {!creating && agentQuotaReason ? (
+            <div className="w-full sm:text-right">{agentQuotaReason}</div>
+          ) : null}
         </div>
       ) : null}
 
@@ -311,7 +341,7 @@ export function AgentsBrowser({
           id="agent-create-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (createPending || !createReady) return;
+            if (createPending || !createReady || agentQuotaFull) return;
             const formData = new FormData(event.currentTarget);
             startTransition(() => createAction(formData));
           }}
@@ -586,29 +616,39 @@ export function AgentsBrowser({
               role="alert"
               className="mx-4 mb-3 rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm leading-relaxed text-destructive sm:mx-6"
             >
-              {t("createFailed", {
-                reason: t.has(createState.error)
-                  ? t(createState.error)
-                  : createState.error,
-              })}
+              {createState.error === AGENT_QUOTA_EXCEEDED
+                ? t(AGENT_QUOTA_EXCEEDED)
+                : t("createFailed", {
+                    reason: t.has(createState.error)
+                      ? t(createState.error)
+                      : createState.error,
+                  })}
             </p>
+          ) : null}
+          {agentQuotaReason ? (
+            <div className="mx-4 mb-3 sm:mx-6">{agentQuotaReason}</div>
           ) : null}
 
           <DialogFooter
             start={
-              createStepIndex > 0 ? (
-                <Button
-                  type="button"
-                  size="md"
-                  onClick={() => {
-                    const previous = createSteps[createStepIndex - 1];
-                    if (previous) setCreateStep(previous.id);
-                  }}
-                  variant="secondary"
-                >
-                  <ChevronLeft className="size-4 shrink-0" />
-                  {t("back")}
-                </Button>
+              createStepIndex > 0 || agentQuotaUsage ? (
+                <>
+                  {createStepIndex > 0 ? (
+                    <Button
+                      type="button"
+                      size="md"
+                      onClick={() => {
+                        const previous = createSteps[createStepIndex - 1];
+                        if (previous) setCreateStep(previous.id);
+                      }}
+                      variant="secondary"
+                    >
+                      <ChevronLeft className="size-4 shrink-0" />
+                      {t("back")}
+                    </Button>
+                  ) : null}
+                  {agentQuotaUsage}
+                </>
               ) : null
             }
             cancel={
@@ -631,7 +671,10 @@ export function AgentsBrowser({
                 state={createPending ? "loading" : "idle"}
                 loadingText={t("creatingAgent")}
                 aria-busy={createPending || undefined}
-                disabled={!createReady || createPending}
+                disabled={!createReady || createPending || agentQuotaFull}
+                aria-describedby={
+                  agentQuotaFull ? agentQuotaReasonId : undefined
+                }
                 variant="primary"
                 className="px-3 sm:px-5"
               >
@@ -642,7 +685,13 @@ export function AgentsBrowser({
               <Button
                 type="button"
                 size="md"
-                disabled={activeCreateStep === "basic" && !createReady}
+                disabled={
+                  agentQuotaFull ||
+                  (activeCreateStep === "basic" && !createReady)
+                }
+                aria-describedby={
+                  agentQuotaFull ? agentQuotaReasonId : undefined
+                }
                 onClick={() => {
                   const form = document.getElementById(
                     "agent-create-form",

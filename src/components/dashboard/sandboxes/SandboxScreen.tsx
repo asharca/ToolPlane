@@ -10,6 +10,7 @@ import { FormSelect } from "@/components/ui/FormSelect";
 import {
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -66,6 +67,7 @@ export function SandboxScreen({
   running,
   controlRequest = 0,
   releaseRequest = 0,
+  sessionErrorFallback,
 }: {
   workspace: string;
   sandboxId: string;
@@ -74,6 +76,8 @@ export function SandboxScreen({
   controlRequest?: number;
   /** Each new non-zero value hands control back (view only). */
   releaseRequest?: number;
+  /** Replaces the generic error for session refusals with this error code. */
+  sessionErrorFallback?: (code: string) => ReactNode;
 }) {
   const t = useTranslations("console.sandboxes");
   const errorT = useTranslations("errors");
@@ -87,6 +91,7 @@ export function SandboxScreen({
     "idle" | "connecting" | "connected" | "credentials" | "error"
   >("idle");
   const [rfbAttempt, setRfbAttempt] = useState(0);
+  const [rfbErrorCode, setRfbErrorCode] = useState<string | null>(null);
   const [viewOnly, setViewOnly] = useState(true);
   const [password, setPassword] = useState("");
   const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
@@ -140,10 +145,11 @@ export function SandboxScreen({
       return;
     const controller = new AbortController();
     let active = true;
-    const statusTimer = window.setTimeout(
-      () => active && setRfbStatus("connecting"),
-      0,
-    );
+    const statusTimer = window.setTimeout(() => {
+      if (!active) return;
+      setRfbErrorCode(null);
+      setRfbStatus("connecting");
+    }, 0);
     void (async () => {
       try {
         const response = await apiRequest(`${apiBase}/sessions`, {
@@ -151,7 +157,10 @@ export function SandboxScreen({
           json: { displayId: selectedDisplayId },
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(String(response.status));
+        if (!response.ok) {
+          if (active) setRfbErrorCode(response.code);
+          throw new Error(String(response.status));
+        }
         const session = response.data as RfbSession;
         if (!session.viewerUrl || !rfbTarget.current)
           throw new Error("missing viewer URL");
@@ -310,6 +319,10 @@ export function SandboxScreen({
   const snapshot = display.transport !== "rfb";
   const frameUrl = `${apiBase}/frame?displayId=${encodeURIComponent(display.id)}&frame=${frame}`;
   const controlling = display.control && !viewOnly && running;
+  const errorFallback =
+    rfbStatus === "error" && rfbErrorCode
+      ? sessionErrorFallback?.(rfbErrorCode)
+      : null;
 
   return (
     <section
@@ -513,7 +526,9 @@ export function SandboxScreen({
                 </Button>
               </form>
             ) : null}
-            {rfbStatus === "error" ? (
+            {errorFallback ? (
+              errorFallback
+            ) : rfbStatus === "error" ? (
               <div className="absolute flex items-center gap-3 rounded-xl border border-border bg-background px-3 py-2 text-sm text-muted-foreground">
                 <p role="alert">{t("screenUnavailable")}</p>
                 <Button

@@ -27,6 +27,9 @@ import {
   POOL,
   POOL_PATH,
   storedVmAllocation,
+  SYSTEM_DISK_GIB,
+  vmNicFilterXml,
+  type EgressPolicy,
   VmError,
   vmIdentity,
   vmSubnet,
@@ -71,14 +74,16 @@ async function command(bin: string, args: string[], timeout = 30_000) {
     );
   }
 }
+export function vmHostConfigured(
+  uri = process.env.TOOLPLANE_LIBVIRT_URI ?? "qemu:///system",
+) {
+  return /^qemu(?:\+unix)?:\/\/\/(system|session)(?:\?socket=\/[a-zA-Z0-9_./-]+)?$/.test(
+    uri,
+  );
+}
 function virsh(...args: string[]) {
   const uri = process.env.TOOLPLANE_LIBVIRT_URI ?? "qemu:///system";
-  if (
-    !/^qemu(?:\+unix)?:\/\/\/(system|session)(?:\?socket=\/[a-zA-Z0-9_./-]+)?$/.test(
-      uri,
-    )
-  )
-    throw new VmError("VM_HOST_UNAVAILABLE");
+  if (!vmHostConfigured(uri)) throw new VmError("VM_HOST_UNAVAILABLE");
   return command(
     "virsh",
     ["--connect", uri, ...args],
@@ -146,9 +151,15 @@ export async function ensureVmInfrastructure(dir: string) {
     !xml.includes("<bridge name='tpvm0'")
   )
     throw new VmError("VM_HOST_UNAVAILABLE");
-  // nwfilter-list has no --name option. Preserve the UUID if a policy
-  // changed, since replacing a named filter with a new UUID is forbidden.
-  const filters = new Map(
+  await ensureFilters(dir, [
+    [FILTER, filterXml()],
+    ["toolplane-vm-nic", nicFilterXml()],
+  ]);
+}
+
+// nwfilter-list has no --name option. Preserve UUIDs across live redefinitions.
+async function filterNames() {
+  return new Map(
     (await virsh("nwfilter-list"))
       .split("\n")
       .slice(2)
@@ -157,10 +168,10 @@ export async function ensureVmInfrastructure(dir: string) {
         return [name, uuid];
       }),
   );
-  for (const [name, desired] of [
-    [FILTER, filterXml()],
-    ["toolplane-vm-nic", nicFilterXml()],
-  ]) {
+}
+async function ensureFilters(dir: string, definitions: [string, string][]) {
+  const filters = await filterNames();
+  for (const [name, desired] of definitions) {
     let definition = desired;
     if (filters.has(name)) {
       const existing = await virsh("nwfilter-dumpxml", name);
@@ -246,13 +257,24 @@ function hostXml(id: string, ip: string) {
   if (!isVmAddress(ip)) throw new VmError();
   return `<host mac='${mac}' name='${domain}' ip='${ip}'/>`;
 }
+/** dnsmasq keeps a deleted VM's lease until it expires and refuses to hand
+ * that address to a new MAC, so a reused address would never reach the guest. */
+async function leasedAddresses() {
+  const output = await virsh("net-dhcp-leases", NETWORK);
+  return new Set(
+    [...output.matchAll(/\s(\d+\.\d+\.\d+\.\d+)\/\d+\s/g)].map(([, ip]) => ip),
+  );
+}
 async function reserve(id: string) {
   const { mac, domain } = vmIdentity(id);
   const hosts = hostEntries(await virsh("net-dumpxml", NETWORK));
   if (hosts.some((host) => host.mac === mac || host.name === domain))
     throw new VmError();
   const net = vmSubnet();
-  const used = new Set(hosts.map((host) => host.ip));
+  const used = new Set([
+    ...hosts.map((host) => host.ip),
+    ...(await leasedAddresses()),
+  ]);
   for (
     let address = net.base + 2;
     address < net.base + net.size - 1;
@@ -311,19 +333,38 @@ const mutate = <T>(operation: () => Promise<T>) =>
 async function defineVm(
   directory: string,
   id: string,
-  spec: VmSpec,
+  spec: VmSpec & {
+    dataDiskGiB?: number;
+    egress?: EgressPolicy;
+    pendingBoot?: "first_boot" | "rebuild";
+  },
   ip: string,
   uuid?: string,
 ) {
   vmIdentity(id);
-  const [disk, seed] = await Promise.all([
+  const [disk, seed, data] = await Promise.all([
     virsh("vol-path", "--pool", POOL, `${id}.qcow2`),
     virsh("vol-path", "--pool", POOL, `${id}-seed.iso`),
+    spec.dataDiskGiB === undefined
+      ? undefined
+      : virsh("vol-path", "--pool", POOL, `${id}-data.qcow2`),
   ]);
+  const dedicated = data !== undefined || spec.egress !== undefined;
+  if (dedicated)
+    await ensureFilters(directory, [
+      [vmIdentity(id).domain, vmNicFilterXml(id, spec.egress?.mode ?? "all")],
+    ]);
   await xmlCommand(
     directory,
     "define",
-    domainXml(id, spec, ip, { disk, seed }, uuid),
+    domainXml(
+      id,
+      spec,
+      ip,
+      { disk, seed, data, initializeHome: spec.pendingBoot === "first_boot" },
+      uuid,
+      dedicated,
+    ),
   );
 }
 
@@ -345,6 +386,151 @@ export async function redefineVmForRetry(id: string, config: unknown) {
     await rm(directory, { recursive: true, force: true });
   }
 }
+export async function listVmDataVolumes() {
+  const result: { id: string; volume: string }[] = [];
+  if (!(await names("pool-list")).includes(POOL)) return result;
+  for (const volume of await volumes()) {
+    const id =
+      /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-data\.qcow2$/.exec(
+        volume,
+      )?.[1];
+    if (id) result.push({ id, volume });
+  }
+  return result;
+}
+
+/** Rebind legacy NICs in live, persistent and managed-save definitions. Identify
+ * the interface by its generated MAC, never by index or by a guest-supplied name. */
+export async function installVmEgress(
+  id: string,
+  ip: string,
+  policy: EgressPolicy,
+) {
+  const { domain, mac } = vmIdentity(id);
+  await mutate(async () => {
+    await verifyVmReservation(id, ip);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "toolplane-vm-"));
+    try {
+      await ensureFilters(dir, [[domain, vmNicFilterXml(id, policy.mode)]]);
+      const running = (await virsh("domstate", domain)) !== "shut off";
+      const targets = [
+        "config",
+        ...(running
+          ? ["live"]
+          : (await hasManagedSave(domain))
+            ? ["saved"]
+            : []),
+      ];
+      for (const target of targets) {
+        const xml =
+          target === "saved"
+            ? await virsh("managedsave-dumpxml", domain)
+            : await virsh(
+                "dumpxml",
+                domain,
+                ...(target === "config" ? ["--inactive"] : []),
+              );
+        const nics = xml
+          .match(/<interface\s[^>]*>[\s\S]*?<\/interface>/g)
+          ?.filter(
+            (nic) =>
+              nic.includes(`<mac address='${mac}'`) &&
+              nic.includes(`<source network='${NETWORK}'`),
+          );
+        if (nics?.length !== 1)
+          throw new VmError("VM_HOST_UNAVAILABLE", "egress.interface");
+        const [nic] = nics;
+        if (nic.includes(`<filterref filter='${domain}'`)) continue;
+        if (!nic.includes("<filterref filter='toolplane-vm-nic'"))
+          throw new VmError("VM_HOST_UNAVAILABLE", "egress.interface");
+        const updated = nic.replace(
+          "<filterref filter='toolplane-vm-nic'",
+          `<filterref filter='${domain}'`,
+        );
+        const file = path.join(dir, "nic.xml");
+        await writeFile(
+          file,
+          target === "saved" ? xml.replace(nic, () => updated) : updated,
+          { mode: 0o600 },
+        );
+        if (target === "saved") await virsh("managedsave-define", domain, file);
+        else await virsh("update-device", domain, file, `--${target}`);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+async function createSystemOverlay(id: string) {
+  await virsh(
+    "vol-create-as",
+    POOL,
+    `${id}.qcow2`,
+    `${SYSTEM_DISK_GIB}G`,
+    "--format",
+    "qcow2",
+    "--backing-vol",
+    BASE,
+    "--backing-vol-format",
+    "qcow2",
+  );
+}
+
+async function hasManagedSave(domain: string) {
+  const match = /^Managed save:\s+(yes|no)\s*$/m.exec(
+    await virsh("dominfo", domain),
+  );
+  if (!match) throw new VmError("VM_HOST_UNAVAILABLE", "virsh.dominfo");
+  return match[1] === "yes";
+}
+
+/** The allocation and intent are already committed. Only the system volume can be removed here. */
+export async function replaceSystemOverlay(id: string, config: unknown) {
+  const { domain } = vmIdentity(id);
+  const vm = storedVmAllocation.parse(
+    config && typeof config === "object" && "vm" in config ? config.vm : null,
+  );
+  if (vm.dataDiskGiB !== vm.diskGiB || vm.systemDiskGiB !== SYSTEM_DISK_GIB)
+    throw new VmError();
+  await mutate(async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "toolplane-vm-"));
+    try {
+      await ensureVmInfrastructure(dir);
+      await ensureImage(dir);
+      await verifyVmReservation(id, vm.ip);
+      const uuid = await virsh("domuuid", domain);
+      // Validate both retained volumes before touching the system disk. A retry may
+      // find no system volume after a crash between vol-delete and vol-create-as.
+      const [data, seed] = await Promise.all(
+        [`${id}-data.qcow2`, `${id}-seed.iso`].map((name) =>
+          virsh("vol-path", "--pool", POOL, name),
+        ),
+      );
+      domainXml(
+        id,
+        vm,
+        vm.ip,
+        { disk: `${POOL_PATH}/${id}.qcow2`, data, seed },
+        uuid,
+      );
+      if ((await virsh("domstate", domain)) !== "shut off")
+        await virsh("destroy", domain);
+      if (await hasManagedSave(domain))
+        await virsh("managedsave-remove", domain);
+      if ((await volumes()).includes(`${id}.qcow2`)) {
+        const disk = await virsh("vol-path", "--pool", POOL, `${id}.qcow2`);
+        domainXml(id, vm, vm.ip, { disk, data, seed }, uuid);
+        await virsh("vol-delete", `${id}.qcow2`, "--pool", POOL);
+      }
+      await createSystemOverlay(id);
+      await defineVm(dir, id, vm, vm.ip, uuid);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 export async function provisionVm(id: string, spec: VmSpec) {
   const identity = vmIdentity(id);
   const dir = await mkdtemp(path.join(os.tmpdir(), "toolplane-vm-")); // mode 0700
@@ -372,16 +558,15 @@ export async function provisionVm(id: string, spec: VmSpec) {
       await ensureVmInfrastructure(dir);
       await ensureImage(dir);
       const address = await reserve(id);
+      await createSystemOverlay(id);
       await virsh(
         "vol-create-as",
         POOL,
-        `${id}.qcow2`,
+        `${id}-data.qcow2`,
         `${spec.diskGiB}G`,
+        "--allocation",
+        "0",
         "--format",
-        "qcow2",
-        "--backing-vol",
-        BASE,
-        "--backing-vol-format",
         "qcow2",
       );
       await virsh(
@@ -393,11 +578,24 @@ export async function provisionVm(id: string, spec: VmSpec) {
         "raw",
       );
       await virsh("vol-upload", `${id}-seed.iso`, seed, "--pool", POOL);
-      await defineVm(dir, id, spec, address);
+      await defineVm(
+        dir,
+        id,
+        { ...spec, dataDiskGiB: spec.diskGiB, pendingBoot: "first_boot" },
+        address,
+      );
       return address;
     });
     return {
-      vm: { ...spec, ...identity, ip },
+      vm: {
+        ...spec,
+        ...identity,
+        ip,
+        systemDiskGiB: SYSTEM_DISK_GIB,
+        dataDiskGiB: spec.diskGiB,
+        pendingBoot: "first_boot",
+        egress: { mode: "all", hosts: [] as string[] },
+      },
       server: {
         host: ip,
         port: 22,
@@ -415,8 +613,10 @@ export async function provisionVm(id: string, spec: VmSpec) {
 
 export async function startVm(id: string) {
   const { domain } = vmIdentity(id);
-  if ((await virsh("domstate", domain)) !== "running")
-    await virsh("start", domain);
+  if ((await virsh("domstate", domain)) === "running") return "running";
+  const saved = await hasManagedSave(domain);
+  await virsh("start", domain);
+  return saved ? "resume" : "cold";
 }
 export async function saveVm(id: string) {
   const { domain } = vmIdentity(id);
@@ -445,11 +645,13 @@ export function deleteVmResources(id: string) {
         await virsh("destroy", domain);
       await virsh("undefine", domain, "--managed-save", "--nvram");
     }
+    if ((await filterNames()).has(domain))
+      await virsh("nwfilter-undefine", domain);
     if ((await names("pool-list", "--all")).includes(POOL)) {
       if (!(await names("pool-list")).includes(POOL))
         await virsh("pool-start", POOL);
       const existing = await volumes();
-      for (const name of [`${id}.qcow2`, `${id}-seed.iso`])
+      for (const name of [`${id}.qcow2`, `${id}-data.qcow2`, `${id}-seed.iso`])
         if (existing.includes(name))
           await virsh("vol-delete", name, "--pool", POOL);
     }

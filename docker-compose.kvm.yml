@@ -1,10 +1,40 @@
 # Only enable on a trusted host. Set TOOLPLANE_LIBVIRT_GID to the socket group ID.
+# The app joins the host network so it owns the libvirt gateway address: the VM
+# egress proxy listens there and identifies computers by their source address,
+# which libvirt NAT would rewrite on the way into a bridged container.
+# Postgres and the Docker socket proxy are published on loopback only; any local
+# process can reach them, so do not use this override on a shared host.
 services:
+  postgres:
+    ports:
+      - '127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432'
+
+  socket-proxy:
+    ports:
+      - '127.0.0.1:${DOCKER_PROXY_HOST_PORT:-2375}:2375'
+
   app:
+    network_mode: host
+    ports: !reset []
+    expose: !reset []
     volumes:
       - /var/run/libvirt/libvirt-sock:/var/run/libvirt/libvirt-sock
     group_add:
       - "${TOOLPLANE_LIBVIRT_GID:?set the numeric libvirt socket group ID}"
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://127.0.0.1:''+process.env.PORT+''/api/v1/readiness'',{signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
     environment:
+      # Host networking: listen directly on the host ports the bridge used to publish.
+      HOSTNAME: ${APP_HOST_BIND:-0.0.0.0}
+      PORT: ${APP_HOST_PORT:-10030}
+      CONNECTOR_WS_BIND: ${CONNECTOR_WS_HOST_BIND:-0.0.0.0}
+      CONNECTOR_WS_PORT: ${CONNECTOR_WS_HOST_PORT:-9321}
+      DATABASE_URL: postgresql://mcp:mcp@127.0.0.1:${POSTGRES_HOST_PORT:-5433}/toolplane
+      DOCKER_HOST: tcp://127.0.0.1:${DOCKER_PROXY_HOST_PORT:-2375}
       TOOLPLANE_LIBVIRT_URI: "${TOOLPLANE_LIBVIRT_URI:-qemu:///system}"
       TOOLPLANE_VM_SUBNET: "${TOOLPLANE_VM_SUBNET:-10.213.0.0/24}"
+      TOOLPLANE_VM_PROXY_PORT: "${TOOLPLANE_VM_PROXY_PORT:-3128}"

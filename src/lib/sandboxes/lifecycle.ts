@@ -29,7 +29,7 @@ export function enqueueSandboxOperation<T>(
   workspaceId: string,
   sandboxId: string,
   operation: () => Promise<T>,
-  accessPolicy: "reject" | "drain" = "reject",
+  accessPolicy: "reject" | "drain" | "live" = "reject",
 ): Promise<T | undefined> {
   const release = beginWorkspaceOperation(workspaceId);
   if (!release) return Promise.resolve(undefined);
@@ -39,8 +39,10 @@ export function enqueueSandboxOperation<T>(
   const result = previous
     .catch(() => undefined)
     .then(() =>
-      trackRuntimeOperation(() =>
-        withSandboxExecutionLease(sandboxId, async () => {
+      trackRuntimeOperation(() => {
+        // Live network policy updates share lifecycle ordering while guest tools and streams run.
+        if (accessPolicy === "live") return operation();
+        return withSandboxExecutionLease(sandboxId, async () => {
           if (sandboxAccesses.get(sandboxId)?.active) {
             if (accessPolicy === "reject") throw new SandboxActiveAccessError();
             // Only hold a user-requested drain for this workspace's sandbox.
@@ -83,8 +85,8 @@ export function enqueueSandboxOperation<T>(
           } finally {
             frozenSandboxes.delete(sandboxId);
           }
-        }),
-      ),
+        });
+      }),
     );
   const tail = result.then(
     () => undefined,

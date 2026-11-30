@@ -133,7 +133,12 @@ export type WorkTreeAction = {
   text?: string;
 };
 
-export type WorkPanel = "artifacts" | "files" | "terminal" | "screen";
+export type WorkPanel =
+  | "artifacts"
+  | "files"
+  | "terminal"
+  | "screen"
+  | "computer";
 
 export type WorkItem = {
   id: string;

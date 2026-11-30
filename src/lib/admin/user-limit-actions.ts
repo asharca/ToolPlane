@@ -14,6 +14,7 @@ import { lockUserLimits, USER_LIMITS_KEY } from "@/lib/storage/user-quota";
 const minStorage = USER_LIMIT_RANGES.storageQuotaBytes[0] / GiB;
 const maxStorage = USER_LIMIT_RANGES.storageQuotaBytes[1] / GiB;
 const [minWorkspaces, maxWorkspaces] = USER_LIMIT_RANGES.maxOwnedWorkspaces;
+const [minAgents, maxAgents] = USER_LIMIT_RANGES.maxAgentsPerWorkspace;
 
 function readLimit(
   form: FormData,
@@ -23,6 +24,7 @@ function readLimit(
   optional: boolean,
 ) {
   const entry = form.get(field);
+  if (entry === null && optional) return null;
   if (typeof entry !== "string") return undefined;
   const raw = entry.trim();
   if (!raw && optional) return null;
@@ -59,10 +61,24 @@ function readLimits(form: FormData, optional: boolean) {
       min: minWorkspaces,
       max: maxWorkspaces,
     } as const;
+  const maxAgentsPerWorkspace = readLimit(
+    form,
+    "maxAgentsPerWorkspace",
+    minAgents,
+    maxAgents,
+    optional,
+  );
+  if (maxAgentsPerWorkspace === undefined)
+    return {
+      invalid: "errorUserAgentLimit",
+      min: minAgents,
+      max: maxAgents,
+    } as const;
   return {
     limits: {
       storageQuotaBytes: storageGiB === null ? null : storageGiB * GiB,
       maxOwnedWorkspaces,
+      maxAgentsPerWorkspace,
     },
   };
 }
@@ -124,6 +140,7 @@ export async function updateUserLimitOverridesAction(
               ? null
               : BigInt(limits.storageQuotaBytes),
           maxOwnedWorkspaces: limits.maxOwnedWorkspaces,
+          maxAgentsPerWorkspace: limits.maxAgentsPerWorkspace,
         },
       });
       await writeAudit(tx, {
@@ -138,6 +155,7 @@ export async function updateUserLimitOverridesAction(
                 ? null
                 : Number(before.storageQuotaBytes),
             maxOwnedWorkspaces: before.maxOwnedWorkspaces,
+            maxAgentsPerWorkspace: before.maxAgentsPerWorkspace,
           },
           after: limits,
         },

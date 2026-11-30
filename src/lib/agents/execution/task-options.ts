@@ -225,11 +225,12 @@ export async function localTaskOptions(
       ),
     );
   const deploymentIds = resolved.deploymentIds;
-  const externalSandboxes = await resolveSessionExternalSandboxes({
-    workspaceId: grant.workspaceId,
-    agentId: agent.id,
-    pinned: agent.revisionConfig.externalSandboxes,
-  });
+  const { attached: externalSandboxes, computer } =
+    await resolveSessionExternalSandboxes({
+      workspaceId: grant.workspaceId,
+      agentId: agent.id,
+      pinned: agent.revisionConfig.externalSandboxes,
+    });
   const sessionMcpServers = pinnedSessionMcpServers(
     agent.revisionConfig,
     deploymentIds,
@@ -252,7 +253,10 @@ export async function localTaskOptions(
     providerId: provider.id,
     modelOverride: grant.modelOverride,
     deploymentIds,
-    externalSandboxIds: externalSandboxes.map((entry) => entry.sandboxId),
+    externalSandboxIds: [
+      ...externalSandboxes.map((entry) => entry.sandboxId),
+      ...(computer ? [computer.sandboxId] : []),
+    ],
     exp,
     a2aTaskId: row.id,
     a2aLeaseToken: row.leaseToken,
@@ -415,6 +419,18 @@ export async function localTaskOptions(
         ? TASK_WORKFLOW_INSTRUCTIONS
         : undefined,
       LOCAL_FILE_INSTRUCTIONS,
+      externalSandboxes.length || computer
+        ? "Use sandbox_file_transfer to push one local workspace file to an attached external sandbox or pull one file back."
+        : undefined,
+      computer
+        ? [
+            `Work in your dedicated computer ${JSON.stringify(computer.name)} using the MCP tools labelled external sandbox ${JSON.stringify(computer.name)}.`,
+            "Install system packages, runtimes and dependencies there. Run builds, tests and services there. The computer runs Ubuntu 24.04 as user toolplane with passwordless sudo. Use tool paths relative to /home/toolplane. Absolute paths are rejected.",
+            "The computer wakes automatically on the first tool call, which may take about 15 seconds. Its disk persists and is shared by all sessions of this agent. Check before reinstalling software, use a per-task directory, and leave other sessions' work intact.",
+            "Baseline tooling comes from setup scripts that the user edits in ToolPlane. Suggest adding repeated installs there. HTTP(S) may use an environment-configured proxy and policy may block some hosts. If a desktop is installed, run GUI apps on DISPLAY=:1 so the user can watch or take over.",
+            "Use the local gVisor session sandbox only for uploaded inputs and deliverables. Use sandbox_file_transfer to push inputs into the computer and pull deliverables into outputs/ before calling a2a_publish_artifact.",
+          ].join("\n")
+        : undefined,
       outputsInstruction(mapped.workspaceRoot),
       communicationEnabled ? instructions : undefined,
     ]
@@ -441,6 +457,8 @@ export async function localTaskOptions(
         url: `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/tasks/${row.id}/tools`,
         timeoutMs: 300_000,
       },
+      // Last, so toggling the live computer never renames the revision's tools.
+      ...(computer ? [computer] : []),
     ],
     signal,
     timeoutMs: sandboxTurnTimeoutMs(row.deadlineAt),

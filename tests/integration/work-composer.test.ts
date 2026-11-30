@@ -102,6 +102,7 @@ beforeAll(async () => {
     data: {
       email: `composer-${Date.now()}@test.invalid`,
       passwordHash: "unused",
+      maxAgentsPerWorkspace: 100,
     },
   });
   identity.id = user.id;

@@ -261,7 +261,11 @@ export function listWorkspaceFiles(scope: WorkspaceScope, page: FilePage) {
       if (workspace.ownerId === scope.actorUserId) {
         const overrides = await tx.user.findUniqueOrThrow({
           where: { id: workspace.ownerId },
-          select: { storageQuotaBytes: true, maxOwnedWorkspaces: true },
+          select: {
+            storageQuotaBytes: true,
+            maxOwnedWorkspaces: true,
+            maxAgentsPerWorkspace: true,
+          },
         });
         const limits = await effectiveUserLimits(tx, overrides);
         owner = {

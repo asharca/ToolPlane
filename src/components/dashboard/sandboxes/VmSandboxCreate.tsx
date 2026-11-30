@@ -13,13 +13,15 @@ import {
   DialogCancel,
   DialogFooter,
 } from "@/components/dashboard/dialog";
+import type { SetupTemplateId } from "@/lib/sandboxes/vm/computer-contract";
+import { SetupTemplatePicker } from "./SetupTemplatePicker";
 
 const VM_ERROR_MESSAGES = {
   VM_INVALID_INPUT: "vmErrorInvalidInput",
   VM_HOST_UNAVAILABLE: "vmErrorHostUnavailable",
 } as const;
 
-const LIMITS = {
+export const VM_LIMITS = {
   cpus: { min: 1, max: 16, initial: "4" },
   memoryGiB: { min: 1, max: 64, initial: "8" },
   diskGiB: { min: 10, max: 500, initial: "50" },
@@ -30,9 +32,12 @@ export function VmSandboxCreate({ workspace }: { workspace: string }) {
   const router = useRouter();
   const formId = useId();
   const [name, setName] = useState("");
-  const [cpus, setCpus] = useState<string>(LIMITS.cpus.initial);
-  const [memoryGiB, setMemoryGiB] = useState<string>(LIMITS.memoryGiB.initial);
-  const [diskGiB, setDiskGiB] = useState<string>(LIMITS.diskGiB.initial);
+  const [cpus, setCpus] = useState<string>(VM_LIMITS.cpus.initial);
+  const [memoryGiB, setMemoryGiB] = useState<string>(
+    VM_LIMITS.memoryGiB.initial,
+  );
+  const [diskGiB, setDiskGiB] = useState<string>(VM_LIMITS.diskGiB.initial);
+  const [templates, setTemplates] = useState<SetupTemplateId[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -58,6 +63,7 @@ export function VmSandboxCreate({ workspace }: { workspace: string }) {
           cpus: Number(cpus),
           memoryGiB: Number(memoryGiB),
           diskGiB: Number(diskGiB),
+          templates,
         },
       },
     );
@@ -100,8 +106,8 @@ export function VmSandboxCreate({ workspace }: { workspace: string }) {
                 name="cpus"
                 type="number"
                 required
-                min={LIMITS.cpus.min}
-                max={LIMITS.cpus.max}
+                min={VM_LIMITS.cpus.min}
+                max={VM_LIMITS.cpus.max}
                 step={1}
                 value={cpus}
                 onChange={setCpus}
@@ -111,8 +117,8 @@ export function VmSandboxCreate({ workspace }: { workspace: string }) {
                 name="memoryGiB"
                 type="number"
                 required
-                min={LIMITS.memoryGiB.min}
-                max={LIMITS.memoryGiB.max}
+                min={VM_LIMITS.memoryGiB.min}
+                max={VM_LIMITS.memoryGiB.max}
                 step={1}
                 value={memoryGiB}
                 onChange={setMemoryGiB}
@@ -122,13 +128,18 @@ export function VmSandboxCreate({ workspace }: { workspace: string }) {
                 name="diskGiB"
                 type="number"
                 required
-                min={LIMITS.diskGiB.min}
-                max={LIMITS.diskGiB.max}
+                min={VM_LIMITS.diskGiB.min}
+                max={VM_LIMITS.diskGiB.max}
                 step={1}
                 value={diskGiB}
                 onChange={setDiskGiB}
               />
             </div>
+            <SetupTemplatePicker
+              value={templates}
+              onChange={setTemplates}
+              disabled={busy}
+            />
           </fieldset>
           {error ? (
             <p role="alert" className="text-sm text-destructive">

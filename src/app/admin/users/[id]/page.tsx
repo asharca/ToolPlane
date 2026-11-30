@@ -173,7 +173,11 @@ export default async function AdminUserDetailPage({
 
       <UserLimitsSettingsForm
         defaults={defaults}
-        user={{ id: u.id, overrides: quota.overrides }}
+        user={{
+          id: u.id,
+          overrides: quota.overrides,
+          countLimitsExempt: u.role === "admin",
+        }}
       />
       <AdminPanel title={t("userStorageUsage")}>
         <StorageUsage
@@ -188,7 +192,12 @@ export default async function AdminUserDetailPage({
         userSuspended={u.status === "suspended"}
         entries={workspaceAccessEntries}
         ownedWorkspaces={quota.ownedWorkspaces}
-        maxOwnedWorkspaces={quota.maxOwnedWorkspaces}
+        maxOwnedWorkspaces={
+          u.role === "admin" ? null : quota.maxOwnedWorkspaces
+        }
+        maxAgentsPerWorkspace={
+          u.role === "admin" ? null : quota.maxAgentsPerWorkspace
+        }
       />
 
       {!isSelf ? (

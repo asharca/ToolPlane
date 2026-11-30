@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Menu } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { DashboardSidebar } from "./DashboardSidebar";
-import type { WorkspaceCreationQuota } from "./WorkspaceForms";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { DashboardLogo } from "./DashboardLogo";
 import { DashboardRuntimeConfigProvider } from "./DashboardRuntimeConfig";
 import { FeedbackCaptureProvider } from "./FeedbackScreenshotCapture";
@@ -49,7 +49,7 @@ export function DashboardChrome({
   workspaceName: string;
   userLabel: string;
   workspaces: Workspace[];
-  quota: WorkspaceCreationQuota;
+  quota: QuotaView;
   supportEmail: string;
   isAdmin?: boolean;
   initialSidebarCollapsed?: boolean;

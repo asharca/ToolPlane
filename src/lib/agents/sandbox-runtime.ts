@@ -157,6 +157,8 @@ export type SandboxRuntimeProvider = {
 export type SandboxRuntimeMcpServer = {
   deploymentId: string;
   url: string;
+  /** Present only for an attached external sandbox routed through its scoped proxy. */
+  sandboxId?: string;
   /** Display name shown to the model; defaults to the generated alias. */
   label?: string;
   /** Per-request budget; sandbox commands need longer than ordinary MCP calls. */
@@ -604,8 +606,11 @@ export function buildPiMcpConfig(
     servers: servers.map((server, index) => ({
       name: mcpName(server, index),
       deploymentId: server.deploymentId,
+      ...(server.sandboxId ? { sandboxId: server.sandboxId } : {}),
       url: httpUrl(server.url, "MCP proxy URL"),
-      ...(server.label ? { label: server.label.slice(0, 80) } : {}),
+      ...(server.label
+        ? { label: server.label.slice(0, server.sandboxId ? 160 : 80) }
+        : {}),
       ...(server.timeoutMs ? { timeoutMs: server.timeoutMs } : {}),
     })),
     resultFileBytes: attachmentHardLimit(),

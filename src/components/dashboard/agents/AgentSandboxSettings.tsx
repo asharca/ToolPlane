@@ -2,9 +2,10 @@
 
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslations } from "next-intl";
-import { Box, Cable, Monitor, Server, Trash2 } from "lucide-react";
+import { Box, Cable, ListChecks, Monitor, Server, Trash2 } from "lucide-react";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { FormSelect } from "@/components/ui/FormSelect";
+import type { AgentComputer } from "@/lib/agents/computer-types";
 import {
   EXTERNAL_SANDBOX_ACCESS,
   MAX_EXTERNAL_SANDBOXES,
@@ -23,6 +24,57 @@ export type ExternalSandboxAttachment = {
   access: ExternalSandboxAccess;
 };
 
+/** The Agent's dedicated computer: link, resources and setup scripts. */
+export function AgentComputerCard({
+  slug,
+  computer,
+}: {
+  slug: string;
+  computer: AgentComputer;
+}) {
+  const t = useTranslations("console.agents");
+  const s = useTranslations("console.sandboxes");
+  return (
+    <div className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ButtonLink
+          href={`/app/${slug}/sandboxes/${computer.sandboxId}`}
+          variant="ghost"
+          size="sm"
+          className="min-w-0 max-w-full"
+        >
+          <Monitor className="size-4" />
+          <span className="truncate">{computer.name}</span>
+        </ButtonLink>
+        <StatusBadge status={computer.status} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("computerResources", {
+          cpus: computer.cpus,
+          memory: computer.memoryGiB,
+          disk: computer.diskGiB,
+        })}
+      </p>
+      <ButtonLink
+        href={`/app/${slug}/sandboxes/${computer.sandboxId}?tab=setup`}
+        variant="ghost"
+        size="sm"
+        className="min-w-0 max-w-full"
+      >
+        <ListChecks className="size-4" />
+        <span className="truncate">
+          {t("computerSetupSummary", { count: computer.setup.entries })}
+          {computer.setup.latestStatus
+            ? ` · ${t("computerSetupLast", {
+                status: s(`setupStatus.${computer.setup.latestStatus}`),
+              })}`
+            : null}
+        </span>
+      </ButtonLink>
+    </div>
+  );
+}
+
 function kindLabel(kind: string) {
   return kind === "ssh"
     ? "sshMode"
@@ -38,6 +90,7 @@ export function AgentSandboxSettings({
   hidden,
   slug,
   ownSandbox,
+  computer,
   externalSandboxes,
   attachments,
   setAttachments,
@@ -47,6 +100,8 @@ export function AgentSandboxSettings({
   hidden: boolean;
   slug: string;
   ownSandbox: AgentOwnSandbox | null;
+  /** Shown only while it is on; it is switched in the Work sidebar. */
+  computer: AgentComputer | null;
   externalSandboxes: AgentExternalSandbox[];
   attachments: ExternalSandboxAttachment[];
   setAttachments: Dispatch<SetStateAction<ExternalSandboxAttachment[]>>;
@@ -101,6 +156,11 @@ export function AgentSandboxSettings({
           </p>
         )}
       </DialogField>
+      {computer?.enabled ? (
+        <DialogField label={t("computerTitle")}>
+          <AgentComputerCard slug={slug} computer={computer} />
+        </DialogField>
+      ) : null}
       <DialogField label={t("externalSandboxes")} dirty={dirty}>
         <div className="space-y-3">
           {attachments.map((attachment) => {

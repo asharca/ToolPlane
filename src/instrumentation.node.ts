@@ -6,6 +6,7 @@ import { backfillChannelSenderPolicies } from "@/lib/agents/channel-sender-acces
 import { stopIdleAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
 import { reconcileVms, stopIdleVms } from "@/lib/sandboxes/vm/maintenance";
 import { reapPrewarmedConversations } from "@/lib/work/sessions";
+import { startVmProxy, stopVmProxy } from "@/lib/sandboxes/vm/egress-proxy";
 import { runPendingGithubResourceSyncJobs } from "@/lib/plugins/indexer";
 import { provisionOfficialPluginSource } from "@/lib/plugins/sources";
 import { runPendingAgentPluginSyncs } from "@/lib/plugins/agent-sync";
@@ -34,6 +35,7 @@ async function registerNodeOwned() {
   await provisionOfficialPluginSource();
   g.__mcpReconciled = true;
   g.__toolplaneStopTimers = () => {
+    stopVmProxy();
     stopAgentTriggerScheduler();
     for (const timer of [
       g.__logMaintenanceTimer,
@@ -43,6 +45,7 @@ async function registerNodeOwned() {
       if (timer) clearInterval(timer);
     }
   };
+  await startVmProxy();
   if (!g.__logMaintenanceTimer) {
     let running = false;
     const maintain = async () => {

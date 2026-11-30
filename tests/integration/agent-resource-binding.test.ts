@@ -47,6 +47,7 @@ beforeAll(async () => {
       data: {
         email: `resource-bind-${stamp}-${suffix}@example.invalid`,
         passwordHash: "fixture",
+        maxAgentsPerWorkspace: 100,
       },
     });
     users.push(user.id);

@@ -26,6 +26,7 @@ import {
   createConfiguredAgent,
   deleteAgent,
 } from "@/lib/agents/mutations";
+import { AgentQuotaExceededError } from "@/lib/workspace/quotas";
 import {
   deleteProvider,
   addProviderModels,
@@ -106,7 +107,11 @@ let providerId = "";
 
 beforeAll(async () => {
   const user = await db.user.create({
-    data: { email: `agents-m-${Date.now()}@test.dev`, passwordHash: "x" },
+    data: {
+      email: `agents-m-${Date.now()}@test.dev`,
+      passwordHash: "x",
+      maxAgentsPerWorkspace: 100,
+    },
   });
   userId = user.id;
   const ws = await db.workspace.create({
@@ -958,7 +963,7 @@ describe("agents mutations", () => {
             ...none,
             externalSandboxes: [{ sandboxId, access: "read" }],
           }),
-        ).rejects.toThrow("Only SSH, connector or standalone Docker");
+        ).rejects.toThrow("can be attached");
       // Omitting the selection keeps attachments; the own sandbox never moves.
       await setAgentTools(workspaceId, owner.id, none);
       await expect(
@@ -1879,4 +1884,58 @@ describe("agents mutations", () => {
 
     await deleteAgentChannelConnection(workspaceId, connectionId);
   });
+});
+
+it("limits active Agents per workspace by its owner's limit and exempts admin owners", async () => {
+  const stamp = `agent-quota-${Date.now()}`;
+  const [limited, admin] = await Promise.all([
+    db.user.create({
+      data: {
+        email: `${stamp}-user@test.dev`,
+        passwordHash: "x",
+        maxAgentsPerWorkspace: 2,
+      },
+    }),
+    db.user.create({
+      data: {
+        email: `${stamp}-admin@test.dev`,
+        passwordHash: "x",
+        role: "admin",
+        maxAgentsPerWorkspace: 1,
+      },
+    }),
+  ]);
+  const [limitedWs, adminWs] = await Promise.all(
+    [limited, admin].map((owner, index) =>
+      db.workspace.create({
+        data: { slug: `${stamp}-${index}`, name: stamp, ownerId: owner.id },
+      }),
+    ),
+  );
+  try {
+    const first = await createAgent(limitedWs.id, "Quota one");
+    await createAgent(limitedWs.id, "Quota two");
+    await expect(createAgent(limitedWs.id, "Quota three")).rejects.toThrow(
+      AgentQuotaExceededError,
+    );
+    await expect(cloneAgent(limitedWs.id, first.id)).rejects.toThrow(
+      AgentQuotaExceededError,
+    );
+    await db.agent.update({
+      where: { id: first.id },
+      data: { retiredAt: new Date() },
+    });
+    await createAgent(limitedWs.id, "Quota replacement");
+
+    await createAgent(adminWs.id, "Admin one");
+    await createAgent(adminWs.id, "Admin two");
+    expect(await db.agent.count({ where: { workspaceId: adminWs.id } })).toBe(
+      2,
+    );
+  } finally {
+    await db.workspace.deleteMany({
+      where: { id: { in: [limitedWs.id, adminWs.id] } },
+    });
+    await db.user.deleteMany({ where: { id: { in: [limited.id, admin.id] } } });
+  }
 });

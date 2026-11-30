@@ -17,6 +17,7 @@ import { McpRuntimeSettingsForm } from "@/components/admin/McpRuntimeSettingsFor
 import { AgentConcurrencySettingsForm } from "@/components/admin/AgentConcurrencySettingsForm";
 import { AgentSandboxAutoStopSettingsForm } from "@/components/admin/AgentSandboxAutoStopSettingsForm";
 import { SandboxResourcesSettingsForm } from "@/components/admin/SandboxResourcesSettingsForm";
+import { AgentComputerDefaultsSettingsForm } from "@/components/admin/AgentComputerDefaultsSettingsForm";
 import { PrivateHostsSettingsForm } from "@/components/admin/PrivateHostsSettingsForm";
 import { RuntimeSettingsForm } from "@/components/admin/RuntimeSettingsForm";
 import { SkillImportSettingsForm } from "@/components/admin/SkillImportSettingsForm";
@@ -32,6 +33,8 @@ import {
   getTransportSettings,
 } from "@/lib/admin/transport-settings";
 import {
+  AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
+  getAgentComputerDefaults,
   AGENT_CONCURRENCY_SETTING_KEY,
   getAgentConcurrencySettings,
   AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
@@ -67,6 +70,7 @@ export default async function AdminSettingsPage() {
     agentConcurrency,
     agentSandboxAutoStop,
     sandboxResources,
+    agentComputerDefaults,
     transportSettings,
     userLimitDefaults,
     logSettings,
@@ -80,6 +84,7 @@ export default async function AdminSettingsPage() {
     getAgentConcurrencySettings(),
     getAgentSandboxAutoStopSettings(),
     getSandboxResourceSettings(),
+    getAgentComputerDefaults(),
     getTransportSettings(),
     getUserLimitDefaults(),
     getLogSettings(),
@@ -92,6 +97,7 @@ export default async function AdminSettingsPage() {
       AGENT_CONCURRENCY_SETTING_KEY,
       AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
       SANDBOX_RESOURCES_SETTING_KEY,
+      AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
       AGENT_ATTACHMENT_LIMIT_SETTING_KEY,
       MCP_STARTUP_TIMEOUTS_SETTING_KEY,
       PRIVATE_HOSTS_SETTING_KEY,
@@ -198,6 +204,12 @@ export default async function AdminSettingsPage() {
                   maxMemoryGiB={MAX_SANDBOX_MEMORY_GIB}
                   defaultCpus={DEFAULT_SANDBOX_CPUS}
                   defaultMemoryGiB={DEFAULT_SANDBOX_MEMORY_GIB}
+                />,
+              )}
+              {section(
+                AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
+                <AgentComputerDefaultsSettingsForm
+                  {...agentComputerDefaults}
                 />,
               )}
               {section(

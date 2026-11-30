@@ -117,6 +117,7 @@ async function verifyActiveRuntimeSession(
     },
     select: {
       servers: { select: { deploymentId: true, allowedToolNames: true } },
+      computerSandboxId: true,
       externalSandboxes: {
         where: { sandbox: { workspaceId: token.workspaceId } },
         select: { sandboxId: true, access: true },
@@ -334,6 +335,7 @@ export async function resolveAgentRuntimeGrant(
       // A detached sandbox loses only its own tools, never the whole session grant.
       const externalTools: Record<string, SandboxMcpTool[]> = {};
       for (const pinned of revision.config.externalSandboxes) {
+        if (pinned.sandboxId === agent.computerSandboxId) continue;
         const live = agent.externalSandboxes.find(
           (entry) => entry.sandboxId === pinned.sandboxId,
         );
@@ -342,6 +344,16 @@ export async function resolveAgentRuntimeGrant(
             narrowExternalSandboxAccess(pinned.access, live.access),
           );
       }
+      // The dedicated computer follows the live switch, not the pinned revision.
+      if (
+        agent.externalSandboxes.some(
+          (entry) =>
+            entry.sandboxId === agent.computerSandboxId &&
+            entry.access === "full",
+        )
+      )
+        externalTools[agent.computerSandboxId as string] =
+          externalSandboxTools("full");
       verifiedConversationId = conversationId;
       return {
         mcpToolPolicy,

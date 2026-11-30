@@ -17,6 +17,7 @@ import { db } from "@/lib/db";
 import { enqueueSandboxOperation } from "./lifecycle";
 import { beginAgentConversationSandboxAccess } from "./activity";
 import { runVmLifecycle } from "./vm/lifecycle";
+import { computerSetupProgress } from "./vm/setup";
 import { TOOLS } from "../../../scripts/sandbox-tool-catalog.mjs";
 
 /** Sandbox row shape needed to list or invoke its runtime tools. */
@@ -64,7 +65,10 @@ export async function listSandboxTools(
   signal?: AbortSignal,
 ) {
   if (!running(sandbox)) {
-    if (sandbox.kind === "vm" && sandbox.deployment.status === "stopped")
+    if (
+      sandbox.kind === "vm" &&
+      ["stopped", "provisioning"].includes(sandbox.deployment.status)
+    )
       return TOOLS.filter((tool) => permitted(sandbox, allowed, tool.name));
     return [];
   }
@@ -86,6 +90,10 @@ export async function callSandboxTool(
 ): Promise<CallToolResult> {
   if (!permitted(sandbox, allowed, name))
     return sandboxToolError("Tool not authorized.");
+  if (sandbox.kind === "vm" && sandbox.deployment.status === "provisioning")
+    return sandboxToolError(
+      "The computer is still being created. Retry shortly. No command was submitted.",
+    );
   const wake =
     sandbox.kind === "vm" &&
     sandbox.deployment.status === "stopped" &&
@@ -128,6 +136,16 @@ export async function callSandboxTool(
         );
     }
     return await withSandboxExecutionLease(sandbox.id, async () => {
+      const setup =
+        sandbox.kind === "vm" ? computerSetupProgress(sandbox.id) : null;
+      if (setup?.blocking) {
+        const progress = setup.total
+          ? ` (${setup.current}/${setup.total}: ${setup.name})`
+          : "";
+        return sandboxToolError(
+          `The computer is running its setup scripts${progress}. Retry in a minute. No command was submitted.`,
+        );
+      }
       const endAccess =
         sandbox.kind === "vm"
           ? beginAgentConversationSandboxAccess(sandbox.id)

@@ -13,6 +13,7 @@ import {
 import { AgentsBrowser } from "@/components/dashboard/agents/AgentsBrowser";
 import { SettingsModal } from "@/components/dashboard/SettingsModal";
 import { originFromHeaders } from "@/lib/http/origin";
+import { getAgentQuota } from "@/lib/workspace/quotas";
 
 export const dynamic = "force-dynamic";
 
@@ -36,12 +37,14 @@ export default async function AgentsPage({
   if (!ws) redirect("/app");
   const agentControlEndpoint = `${originFromHeaders(await headers())}/api/v1/workspaces/${encodeURIComponent(slug)}/agents/mcp`;
 
-  const [agents, providers, deployments, skills] = await Promise.all([
-    listAgents(ws.id),
-    listProviders(ws.id),
-    listAgentDeploymentOptions(ws.id),
-    listAgentSkillOptions(ws.id),
-  ]);
+  const [agents, providers, deployments, skills, agentQuota] =
+    await Promise.all([
+      listAgents(ws.id),
+      listProviders(ws.id),
+      listAgentDeploymentOptions(ws.id),
+      listAgentSkillOptions(ws.id),
+      getAgentQuota(ws.id),
+    ]);
   const defaultModelProviderId = ws.defaultModelProviderId;
   const defaultModelId = ws.defaultModel;
   const defaultModel =
@@ -66,6 +69,7 @@ export default async function AgentsPage({
           slug={slug}
           workspaceId={ws.id}
           agentControlEndpoint={agentControlEndpoint}
+          agentQuota={agentQuota}
           agents={agents.map((a) => ({
             id: a.id,
             name: a.name,

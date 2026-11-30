@@ -27,6 +27,8 @@ import type { AgentPluginCatalogOption } from "@/components/dashboard/agents/Age
 import type { PluginBindingDeployment } from "@/lib/plugins/binding-deployments";
 import type { AgentChannelConnectionClientView } from "@/lib/agents/channel-connection-client";
 import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
+import type { AgentComputer } from "@/lib/agents/computer-types";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { isExecutableAgentRuntimeKind } from "@/lib/agents/runtime-kind";
 import type { ToolApprovalPolicy } from "@/lib/agents/tool-approval-policy";
 import type { ReasoningLevel } from "@/lib/agents/constants";
@@ -66,6 +68,8 @@ type SettingsData = {
   pluginDeployments?: PluginBindingDeployment[];
   ownSandbox: AgentOwnSandbox | null;
   externalSandboxes: AgentExternalSandbox[];
+  computer: AgentComputer | null;
+  agentQuota: QuotaView;
   publishedRevision?: {
     id: string;
     version: number;
@@ -291,6 +295,7 @@ export function AgentSettings({
                 pluginDeployments={settings.pluginDeployments}
                 ownSandbox={settings.ownSandbox}
                 externalSandboxes={settings.externalSandboxes}
+                computer={settings.computer}
                 runtimeKind={settings.runtimeKind}
                 publishedRevision={settings.publishedRevision}
                 canManageCredentials={settings.canManageCredentials}
@@ -376,6 +381,7 @@ export function AgentSettings({
                     settings.piPackages?.filter((pkg) => pkg.enabledReleaseId)
                       .length ?? 0
                   }
+                  agentQuota={settings.agentQuota}
                 />
               </div>
             ) : settingsTab === "changelog" ? (

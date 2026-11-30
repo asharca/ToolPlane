@@ -72,6 +72,11 @@ import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { SandboxStatusRefresher } from "@/components/dashboard/sandboxes/SandboxStatusRefresher";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
+import { publicVmConfig } from "@/lib/sandboxes/vm/config";
+import { getComputerSetupView } from "@/lib/sandboxes/vm/setup";
+import { getComputerEgressView } from "@/lib/sandboxes/vm/egress";
+import { ComputerRebuildButton } from "@/components/dashboard/sandboxes/ComputerRebuildButton";
+import { ComputerSetupStatus } from "@/components/dashboard/sandboxes/ComputerSetupStatus";
 
 export const dynamic = "force-dynamic";
 
@@ -117,13 +122,16 @@ function parseInitialDirectory(result: Record<string, unknown> | null): {
 
 export default async function SandboxDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ workspace: string; sandboxId: string }>;
+  searchParams: Promise<{ tab?: string | string[] }>;
 }) {
   const t = await getTranslations("console.sandboxes");
   const common = await getTranslations("common");
   const locale = await getLocale();
   const { workspace: slug, sandboxId } = await params;
+  const { tab } = await searchParams;
   const user = await getCurrentUser();
   if (!user) redirect("/app/login");
   const timeZone = resolveUserTimeZone(user);
@@ -172,6 +180,22 @@ export default async function SandboxDetailPage({
     ].includes(status);
   const connector = connectorFromConfig(sandbox.config);
   const vm = sandbox.kind === "vm" ? vmFromConfig(sandbox.config) : null;
+  const vmLayout =
+    sandbox.kind === "vm" ? publicVmConfig(sandbox.config).vm : undefined;
+  // Setup, egress, rebuild and the desktop follow the VM management boundary (owner/admin).
+  const computerScope =
+    sandbox.kind === "vm"
+      ? await resolveWorkspaceScope({ slug }, user.id, "resources")
+      : null;
+  const canManageComputer = Boolean(
+    computerScope && computerScope.role !== "member",
+  );
+  const [computerSetup, computerEgress] = canManageComputer
+    ? await Promise.all([
+        getComputerSetupView(sandbox.id),
+        getComputerEgressView(sandbox.id),
+      ])
+    : [null, null];
   const vmFailure =
     status === "error" && vm?.failureCode
       ? t(VM_FAILURE_MESSAGES[vm.failureCode])
@@ -213,11 +237,14 @@ export default async function SandboxDetailPage({
             : t("legacySshDisabled")
           : sandbox.kind === "vm"
             ? vm
-              ? t("vmResources", {
-                  cpus: vm.cpus,
-                  memory: vmMemoryGiB(vm.memoryMiB),
-                  disk: vm.diskGiB,
-                })
+              ? t(
+                  vmLayout?.rebuildable ? "vmResourcesDataDisk" : "vmResources",
+                  {
+                    cpus: vm.cpus,
+                    memory: vmMemoryGiB(vm.memoryMiB),
+                    disk: vm.diskGiB,
+                  },
+                )
               : "—"
             : (sandbox.image ?? "");
   const network =
@@ -247,7 +274,16 @@ export default async function SandboxDetailPage({
     connectorLive?.displays ??
     (sandbox.kind === "docker" && status === "running"
       ? await dockerSandboxDisplays(sandbox.id)
-      : []);
+      : canManageComputer && status === "running"
+        ? [
+            {
+              id: "vm",
+              label: t("computerDesktop"),
+              transport: "rfb" as const,
+              control: true,
+            },
+          ]
+        : []);
   const connectorWaiting = Boolean(
     connector && running && !connectorLive?.connected,
   );
@@ -459,6 +495,13 @@ export default async function SandboxDetailPage({
               ) : (
                 <StatusBadge status={status} />
               )}
+              {computerSetup ? (
+                <ComputerSetupStatus
+                  workspace={slug}
+                  sandboxId={sandbox.id}
+                  setup={computerSetup}
+                />
+              ) : null}
               {vmFailure ? (
                 <span role="status" className="text-xs text-destructive">
                   {vmFailure}
@@ -728,6 +771,19 @@ export default async function SandboxDetailPage({
                   variant="primary"
                 />
               )}
+              {canManageComputer ? (
+                <ComputerRebuildButton
+                  workspace={slug}
+                  sandboxId={sandbox.id}
+                  deploymentId={sandbox.deploymentId}
+                  sandboxName={sandbox.name}
+                  rebuildable={Boolean(vmLayout?.rebuildable)}
+                  disabled={
+                    lifecycleBlocked ||
+                    !["running", "stopped", "error"].includes(status)
+                  }
+                />
+              ) : null}
             </div>
           </div>
 
@@ -802,6 +858,16 @@ export default async function SandboxDetailPage({
               workspace={slug}
               sandboxId={sandbox.id}
               displays={displays}
+              computer={
+                computerSetup
+                  ? {
+                      setup: computerSetup,
+                      egress: computerEgress,
+                      timeZone,
+                    }
+                  : null
+              }
+              initialView={typeof tab === "string" ? tab : undefined}
               deploymentId={sandbox.deploymentId}
               running={canUseConsole}
               offlineHint={

@@ -102,6 +102,7 @@
 - **同日 SSH 就绪复验**：使用同一条数据库凭据，独立 Node 适配器的 `sandbox_info` 成功，网页 Start 却报 `VM_BOOT_TIMEOUT`。Turbopack 在 Server Action 中把 Python worker 的 `import.meta.url` 资源转换为浏览器 `/_next/static/media/…` URL，`readFileSync` 失败后被当作 guest 未就绪重试。改从应用部署目录加载随包发布的 worker 后，未重启开发服务器，同一沙箱网页 Start 成功，部署转为 `running`，桥上的 `sandbox_info` 返回正确 ID。以后用实际 Server Action 与桥调用验收这个边界。
 - **同日第二台 VM 复验**：首台成功没有覆盖共享资源复用。第二台重定义已有 nwfilter 时遗漏 libvirt 分配的 UUID，建域前即失败。共享过滤器应比较现有定义，更新时沿用原 UUID。回归连续 ensure 两次，实际验收需在共享池和网络已有 VM 时再创建一台，并从未分配凭据的错误状态重试。
 - **终端断开补充（2026-11-27）**：关闭整个浏览器标签页十秒后，从无终端的列表页删除 VM 仍返回 `active_access`。流代理仅在下游读取完成或取消时释放访问，无法覆盖无人再读取的终端响应。部署和会话代理统一绑定入站 `Request.signal`，中断时释放访问并取消上游 reader。回归在上游读取尚未返回时中止请求，检查访问计数、取消和鉴权定时器清理；在线验收比较连接前、连接中、断开后的计数。
+- **cloud-init 就绪补充（2026-11-29）**：首台带数据盘的新电脑在 SSH 已可连、`/home` 已挂载的情况下仍报 `VM_BOOT_TIMEOUT`。原因是开机就绪改为等待 `cloud-init status --wait`，而 user-data 里早已存在的 `ssh_genkeytypes: []` 不符合 cloud-init schema，状态为 `degraded done`、退出码 2；此前只探测 SSH，问题一直被掩盖。现在 `ssh_genkeytypes` 改为 `["ed25519"]`，就绪检查把退出码 2 视为已完成，再单独核对 `/home` 挂载。旧电脑重建时会沿用原 seed，仍为 degraded，但可以正常启动。下次改 cloud-init 后，在真实 guest 里运行 `sudo cloud-init schema --system`，并确认 `cloud-init status` 的退出码，不能只看 SSH 是否可连。见 [`config.ts`](src/lib/sandboxes/vm/config.ts) 的 `cloudInit` 和 [`lifecycle.ts`](src/lib/sandboxes/vm/lifecycle.ts) 的 `waitForCloudInit`。
 
 ## 开发工具与验证
 

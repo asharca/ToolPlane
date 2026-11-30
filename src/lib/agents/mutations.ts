@@ -1,6 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { assertAgentCapacity } from "@/lib/workspace/quotas";
 import { deleteAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
 import { withAgentMaintenanceLease } from "@/lib/agents/agent-execution-gate";
 import {
@@ -188,9 +189,7 @@ export async function createAgent(
 ) {
   const cleanName = name.trim() || "New agent";
   return db.$transaction(async (tx) => {
-    if (options.piPackages !== undefined) {
-      await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id=${workspaceId} FOR UPDATE`;
-    }
+    await assertAgentCapacity(tx, workspaceId);
     await lockAgentSlugNamespace(tx, workspaceId);
     const slug = await uniqueAgentSlug(tx, workspaceId, slugify(cleanName));
     const sandboxSlug = await uniqueSandboxSlug(
@@ -276,6 +275,7 @@ export async function cloneAgent(
         },
       });
       if (!source) return null;
+      await assertAgentCapacity(tx, workspaceId);
       await lockAgentSlugNamespace(tx, workspaceId);
       const name = requestedName?.trim() || `${source.name} copy`;
       const slug = await uniqueAgentSlug(tx, workspaceId, slugify(name));
@@ -510,9 +510,7 @@ export async function createConfiguredAgent(
   return await db.$transaction(
     async (tx) => {
       await options.authorize?.(tx);
-      if (options.piPackages !== undefined || cfg.piPackages !== undefined) {
-        await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id=${workspaceId} FOR UPDATE`;
-      }
+      await assertAgentCapacity(tx, workspaceId);
       await lockAgentSlugNamespace(tx, workspaceId);
       const slug = await uniqueAgentSlug(tx, workspaceId, slugify(cleanName));
       const sandboxSlug = await uniqueSandboxSlug(

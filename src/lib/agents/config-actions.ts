@@ -1,6 +1,7 @@
 "use server";
 import { workspaceScopeWhere } from "@/lib/workspace/scope";
 import { actionScope } from "@/lib/workspace/action-scope";
+import { AgentQuotaExceededError } from "@/lib/workspace/quotas";
 import { ToolApprovalPolicySchema } from "./tool-approval-policy";
 import { z } from "zod";
 import type {
@@ -333,6 +334,7 @@ export async function createAgentAction(
     );
     agentId = agent.id;
   } catch (error) {
+    if (error instanceof AgentQuotaExceededError) return { error: error.code };
     return { error: resourceReviewError(error) };
   }
   revalidatePath(`/app/${slug}/agents`);
@@ -403,6 +405,7 @@ export async function cloneAgentAction(
       cloneOptionsFromFormData(formData),
     );
   } catch (error) {
+    if (error instanceof AgentQuotaExceededError) return { error: error.code };
     if (error instanceof McpPinningError) return { error: error.code };
     if (error instanceof AgentConfigurationError)
       return { error: resourceReviewError(error) };

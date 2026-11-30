@@ -249,7 +249,11 @@ export function diffAgentRevisions(
         b.runtimeKind === "omp" ? b.ompConfigChecksum : null,
       ],
     ],
-    ["externalSandboxes", a.externalSandboxes, b.externalSandboxes],
+    [
+      "externalSandboxes",
+      [a.externalSandboxes, a.computerSandboxId],
+      [b.externalSandboxes, b.computerSandboxId],
+    ],
     [
       "builtinTools",
       [a.disabledBuiltinTools, a.optionalBuiltinTools ?? []],

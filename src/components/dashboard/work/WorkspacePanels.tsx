@@ -10,6 +10,7 @@ import {
 import { useTranslations } from "next-intl";
 import {
   Boxes,
+  Computer,
   FileText,
   Folder,
   Maximize2,
@@ -41,6 +42,11 @@ import {
 import { apiRequest } from "@/lib/client/api";
 import { previewType } from "@/lib/file-preview";
 import type { SessionArtifactItem } from "./ArtifactInspectorContext";
+import {
+  ComputerPanelBody,
+  useAgentComputer,
+  type AgentComputerControl,
+} from "./ComputerPanel";
 import type { WorkItem, WorkPanel } from "./work-types";
 
 const EMPTY_SANDBOX_DISPLAYS: SandboxDisplay[] = [];
@@ -66,27 +72,33 @@ export type WorkspacePanelsState = {
   openTakeoverScreen: (requestId: string) => void;
   releaseScreenControl: () => void;
   togglePanel: (panel: WorkPanel) => void;
+  /** The Agent's dedicated computer switch, shown when `computer.visible`. */
+  computer: AgentComputerControl;
 };
 
 /**
- * Which workspace panel (artifacts, files, terminal, screen) is open, and the
- * screen's displays. Screen control requests are scoped to the composer identity,
- * so a request from one conversation never opens control in another.
+ * Which workspace panel (artifacts, files, terminal, screen, computer) is open,
+ * and the screen's displays. Screen control requests are scoped to the composer
+ * identity, so a request from one conversation never opens control in another.
  */
 export function useWorkspacePanels({
   slug,
+  agentId = null,
   controlSandbox,
   composerScope,
   sessionScope = composerScope,
   artifacts: sessionArtifacts = EMPTY_ARTIFACTS,
 }: {
   slug: string;
+  /** Agent whose dedicated computer the panel switches; null hides it. */
+  agentId?: string | null;
   controlSandbox: ControlSandbox;
   composerScope: string;
   /** Session-only key so open panels bind to the active conversation and close when switching sessions. */
   sessionScope?: string;
   artifacts?: readonly SessionArtifactItem[];
 }): WorkspacePanelsState {
+  const computer = useAgentComputer(slug, agentId);
   const [desktopPanelsByScope, setDesktopPanelsByScope] = useState<
     Record<string, WorkPanel | null>
   >({});
@@ -306,6 +318,7 @@ export function useWorkspacePanels({
     openTakeoverScreen,
     releaseScreenControl,
     togglePanel,
+    computer,
   };
 }
 
@@ -321,11 +334,13 @@ export function WorkspacePanelToggles({
 }) {
   const t = useTranslations("console.work");
   const tSandboxes = useTranslations("console.sandboxes");
+  const tAgents = useTranslations("console.agents");
   const showArtifacts =
     panels.artifacts.length > 0 ||
     panels.desktopPanel === "artifacts" ||
     panels.mobilePanel === "artifacts";
-  if (!showArtifacts && !hasSandbox) return null;
+  const showComputer = panels.computer.visible;
+  if (!showArtifacts && !hasSandbox && !showComputer) return null;
   const activeButtonClass = (active: boolean) =>
     cn(
       "size-7 rounded-md transition-colors",
@@ -407,6 +422,20 @@ export function WorkspacePanelToggles({
             </Button>
           ) : null}
         </>
+      ) : null}
+      {showComputer ? (
+        <Button
+          type="button"
+          onClick={() => panels.togglePanel("computer")}
+          aria-label={tAgents("computerTitle")}
+          title={tAgents("computerTitle")}
+          aria-pressed={panels.desktopPanel === "computer"}
+          variant="ghost"
+          size="icon"
+          className={activeButtonClass(panels.desktopPanel === "computer")}
+        >
+          <Computer className="size-4" />
+        </Button>
       ) : null}
     </div>
   );
@@ -562,6 +591,10 @@ function PanelBody({
   const { sandbox } = workspace;
   if (panel === "artifacts")
     return <ArtifactsPanelBody panels={panels} showFileTabs={showFileTabs} />;
+  if (panel === "computer")
+    return (
+      <ComputerPanelBody slug={workspace.slug} control={panels.computer} />
+    );
   if (panel === "screen" && sandbox && panels.hasScreen)
     return (
       <SandboxScreen
@@ -631,22 +664,31 @@ export function WorkspacePanels({
 }) {
   const t = useTranslations("console.work");
   const tSandboxes = useTranslations("console.sandboxes");
+  const tAgents = useTranslations("console.agents");
   const { desktopPanel, mobilePanel } = panels;
   const hasSandbox = workspace.hasSandbox ?? true;
   const showArtifactsTab =
     panels.artifacts.length > 0 || desktopPanel === "artifacts";
   const effectiveDesktopPanel =
-    desktopPanel !== null && !hasSandbox && desktopPanel !== "artifacts"
-      ? showArtifactsTab
-        ? "artifacts"
+    desktopPanel === "computer"
+      ? panels.computer.visible
+        ? "computer"
         : null
-      : desktopPanel;
+      : desktopPanel !== null && !hasSandbox && desktopPanel !== "artifacts"
+        ? showArtifactsTab
+          ? "artifacts"
+          : null
+        : desktopPanel;
   const effectiveMobilePanel =
-    mobilePanel !== null && !hasSandbox && mobilePanel !== "artifacts"
-      ? panels.artifacts.length > 0
-        ? "artifacts"
+    mobilePanel === "computer"
+      ? panels.computer.visible
+        ? "computer"
         : null
-      : mobilePanel;
+      : mobilePanel !== null && !hasSandbox && mobilePanel !== "artifacts"
+        ? panels.artifacts.length > 0
+          ? "artifacts"
+          : null
+        : mobilePanel;
   const desktopOpen =
     !hidden &&
     effectiveDesktopPanel !== null &&
@@ -662,7 +704,9 @@ export function WorkspacePanels({
         ? t("sandboxFiles")
         : panel === "screen"
           ? tSandboxes("screen")
-          : tSandboxes("terminal");
+          : panel === "computer"
+            ? tAgents("computerTitle")
+            : tSandboxes("terminal");
   const mobileTitle = panelTitle(effectiveMobilePanel);
   const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
   const widthRef = useRef(DEFAULT_PANEL_WIDTH);
@@ -753,6 +797,8 @@ export function WorkspacePanels({
                   <Folder className="size-3.5 text-muted-foreground" />
                 ) : effectiveDesktopPanel === "screen" ? (
                   <Monitor className="size-3.5 text-muted-foreground" />
+                ) : effectiveDesktopPanel === "computer" ? (
+                  <Computer className="size-3.5 text-muted-foreground" />
                 ) : (
                   <TerminalSquare className="size-3.5 text-muted-foreground" />
                 )}
@@ -832,7 +878,11 @@ export function WorkspacePanels({
           <CenterMorphModalContent
             ariaLabel={mobileTitle}
             closeButtonLabel={t("closeWorkspace")}
-            className="flex h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col"
+            className={
+              effectiveMobilePanel === "computer"
+                ? "flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col"
+                : "flex h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col"
+            }
           >
             <DialogHeader
               title={mobileTitle}
@@ -843,6 +893,8 @@ export function WorkspacePanels({
                   <Folder className="size-4" />
                 ) : effectiveMobilePanel === "screen" ? (
                   <Monitor className="size-4" />
+                ) : effectiveMobilePanel === "computer" ? (
+                  <Computer className="size-4" />
                 ) : (
                   <TerminalSquare className="size-4" />
                 )

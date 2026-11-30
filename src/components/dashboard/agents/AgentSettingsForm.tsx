@@ -82,6 +82,7 @@ import {
 } from "./AgentModelRoutingSettings";
 import { AgentExecutionSettings } from "./AgentExecutionSettings";
 import { AgentSandboxSettings } from "./AgentSandboxSettings";
+import type { AgentComputer } from "@/lib/agents/computer-types";
 import { AgentEnvironmentSettings } from "./AgentEnvironmentSettings";
 import {
   AgentRevisionReview,
@@ -190,6 +191,8 @@ type Props = {
   pluginDeployments?: PluginBindingDeployment[];
   ownSandbox: AgentOwnSandbox | null;
   externalSandboxes: AgentExternalSandbox[];
+  /** The Agent's dedicated KVM computer; null until first enabled or after deletion. */
+  computer: AgentComputer | null;
   publishedRevision?: {
     id: string;
     version: number;
@@ -222,6 +225,7 @@ export function AgentSettingsForm(props: Props) {
     skills,
     ownSandbox,
     externalSandboxes,
+    computer,
     piPackages: initialPiPackages = [],
     pluginCatalog = [],
     pluginDeployments = [],
@@ -696,7 +700,7 @@ export function AgentSettingsForm(props: Props) {
       setReview(null);
       await streamRules.save();
       const result = await updateAgentAction({}, data);
-      if (result.error)
+      if (result.error) {
         throw new DisplayError(
           result.error === "AGENT_ADVISOR_INVALID"
             ? t("advisorInvalid")
@@ -704,6 +708,7 @@ export function AgentSettingsForm(props: Props) {
               ? t(result.error)
               : result.error,
         );
+      }
       if (subagentsDirty && subagentDraft) {
         const saved = await apiRequest<SubagentResourcesSnapshot>(
           `/api/v1/agents/${encodeURIComponent(agentId)}/subagents`,
@@ -1264,6 +1269,7 @@ export function AgentSettingsForm(props: Props) {
                     hidden={!showSection("sandboxes")}
                     slug={slug}
                     ownSandbox={ownSandbox}
+                    computer={computer}
                     externalSandboxes={externalSandboxes}
                     attachments={attachments}
                     setAttachments={setAttachments}

@@ -7,7 +7,7 @@ import { Search } from "lucide-react";
 import { useAnimatedSidebar } from "@/components/motion/animated-sidebar";
 import { WorkspaceSidebar } from "@/components/workspace/workspace-sidebar";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
-import type { WorkspaceCreationQuota } from "./WorkspaceForms";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { AccountMenu } from "./AccountMenu";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { DashboardCommandPalette } from "./DashboardCommandPalette";
@@ -30,7 +30,7 @@ export function DashboardSidebar({
   workspaceName: string;
   userLabel: string;
   workspaces: Workspace[];
-  quota: WorkspaceCreationQuota;
+  quota: QuotaView;
   isAdmin?: boolean;
 }) {
   const pathname = usePathname() ?? "";

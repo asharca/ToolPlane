@@ -62,12 +62,13 @@ export async function createWorkspace(actorId: string, value: string) {
       return await db.$transaction(async (tx) => {
         const [owner] = await lockUserLimits(tx, actorId);
         if (!owner) invalid("forbidden");
-        const { maxOwnedWorkspaces } = await effectiveUserLimits(tx, owner);
-        if (
-          (await tx.workspace.count({ where: { ownerId: actorId } })) >=
-          maxOwnedWorkspaces
-        )
-          invalid("workspaceLimit");
+        if (owner.role !== "admin") {
+          const { maxOwnedWorkspaces } = await effectiveUserLimits(tx, owner);
+          const used = await tx.workspace.count({
+            where: { ownerId: actorId },
+          });
+          if (used >= maxOwnedWorkspaces) invalid("workspaceLimit");
+        }
         const workspace = await tx.workspace.create({
           data: {
             name,
@@ -553,8 +554,9 @@ export async function transferWorkspaceOwnership(
     if (member?.user.status !== "active") invalid("memberMissing");
     const limits = await effectiveUserLimits(tx, recipient);
     if (
+      recipient.role !== "admin" &&
       (await tx.workspace.count({ where: { ownerId: memberId } })) >=
-      limits.maxOwnedWorkspaces
+        limits.maxOwnedWorkspaces
     )
       invalid("recipientWorkspaceLimit");
     const recipientBytes = await ownedStorageBytes(tx, memberId);

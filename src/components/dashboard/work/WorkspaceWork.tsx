@@ -578,6 +578,7 @@ export function WorkspaceWork({
       : `session:${controlAgent?.id ?? agentId}:${conversation?.id ?? selected?.id ?? "new"}`;
   const panels = useWorkspacePanels({
     slug,
+    agentId: viewingA2A ? null : activeAgentId || null,
     controlSandbox,
     composerScope: viewingA2A
       ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
@@ -1014,6 +1015,7 @@ export function WorkspaceWork({
                       <MorphPopover
                         open={agentSwitcherOpen}
                         onOpenChange={setAgentSwitcherOpen}
+                        className="min-w-0"
                       >
                         <MorphPopoverTrigger>
                           <Button

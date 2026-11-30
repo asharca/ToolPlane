@@ -240,6 +240,8 @@ const PiRevisionConfigSchema = z
       )
       .max(MAX_EXTERNAL_SANDBOXES)
       .default([]),
+    // Historical only: the computer now follows the live switch and publication strips it.
+    computerSandboxId: reference.optional(),
     skills: z.array(AgentSkillSnapshotSchema).max(1_000),
     subagents: z.array(SubagentPinSchema).max(128).optional(),
     // Optional without defaults: parsing historical revisions must not rewrite their checksum.
@@ -308,6 +310,19 @@ export const AgentRevisionConfigSchema = z
     }).strict(),
   ])
   .superRefine((config, ctx) => {
+    if (
+      config.computerSandboxId &&
+      !config.externalSandboxes.some(
+        (entry) =>
+          entry.sandboxId === config.computerSandboxId &&
+          entry.access === "full",
+      )
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["computerSandboxId"],
+        message: "The dedicated computer requires a full-access attachment.",
+      });
     for (const [index, target] of (config.fallbackModels ?? []).entries()) {
       if (!config.modelProviderIds.includes(target.providerId))
         ctx.addIssue({
