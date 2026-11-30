@@ -439,6 +439,7 @@ export async function listConversations(
       agentId: { in: agentIds },
       agent: { workspaceId },
       workSession: null,
+      prewarmedById: null,
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     include: {

@@ -60,7 +60,294 @@ type CreateWorkSessionInput = {
   references?: ComposerReference[];
   reasoningEffort?: ReasoningEffort;
   modelOverride?: AgentModelOverride;
+  /** A conversation this user prewarmed from the composer; reused only if still claimable. */
+  prewarmedConversationId?: string;
 };
+
+/** A prewarmed draft is reused while fresh; older drafts are only reaped. */
+const PREWARM_REUSE_MS = 10 * 60_000;
+const PREWARM_CLAIM_MS = 20 * 60_000;
+const PREWARM_REAP_MS = 30 * 60_000;
+const PREWARM_MAX_PER_USER = 4;
+
+/** Everything a new Work session pins before its conversation exists. */
+async function planNewWorkSession(
+  tx: Prisma.TransactionClient,
+  input: { workspaceId: string; agentId: string; sandboxId?: string },
+) {
+  const agent = await tx.agent.findFirst({
+    where: { id: input.agentId, workspaceId: input.workspaceId },
+    select: {
+      id: true,
+      workspaceId: true,
+      providerId: true,
+      model: true,
+      runtimeKind: true,
+      systemPrompt: true,
+      maxSteps: true,
+      provider: true,
+      servers: { select: { deploymentId: true } },
+      skills: { select: { installedSkillId: true } },
+      toolkits: {
+        select: {
+          toolkitId: true,
+          toolkit: {
+            select: {
+              servers: { select: { deploymentId: true } },
+              skills: { select: { installedSkillId: true } },
+            },
+          },
+        },
+      },
+      knowledgeBases: { select: { knowledgeBaseId: true } },
+      sandboxes: {
+        where: { sandbox: { workspaceId: input.workspaceId } },
+        select: {
+          sandboxId: true,
+          isDefault: true,
+          sandbox: { select: { kind: true, network: true, config: true } },
+        },
+      },
+    },
+  });
+  if (agent?.runtimeKind !== "pi-sdk") return null;
+  const revision = await selectNewSessionRevision(tx, agent.id);
+  const config = revision.config;
+  const pinnedProvider =
+    agent.provider?.id === config.providerId ? agent.provider : null;
+  const modelContext =
+    pinnedProvider && config.model
+      ? resolveModelContext(pinnedProvider, config.model)
+      : null;
+  if (agent.sandboxes.length !== 1) return null;
+  const link = agent.sandboxes[0];
+  if (
+    !link ||
+    link.sandboxId !== config.sandboxTemplateId ||
+    (input.sandboxId && input.sandboxId !== link.sandboxId) ||
+    link.sandbox.kind !== "docker" ||
+    link.sandbox.network === "none" ||
+    (link.sandbox.config &&
+      typeof link.sandbox.config === "object" &&
+      !Array.isArray(link.sandbox.config) &&
+      link.sandbox.config.readOnly === true)
+  )
+    return null;
+  agent.providerId = config.providerId;
+  agent.model = config.model;
+  agent.systemPrompt = config.systemPrompt;
+  agent.maxSteps = config.maxSteps;
+  const pinnedPackages: NonNullable<LoadedAgentPiPackages["piPackages"]> = [];
+  const [installs, releases] = config.packages.length
+    ? await Promise.all([
+        tx.marketInstall.findMany({
+          where: {
+            id: { in: config.packages.map((pin) => pin.marketInstallId) },
+            targetWorkspaceId: input.workspaceId,
+          },
+          include: { listing: true },
+        }),
+        tx.marketRelease.findMany({
+          where: { id: { in: config.packages.map((pin) => pin.releaseId) } },
+        }),
+      ])
+    : [[], []];
+  const installsById = new Map(
+    installs.map((install) => [install.id, install]),
+  );
+  const releasesById = new Map(
+    releases.map((release) => [release.id, release]),
+  );
+  for (const pin of config.packages) {
+    const marketInstall = installsById.get(pin.marketInstallId);
+    const release = releasesById.get(pin.releaseId);
+    if (
+      marketInstall?.listing.status !== "published" ||
+      (marketInstall.status !== "ready" &&
+        marketInstall.status !== "uninstalled") ||
+      !release ||
+      release.checksum !== pin.integrity ||
+      release.listingId !== marketInstall.listingId
+    )
+      throw new Error("PI_PACKAGE_UNAVAILABLE");
+    pinnedPackages.push({
+      marketInstallId: pin.marketInstallId,
+      marketInstall,
+      releaseId: pin.releaseId,
+      release,
+    });
+  }
+  const piPackages = resolveAgentPiPackages({
+    ...agent,
+    agentRevisionId: revision.id,
+    piPackages: pinnedPackages,
+  });
+  return {
+    agent,
+    revision,
+    config,
+    modelContext,
+    sandboxId: link.sandboxId,
+    piPackages,
+    installsById,
+  };
+}
+type NewWorkSessionPlan = NonNullable<
+  Awaited<ReturnType<typeof planNewWorkSession>>
+>;
+
+async function createSessionConversation(
+  tx: Prisma.TransactionClient,
+  { agent, revision, piPackages, installsById }: NewWorkSessionPlan,
+  data: {
+    title: string | null;
+    reasoningEffort: ReasoningEffort | null;
+    prewarmedById?: string;
+  },
+) {
+  const conversation = await tx.conversation.create({
+    data: {
+      agentId: agent.id,
+      agentRevisionId: revision.id,
+      legacyRevisionUnresolved: false,
+      title: data.title,
+      ...(data.reasoningEffort
+        ? { reasoningEffort: data.reasoningEffort }
+        : {}),
+      ...(data.prewarmedById ? { prewarmedById: data.prewarmedById } : {}),
+    },
+  });
+  await tx.piSessionPackageSet.create({
+    data: {
+      conversationId: conversation.id,
+      packages: {
+        create: piPackages.map((pkg) => ({
+          marketInstallId: pkg.marketInstallId,
+          releaseId: pkg.releaseId,
+          checksum: pkg.checksum,
+          resourceMap: (installsById.get(pkg.marketInstallId)?.resourceMap ??
+            {}) as Prisma.InputJsonValue,
+        })),
+      },
+    },
+  });
+  return tx.conversation.update({
+    where: { id: conversation.id },
+    data: defaultConversationRuntimeSession(agent.id, conversation.id),
+  });
+}
+
+/** Atomically turns this user's fresh, unused draft into the session's conversation. */
+async function claimPrewarmedConversation(
+  tx: Prisma.TransactionClient,
+  input: {
+    conversationId: string;
+    agentId: string;
+    agentRevisionId: string;
+    userId: string;
+    title: string | null;
+    reasoningEffort: ReasoningEffort | null;
+  },
+) {
+  const claimed = await tx.conversation.updateMany({
+    where: {
+      id: input.conversationId,
+      agentId: input.agentId,
+      agentRevisionId: input.agentRevisionId,
+      prewarmedById: input.userId,
+      createdAt: { gt: new Date(Date.now() - PREWARM_CLAIM_MS) },
+      workSession: null,
+      messages: { none: {} },
+    },
+    data: {
+      prewarmedById: null,
+      title: input.title,
+      reasoningEffort: input.reasoningEffort,
+    },
+  });
+  if (claimed.count !== 1) return null;
+  return tx.conversation.findUniqueOrThrow({
+    where: { id: input.conversationId },
+  });
+}
+
+/**
+ * Creates (or reuses) a hidden draft conversation for the user's next Work
+ * session with this Agent. The caller starts its sandbox; the first message
+ * claims the draft, and unclaimed drafts are reaped with their sandbox.
+ */
+export async function prewarmWorkConversation(input: {
+  workspaceId: string;
+  agentId: string;
+  userId: string;
+}): Promise<string | null> {
+  return db.$transaction(async (tx) => {
+    const plan = await planNewWorkSession(tx, input);
+    if (!plan) return null;
+    const now = Date.now();
+    const existing = await tx.conversation.findFirst({
+      where: {
+        agentId: plan.agent.id,
+        agentRevisionId: plan.revision.id,
+        prewarmedById: input.userId,
+        createdAt: { gt: new Date(now - PREWARM_REUSE_MS) },
+        workSession: null,
+        messages: { none: {} },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (existing) return existing.id;
+    const drafts = await tx.conversation.count({
+      where: {
+        prewarmedById: input.userId,
+        createdAt: { gt: new Date(now - PREWARM_REAP_MS) },
+      },
+    });
+    if (drafts >= PREWARM_MAX_PER_USER) return null;
+    const conversation = await createSessionConversation(tx, plan, {
+      title: null,
+      reasoningEffort: null,
+      prewarmedById: input.userId,
+    });
+    return conversation.id;
+  });
+}
+
+/** Unclaimed drafts past the claim window can no longer be used; remove them. */
+export async function reapPrewarmedConversations(): Promise<void> {
+  const stale = await db.conversation.findMany({
+    where: {
+      prewarmedById: { not: null },
+      createdAt: { lt: new Date(Date.now() - PREWARM_REAP_MS) },
+    },
+    select: {
+      id: true,
+      agentId: true,
+      agent: { select: { workspaceId: true } },
+    },
+    take: 20,
+  });
+  for (const draft of stale) {
+    try {
+      await deleteAgentConversationSandboxes(
+        {
+          workspaceId: draft.agent.workspaceId,
+          agentId: draft.agentId,
+          conversationId: draft.id,
+        },
+        async () => {
+          await db.conversation.deleteMany({
+            where: { id: draft.id, prewarmedById: { not: null } },
+          });
+        },
+      );
+    } catch (error) {
+      // A busy Agent keeps its draft until a later pass; others still proceed.
+      if (!(error instanceof AgentExecutionBusyError)) throw error;
+    }
+  }
+}
 
 export type WorkSessionTransitionResult =
   | { ok: true; changed: boolean; status: WorkSessionStatus }
@@ -282,42 +569,10 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
   const acceptanceCriteria =
     input.acceptanceCriteria?.trim().slice(0, 20_000) || null;
   return db.$transaction(async (tx) => {
-    const agent = await tx.agent.findFirst({
-      where: { id: input.agentId, workspaceId: input.workspaceId },
-      select: {
-        id: true,
-        workspaceId: true,
-        providerId: true,
-        model: true,
-        runtimeKind: true,
-        systemPrompt: true,
-        maxSteps: true,
-        provider: true,
-        servers: { select: { deploymentId: true } },
-        skills: { select: { installedSkillId: true } },
-        toolkits: {
-          select: {
-            toolkitId: true,
-            toolkit: {
-              select: {
-                servers: { select: { deploymentId: true } },
-                skills: { select: { installedSkillId: true } },
-              },
-            },
-          },
-        },
-        knowledgeBases: { select: { knowledgeBaseId: true } },
-        sandboxes: {
-          where: { sandbox: { workspaceId: input.workspaceId } },
-          select: {
-            sandboxId: true,
-            isDefault: true,
-            sandbox: { select: { kind: true, network: true, config: true } },
-          },
-        },
-      },
-    });
-    if (agent?.runtimeKind !== "pi-sdk") return null;
+    const plan = await planNewWorkSession(tx, input);
+    if (!plan) return null;
+    const { agent, revision, config, modelContext, sandboxId, piPackages } =
+      plan;
     if (input.modelOverride)
       await resolveAgentModelOverride(
         input.workspaceId,
@@ -325,8 +580,6 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
         agent.runtimeKind,
         tx,
       );
-    const revision = await selectNewSessionRevision(tx, agent.id);
-    const config = revision.config;
     const references = await resolveSubmittedAgentReferences(
       tx,
       {
@@ -337,107 +590,26 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
       config,
       input.references,
     );
-    const pinnedProvider =
-      agent.provider?.id === config.providerId ? agent.provider : null;
-    const modelContext =
-      pinnedProvider && config.model
-        ? resolveModelContext(pinnedProvider, config.model)
+    const reasoningEffort =
+      input.reasoningEffort && input.reasoningEffort !== "default"
+        ? input.reasoningEffort
         : null;
-    if (agent.sandboxes.length !== 1) return null;
-    const link = agent.sandboxes[0];
-    if (
-      !link ||
-      link.sandboxId !== config.sandboxTemplateId ||
-      (input.sandboxId && input.sandboxId !== link.sandboxId) ||
-      link.sandbox.kind !== "docker" ||
-      link.sandbox.network === "none" ||
-      (link.sandbox.config &&
-        typeof link.sandbox.config === "object" &&
-        !Array.isArray(link.sandbox.config) &&
-        link.sandbox.config.readOnly === true)
-    )
-      return null;
-    const sandboxId = link.sandboxId;
-    agent.providerId = config.providerId;
-    agent.model = config.model;
-    agent.systemPrompt = config.systemPrompt;
-    agent.maxSteps = config.maxSteps;
-    const pinnedPackages: NonNullable<LoadedAgentPiPackages["piPackages"]> = [];
-    const [installs, releases] = config.packages.length
-      ? await Promise.all([
-          tx.marketInstall.findMany({
-            where: {
-              id: { in: config.packages.map((pin) => pin.marketInstallId) },
-              targetWorkspaceId: input.workspaceId,
-            },
-            include: { listing: true },
-          }),
-          tx.marketRelease.findMany({
-            where: { id: { in: config.packages.map((pin) => pin.releaseId) } },
-          }),
-        ])
-      : [[], []];
-    const installsById = new Map(
-      installs.map((install) => [install.id, install]),
-    );
-    const releasesById = new Map(
-      releases.map((release) => [release.id, release]),
-    );
-    for (const pin of config.packages) {
-      const marketInstall = installsById.get(pin.marketInstallId);
-      const release = releasesById.get(pin.releaseId);
-      if (
-        marketInstall?.listing.status !== "published" ||
-        (marketInstall.status !== "ready" &&
-          marketInstall.status !== "uninstalled") ||
-        !release ||
-        release.checksum !== pin.integrity ||
-        release.listingId !== marketInstall.listingId
-      )
-        throw new Error("PI_PACKAGE_UNAVAILABLE");
-      pinnedPackages.push({
-        marketInstallId: pin.marketInstallId,
-        marketInstall,
-        releaseId: pin.releaseId,
-        release,
-      });
-    }
-    const piPackages = resolveAgentPiPackages({
-      ...agent,
-      agentRevisionId: revision.id,
-      piPackages: pinnedPackages,
-    });
-
-    const conversation = await tx.conversation.create({
-      data: {
-        agentId: agent.id,
-        agentRevisionId: revision.id,
-        legacyRevisionUnresolved: false,
-        title,
-        ...(input.reasoningEffort && input.reasoningEffort !== "default"
-          ? { reasoningEffort: input.reasoningEffort }
-          : {}),
-      },
-    });
-    if (agent.runtimeKind === "pi-sdk")
-      await tx.piSessionPackageSet.create({
-        data: {
-          conversationId: conversation.id,
-          packages: {
-            create: piPackages.map((pkg) => ({
-              marketInstallId: pkg.marketInstallId,
-              releaseId: pkg.releaseId,
-              checksum: pkg.checksum,
-              resourceMap: (installsById.get(pkg.marketInstallId)
-                ?.resourceMap ?? {}) as Prisma.InputJsonValue,
-            })),
-          },
-        },
-      });
-    await tx.conversation.update({
-      where: { id: conversation.id },
-      data: defaultConversationRuntimeSession(agent.id, conversation.id),
-    });
+    // Attachments are copied while a new workspace initializes; a prewarmed
+    // workspace is already initialized, so those turns start a fresh session.
+    const draft =
+      input.prewarmedConversationId && input.a2aActorId && !attachments.length
+        ? await claimPrewarmedConversation(tx, {
+            conversationId: input.prewarmedConversationId,
+            agentId: agent.id,
+            agentRevisionId: revision.id,
+            userId: input.a2aActorId,
+            title,
+            reasoningEffort,
+          })
+        : null;
+    const conversation =
+      draft ??
+      (await createSessionConversation(tx, plan, { title, reasoningEffort }));
     if (attachments.length && uploadedById) {
       await claimWorkAttachments(tx, {
         workspaceId: input.workspaceId,
@@ -466,7 +638,7 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
       agentId: agent.id,
       agentRevisionId: revision.id,
       legacyRevisionUnresolved: false,
-      sandboxId: null,
+      sandboxId: draft?.sandboxId ?? null,
       conversationId: conversation.id,
       a2aActorId: input.a2aActorId,
       task,

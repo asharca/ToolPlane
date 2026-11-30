@@ -293,6 +293,7 @@ export async function listComposerItems(
     db.conversation.findMany({
       where: {
         ...(await sessionScope(agent, sandbox.id)),
+        prewarmedById: null,
         ...(input.excludeConversationId
           ? { id: { not: input.excludeConversationId } }
           : {}),

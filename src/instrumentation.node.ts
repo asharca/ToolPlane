@@ -5,6 +5,7 @@ import { maintainLogs } from "@/lib/observability/maintenance";
 import { backfillChannelSenderPolicies } from "@/lib/agents/channel-sender-access";
 import { stopIdleAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
 import { reconcileVms, stopIdleVms } from "@/lib/sandboxes/vm/maintenance";
+import { reapPrewarmedConversations } from "@/lib/work/sessions";
 import { runPendingGithubResourceSyncJobs } from "@/lib/plugins/indexer";
 import { provisionOfficialPluginSource } from "@/lib/plugins/sources";
 import { runPendingAgentPluginSyncs } from "@/lib/plugins/agent-sync";
@@ -237,6 +238,7 @@ async function registerNodeOwned() {
       try {
         await stopIdleAgentConversationSandboxes();
         await stopIdleVms();
+        await reapPrewarmedConversations();
       } catch (error) {
         logSystemEvent("maintenance.sandboxes.idle_stop_failed", {
           domain: "runtime",

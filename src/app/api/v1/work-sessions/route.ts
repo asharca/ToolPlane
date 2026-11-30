@@ -72,6 +72,7 @@ export const POST = withRequestLogging(
       references?: unknown;
       reasoningEffort?: unknown;
       modelOverride?: unknown;
+      prewarmedConversationId?: unknown;
     };
     try {
       body = await req.json();
@@ -204,6 +205,10 @@ export const POST = withRequestLogging(
         modelOverride: modelOverride.data,
         workingDirectory,
         ...(attachments.length ? { uploadedById: user.id, attachments } : {}),
+        ...(typeof body.prewarmedConversationId === "string" &&
+        body.prewarmedConversationId.length <= 64
+          ? { prewarmedConversationId: body.prewarmedConversationId }
+          : {}),
       });
     } catch (error) {
       if (error instanceof AgentReferenceError)

@@ -1423,6 +1423,10 @@ model Conversation {
   modelOverride         Json?
   // Channel /resume selection; routing picks the newest of channelSelectedAt/createdAt.
   channelSelectedAt     DateTime?
+  // Set while a Work composer's prewarmed conversation waits for its first
+  // message; only that user's next Work session may claim it. Unclaimed drafts
+  // are hidden from lists and reaped with their sandbox.
+  prewarmedById         String?
   createdAt             DateTime                 @default(now())
   messages              Message[]
   workspaceAttachments  WorkspaceAttachment[]
@@ -1434,6 +1438,7 @@ model Conversation {
 
   @@index([sandboxId])
   @@index([agentId, triggerId])
+  @@index([prewarmedById, createdAt])
 }
 
 model Message {

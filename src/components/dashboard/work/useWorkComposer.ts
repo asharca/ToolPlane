@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -178,6 +179,30 @@ export function useWorkComposer({
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingTurn, setPendingTurn] = useState<PendingWorkTurn | null>(null);
   const treeActionInFlight = useRef(false);
+  // The user's first keystroke in a new session starts its sandbox; sending claims it.
+  const prewarmRef = useRef<{
+    agentId: string;
+    conversationId: string | null;
+  } | null>(null);
+  const prewarmable =
+    !selected &&
+    Boolean(agentId) &&
+    isExecutableAgentRuntimeKind(agent?.runtimeKind) &&
+    draft.length > 0;
+  useEffect(() => {
+    if (!prewarmable || prewarmRef.current?.agentId === agentId) return;
+    prewarmRef.current = { agentId, conversationId: null };
+    void apiRequest<{ conversationId?: string | null }>(
+      "/api/v1/work-sessions/prewarm",
+      { method: "POST", json: { agentId } },
+    ).then((result) => {
+      if (result.ok && prewarmRef.current?.agentId === agentId)
+        prewarmRef.current = {
+          agentId,
+          conversationId: result.data?.conversationId ?? null,
+        };
+    });
+  }, [prewarmable, agentId]);
   const defaultModelSelection =
     controlAgent?.providerId && controlAgent.model
       ? { providerId: controlAgent.providerId, model: controlAgent.model }
@@ -280,6 +305,11 @@ export function useWorkComposer({
     });
     setDraft("");
     let attachmentIds: string[] = [];
+    const prewarmed =
+      prewarmRef.current?.agentId === agentId
+        ? prewarmRef.current.conversationId
+        : null;
+    prewarmRef.current = null;
     try {
       attachmentIds = await uploadAttachments();
       const result = await apiRequest<{ workSessionId?: string }>(
@@ -299,6 +329,7 @@ export function useWorkComposer({
               : {}),
             workingDirectory,
             attachmentIds,
+            ...(prewarmed ? { prewarmedConversationId: prewarmed } : {}),
           },
         },
       );
