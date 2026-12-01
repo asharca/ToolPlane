@@ -1556,16 +1556,16 @@ describe("official Pi SDK headless session host", () => {
     const extension = join(f.workspace, "image-fixture.mjs");
     await writeFile(
       extension,
-      `export default pi=>pi.registerTool({name:'desktop_browser',label:'Image fixture',description:'Return a bounded JPEG transport fixture',parameters:{type:'object',properties:{}},async execute(){return ${JSON.stringify(result)};}});`,
+      `export default pi=>pi.registerTool({name:'browser',label:'Image fixture',description:'Return a bounded JPEG transport fixture',parameters:{type:'object',properties:{}},async execute(){return ${JSON.stringify(result)};}});`,
     );
     const events: Array<Record<string, unknown>> = [];
     const taskId = `image-transport-${randomUUID()}`;
     startTaskOutput(taskId);
-    f.behavior.tool = "desktop_browser";
+    f.behavior.tool = "browser";
     const host = await f.launch(
       {
         optionalBuiltinExtensions: [extension],
-        defaultTools: ["desktop_browser"],
+        defaultTools: ["browser"],
       },
       (event) => {
         events.push(event);
@@ -1582,13 +1582,11 @@ describe("official Pi SDK headless session host", () => {
       expect(response.success).toBe(true);
       const event = events.find(
         (entry) =>
-          entry.type === "tool_execution_end" &&
-          entry.toolName === "desktop_browser",
+          entry.type === "tool_execution_end" && entry.toolName === "browser",
       );
       expect(event).toMatchObject({ isError: false, result });
       const activity = taskOutput(taskId)?.activities.findLast(
-        (entry) =>
-          entry.type === "tool" && entry.toolName === "desktop_browser",
+        (entry) => entry.type === "tool" && entry.toolName === "browser",
       );
       expect(activity?.output).toEqual(result);
       const history = (
@@ -1601,7 +1599,7 @@ describe("official Pi SDK headless session host", () => {
         (entry) =>
           entry.type === "message" &&
           entry.message?.role === "toolResult" &&
-          entry.message.toolName === "desktop_browser",
+          entry.message.toolName === "browser",
       );
       expect(saved?.message.content).toEqual(result.content);
       expect(saved?.message.details).toEqual(result.details);

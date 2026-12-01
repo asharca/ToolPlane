@@ -179,9 +179,9 @@ export function sshTerminalSpec(raw, cwd = ".") {
   };
 }
 
-/** `desktop` exposes the guest X display; only ToolPlane KVM computers enable it. */
+/** `computer` exposes the guest X display; only ToolPlane KVM computers enable it. */
 export function createSshSandbox(raw, identity = {}, options = {}) {
-  const tools = options.desktop ? new Set([...TOOLS, "desktop"]) : TOOLS;
+  const tools = options.computer ? new Set([...TOOLS, "computer"]) : TOOLS;
   const target = validateSshTarget(raw);
   const active = new Set();
   for (const [filename, secret] of [
@@ -206,7 +206,7 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
     const timeout =
       tool === "shell_exec" || tool === "process_exec"
         ? (args.timeoutMs ?? 30000)
-        : tool === "desktop"
+        : tool === "computer"
           ? 120000
           : 30000;
     if (
@@ -283,7 +283,7 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
       if (!tools.has(tool)) return null;
       try {
         const response = await request(tool, args, env);
-        if (tool === "desktop") return desktopResult(response.result);
+        if (tool === "computer") return computerResult(response.result);
         const result =
           tool === "sandbox_info"
             ? { ...response.result, ...identity }
@@ -313,7 +313,7 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
 }
 
 /** A fresh screenshot stands alone as one image block, as the session UI renders it. */
-function desktopResult(result) {
+function computerResult(result) {
   if (typeof result.error === "string")
     return { content: [{ type: "text", text: result.error }], isError: true };
   return {

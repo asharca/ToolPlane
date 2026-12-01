@@ -111,7 +111,7 @@ export async function callSandboxTool(
   // Agent input waits while a person drives the computer's screen.
   if (
     sandbox.kind === "vm" &&
-    name === "desktop" &&
+    name === "computer" &&
     args.action !== "screenshot"
   ) {
     const deadline = Date.now() + USER_CONTROL_WAIT_MS;

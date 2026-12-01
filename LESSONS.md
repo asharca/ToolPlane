@@ -104,6 +104,15 @@
 - **终端断开补充（2026-11-27）**：关闭整个浏览器标签页十秒后，从无终端的列表页删除 VM 仍返回 `active_access`。流代理仅在下游读取完成或取消时释放访问，无法覆盖无人再读取的终端响应。部署和会话代理统一绑定入站 `Request.signal`，中断时释放访问并取消上游 reader。回归在上游读取尚未返回时中止请求，检查访问计数、取消和鉴权定时器清理；在线验收比较连接前、连接中、断开后的计数。
 - **cloud-init 就绪补充（2026-11-29）**：首台带数据盘的新电脑在 SSH 已可连、`/home` 已挂载的情况下仍报 `VM_BOOT_TIMEOUT`。原因是开机就绪改为等待 `cloud-init status --wait`，而 user-data 里早已存在的 `ssh_genkeytypes: []` 不符合 cloud-init schema，状态为 `degraded done`、退出码 2；此前只探测 SSH，问题一直被掩盖。现在 `ssh_genkeytypes` 改为 `["ed25519"]`，就绪检查把退出码 2 视为已完成，再单独核对 `/home` 挂载。旧电脑重建时会沿用原 seed，仍为 degraded，但可以正常启动。下次改 cloud-init 后，在真实 guest 里运行 `sudo cloud-init schema --system`，并确认 `cloud-init status` 的退出码，不能只看 SSH 是否可连。见 [`config.ts`](src/lib/sandboxes/vm/config.ts) 的 `cloudInit` 和 [`lifecycle.ts`](src/lib/sandboxes/vm/lifecycle.ts) 的 `waitForCloudInit`。
 
+### TP-L072：同形状的屏幕工具不能指向不同屏幕，靠提示词区分会选错
+
+**规则**：给模型的工具里，按坐标操作整块屏幕的工具每个目标只能有一个，名字要直接说明目标。截图能否到达模型，要按模型的实际输入能力实测，不能只看界面里有没有显示截图。
+
+- **错误与原因（2026-12-01，用户反馈截到的不是专属电脑屏幕）**：会话沙箱的 `desktop_computer` 与电脑的 MCP `desktop` 参数几乎相同，模型看到的电脑工具名是 `mcp__sN_tM__desktop`，`desktop_computer` 光看名字反倒更像“电脑”。模型拿它去截专属电脑，截到的是会话沙箱的浏览器桌面。补了提示词后用户仍判断不可靠，最终删除 `desktop_computer`，把网页能力补进浏览器工具并改名为 `browser`，电脑工具改名为 `computer`。同一轮排查还发现 Pi 模型配置把所有模型都声明为只接收文本，截图虽然显示在对话里，模型却从未收到。
+- **下次怎么验证**：新增屏幕类工具时，列出同一会话里所有能截图或按坐标操作的工具及其目标，确认每个目标只有一个；用支持图片输入的模型跑一轮真实 Work，确认它能描述截图内容，并用只接收文本的模型确认提示词会说明看不到截图。
+- **约束层（结构）**：会话沙箱只注册 [`pi-desktop-tools.mjs`](scripts/pi-desktop-tools.mjs) 的 `browser`／`desktop_request_takeover`；`computer` 只出现在 `vm` 沙箱的 [`sandbox-tool-catalog.mjs`](scripts/sandbox-tool-catalog.mjs)。模型输入能力由 [`model.ts`](src/lib/agents/model.ts) 的 `modelImageInputSupported` 决定，并经 `buildPiModelsConfig` 传给 Pi。
+- **确认日期**：2026-12-01。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文

@@ -8,7 +8,7 @@ export const SANDBOX_MCP_TOOLS = [
   "shell_exec",
   "process_exec",
   // KVM computers only: their catalog is the only one that lists it.
-  "desktop",
+  "computer",
 ] as const;
 export type SandboxMcpTool = (typeof SANDBOX_MCP_TOOLS)[number];
 export const SANDBOX_MCP_READ_TOOLS: SandboxMcpTool[] = [

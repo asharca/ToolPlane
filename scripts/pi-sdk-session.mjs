@@ -758,6 +758,7 @@ const nativeUi = createNativeUi({
 // Present only in sandboxes built from the ToolPlane desktop image.
 const desktopTools = createDesktopTools({
   requestTakeover: (request) => nativeUi.takeover(request),
+  cwd,
 });
 const settingsManager = sdk.SettingsManager.inMemory({
   defaultTools: config.defaultTools,
@@ -1062,15 +1063,13 @@ function toolPayload(value, toolName) {
   if (value === undefined) return undefined;
   const text =
     typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  // Keep a single desktop screenshot (the session desktop's tools, or a KVM
-  // computer's MCP `desktop` tool) within the bound below as its native image
+  // Keep a single screenshot (the session browser's, or a KVM computer's MCP
+  // `computer` tool) within the bound below as its native image
   // block for realtime UI and persisted tool history, not base64 text cut in half
   // by the ordinary textual-output budget.
   const image = value?.content?.[0];
   if (
-    /^(desktop_browser|desktop_computer|mcp__s\d+_t\d+__desktop)$/.test(
-      toolName,
-    ) &&
+    /^(browser|mcp__s\d+_t\d+__computer)$/.test(toolName) &&
     text.length <= 206_000 &&
     value.content.length === 1 &&
     image?.type === "image" &&

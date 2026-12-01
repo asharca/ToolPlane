@@ -81,8 +81,8 @@ export function agentOptionalBuiltinTool(name: string) {
 
 /**
  * Retired optional tools: historical revisions still list them, but they no
- * longer load. The headless `browser` became the desktop image's
- * `desktop_browser`, which the environment image provides.
+ * longer load. The headless `browser` option is gone; the desktop image now
+ * provides a `browser` tool that drives its visible Chromium.
  */
 export const RETIRED_OPTIONAL_BUILTIN_TOOLS: readonly string[] = ["browser"];
 

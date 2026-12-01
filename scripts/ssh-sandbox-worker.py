@@ -382,7 +382,7 @@ def dispatch(request, disconnect_fd=None):
         return {"kind": "ssh", "root": root, "workspace": root, "workspacePath": root, "platform": platform.system().lower(), "arch": platform.machine(), "shellFamily": "posix", "shell": "/bin/sh", "capabilities": {"shell": True, "files": True, "process": True, "pty": True, "screen": False}, "securityBoundary": "ssh-account-not-workspace"}
     if tool in ("shell_exec", "process_exec"):
         return run_process(root, tool, args, request.get("env", {}), disconnect_fd)
-    if tool == "desktop":
+    if tool == "computer":
         return desktop(args)
     if tool not in ("read_file", "write_file", "download_file", "delete_file", "list_dir"):
         raise ValueError("Unknown tool")

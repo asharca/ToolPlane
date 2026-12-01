@@ -383,13 +383,12 @@ function safeValue(
   if (value === undefined) return undefined;
   const data = sanitizeLog(value, secrets).data;
   const text = JSON.stringify(data);
-  // Keep only a desktop tool's single, bounded JPEG screenshot intact (the
-  // session desktop's tools or a KVM computer's MCP `desktop` tool); ordinary
+  // Keep only a screen tool's single, bounded JPEG screenshot intact (the
+  // session browser, or a KVM computer's MCP `computer` tool); ordinary
   // logs and untrusted oversized tool values retain the existing 2 KiB budget.
   const imageResult =
-    /^(desktop_browser|desktop_computer|mcp__s\d+_t\d+__desktop)$/.test(
-      toolName ?? "",
-    ) && text.length <= 206_000
+    /^(browser|mcp__s\d+_t\d+__computer)$/.test(toolName ?? "") &&
+    text.length <= 206_000
       ? typeof data === "string"
         ? parseImageResult(data)
         : data

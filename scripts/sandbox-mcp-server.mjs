@@ -70,7 +70,7 @@ const SSH =
     ? createSshSandbox(
         JSON.parse(process.env.SANDBOX_SSH_CONFIG || "{}"),
         { id: SANDBOX_ID, name: NAME },
-        { desktop: process.env.SANDBOX_KIND === "vm" },
+        { computer: process.env.SANDBOX_KIND === "vm" },
       )
     : null;
 const WORKSPACE_ROOT = "/workspace";

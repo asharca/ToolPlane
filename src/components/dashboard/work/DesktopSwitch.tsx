@@ -30,10 +30,7 @@ export type AgentDesktopControl = {
 };
 
 /** Pi tools that drive the desktop image's screen. */
-const DESKTOP_TOOL_NAMES: readonly string[] = [
-  "desktop_browser",
-  "desktop_computer",
-];
+const DESKTOP_TOOL_NAMES: readonly string[] = ["browser"];
 
 export type DesktopActivity = {
   /** The running turn has used the desktop; stays on between tool calls. */

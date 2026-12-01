@@ -130,10 +130,10 @@ export const TOOLS = [
 ];
 
 /** Computer use on a KVM computer's own X display (`:1`), not any other desktop. */
-export const DESKTOP_TOOL = {
-  name: "desktop",
+export const COMPUTER_TOOL = {
+  name: "computer",
   description:
-    'See and operate this computer\'s graphical desktop (X display :1). The user watches it live in the dedicated computer panel and can take over. Screenshots are scaled to at most 1280 px wide; coordinates are pixels in the latest screenshot, from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "super"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. While the user controls the screen, input actions wait until they hand it back; take a fresh screenshot afterwards. Start GUI programs from shell_exec with DISPLAY=:1.',
+    'See and operate this dedicated computer\'s graphical desktop (X display :1), the screen the user watches in the dedicated computer panel and can take over. Screenshots are scaled to at most 1280 px wide; coordinates are pixels in the latest screenshot, from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "super"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. While the user controls the screen, input actions wait until they hand it back; take a fresh screenshot afterwards. Start GUI programs from shell_exec with DISPLAY=:1.',
   inputSchema: {
     type: "object",
     properties: {
@@ -169,7 +169,7 @@ export const DESKTOP_TOOL = {
   },
 };
 
-/** The live catalog of one sandbox kind; only KVM computers have a desktop tool. */
+/** The live catalog of one sandbox kind; only KVM computers have a computer tool. */
 export function sandboxToolCatalog(kind) {
-  return kind === "vm" ? [...TOOLS, DESKTOP_TOOL] : TOOLS;
+  return kind === "vm" ? [...TOOLS, COMPUTER_TOOL] : TOOLS;
 }

@@ -88,12 +88,10 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       fonts-noto-color-emoji \
-      imagemagick \
       openbox \
       tigervnc-standalone-server \
       tini \
-      x11-xserver-utils \
-      xdotool; \
+      x11-xserver-utils; \
     rm -rf /var/lib/apt/lists/*
 COPY --chmod=755 scripts/sandbox-desktop-entrypoint.sh /usr/local/bin/toolplane-desktop
 ENV TOOLPLANE_DESKTOP_DISPLAY=:1 \
