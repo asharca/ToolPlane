@@ -163,6 +163,7 @@ async function readCached(directory: string, imageId: string) {
   )
     throw new Error("PI_SDK_CACHE_METADATA_MISMATCH");
   const before = await identity(path);
+  if (!before.size) throw new Error("PI_SDK_ARTIFACT_TRUNCATED");
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(
     /* turbopackIgnore: true */ path,
@@ -318,6 +319,8 @@ async function prepare() {
         throw error;
       }
       guard();
+      // A transport that drops the stream still exits 0; never cache an empty archive.
+      if (!size) throw new Error("PI_SDK_ARTIFACT_TRUNCATED");
       const sha256 = hash.digest("hex");
       await writeFile(
         /* turbopackIgnore: true */ join(stage, "artifact.json"),

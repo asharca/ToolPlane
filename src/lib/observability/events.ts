@@ -305,10 +305,12 @@ async function persistEvent(entry: LogEntry): Promise<void> {
     : undefined;
   const tokenId = entryTokenId ?? contextTokenId;
   const vmFailure =
-    entry.domain === "runtime" &&
-    ["runtime.vm.provision_failed", "runtime.vm.lifecycle_failed"].includes(
-      entry.eventName,
-    );
+    (entry.domain === "runtime" &&
+      ["runtime.vm.provision_failed", "runtime.vm.lifecycle_failed"].includes(
+        entry.eventName,
+      )) ||
+    (entry.domain === "agent" &&
+      entry.eventName === "agent.computer.unavailable");
   const attributeData = vmFailure
     ? (vmDiagnostic.safeParse(attributes).data ?? {})
     : validatedA2a
