@@ -62,10 +62,9 @@ export type SpawnSpec =
       kind: "sandbox";
       name: string;
       sandboxId: string;
-      sandboxKind: "docker" | "connector" | "ssh";
+      sandboxKind: "docker" | "connector" | "ssh" | "vm";
       image?: string;
       volumeName?: string;
-      resourceLimits?: SandboxResourceLimits;
       network: McpNetwork;
       env: Record<string, string>;
       connector?: SandboxConnectorConfig;
@@ -378,10 +377,9 @@ function readCfg(installCfg: unknown): {
 
 function readSandboxCfg(installCfg: unknown): {
   sandboxId: string;
-  kind: "docker" | "connector" | "ssh";
+  kind: "docker" | "connector" | "ssh" | "vm";
   image?: string;
   volumeName?: string;
-  resourceLimits?: SandboxResourceLimits;
   network: McpNetwork;
   env: Record<string, string>;
   connector?: SandboxConnectorConfig;
@@ -392,7 +390,6 @@ function readSandboxCfg(installCfg: unknown): {
     kind?: string;
     image?: string;
     volumeName?: string;
-    resourceLimits?: SandboxResourceLimits;
     network?: string;
     env?: Record<string, string>;
     allowSudo?: boolean;
@@ -402,8 +399,8 @@ function readSandboxCfg(installCfg: unknown): {
   const connector = connectorFromConfig(installCfg);
   // SSH credentials live in SandboxSshServer and are loaded at launch.
   const kind =
-    c.kind === "ssh"
-      ? "ssh"
+    c.kind === "ssh" || c.kind === "vm"
+      ? c.kind
       : c.kind === "connector" && connector
         ? "connector"
         : "docker";
@@ -412,7 +409,6 @@ function readSandboxCfg(installCfg: unknown): {
     kind,
     image: c.image,
     volumeName: c.volumeName,
-    resourceLimits: c.resourceLimits,
     network: c.network === "none" ? "none" : "isolated",
     env: c.env ?? {},
     connector: connector ?? undefined,
@@ -464,7 +460,6 @@ export function resolveSpawnSpec(
       env: cfg.env,
       ...(cfg.image ? { image: cfg.image } : {}),
       ...(cfg.volumeName ? { volumeName: cfg.volumeName } : {}),
-      ...(cfg.resourceLimits ? { resourceLimits: cfg.resourceLimits } : {}),
       ...(cfg.connector ? { connector: cfg.connector } : {}),
       ...(cfg.allowSudo ? { allowSudo: true } : {}),
     };

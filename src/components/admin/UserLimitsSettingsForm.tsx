@@ -23,6 +23,8 @@ type Props = {
   user?: {
     id: string;
     overrides: { [K in keyof UserLimits]: UserLimits[K] | null };
+    /** Platform admins ignore workspace and Agent counts; storage still applies. */
+    countLimitsExempt: boolean;
   };
 };
 
@@ -44,7 +46,15 @@ export function UserLimitsSettingsForm({ defaults, user }: Props) {
   return (
     <AdminPanel
       title={t(user ? "userLimitOverrides" : "userLimitDefaults")}
-      description={user ? t("userLimitInherit") : undefined}
+      description={
+        user
+          ? t(
+              user.countLimitsExempt
+                ? "userLimitAdminExempt"
+                : "userLimitInherit",
+            )
+          : undefined
+      }
       actions={
         !user && (
           <AdminBadge
@@ -91,6 +101,20 @@ export function UserLimitsSettingsForm({ defaults, user }: Props) {
             disabled={pending}
             defaultValue={String(values.maxOwnedWorkspaces ?? "")}
             placeholder={user ? String(defaults.maxOwnedWorkspaces) : undefined}
+          />
+          <Input
+            name="maxAgentsPerWorkspace"
+            label={t("userAgentLimit")}
+            type="number"
+            min={USER_LIMIT_RANGES.maxAgentsPerWorkspace[0]}
+            max={USER_LIMIT_RANGES.maxAgentsPerWorkspace[1]}
+            step={1}
+            required={!user}
+            disabled={pending}
+            defaultValue={String(values.maxAgentsPerWorkspace ?? "")}
+            placeholder={
+              user ? String(defaults.maxAgentsPerWorkspace) : undefined
+            }
           />
         </div>
         <div className="flex flex-wrap gap-2">

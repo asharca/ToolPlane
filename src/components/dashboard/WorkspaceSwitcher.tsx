@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { ButtonLink } from "@/components/motion/button/base";
 import {
@@ -11,10 +11,8 @@ import {
   MorphPopoverTrigger,
 } from "@/components/motion/popover-morph";
 import { Tooltip } from "@/components/motion/tooltip";
-import {
-  CreateWorkspaceForm,
-  type WorkspaceCreationQuota,
-} from "./WorkspaceForms";
+import { CreateWorkspaceForm } from "./WorkspaceForms";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 import {
   workspaceInitials,
   workspaceSwitchHref,
@@ -32,7 +30,7 @@ export function WorkspaceSwitcher({
   workspaceName: string;
   userLabel: string;
   workspaces: WorkspaceSummary[];
-  quota: WorkspaceCreationQuota;
+  quota: QuotaView;
   isAdmin?: boolean;
   compact?: boolean;
 }) {
@@ -41,7 +39,9 @@ export function WorkspaceSwitcher({
   const pathname = usePathname() ?? "";
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState(false);
-  const atLimit = quota.ownedWorkspaces >= quota.maxOwnedWorkspaces;
+  const limit = quota.limit;
+  const atLimit = limit !== null && quota.used >= limit;
+  const limitReasonId = useId();
   return (
     <MorphPopover
       open={open}
@@ -123,20 +123,31 @@ export function WorkspaceSwitcher({
               <CreateWorkspaceForm autoFocus quota={quota} />
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={atLimit}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground outline-none transition-colors enabled:hover:bg-muted/60 focus-visible:bg-muted/60 disabled:opacity-60"
-              onClick={() => setCreating(true)}
-            >
-              <Plus className="size-3.5 text-muted-foreground" />
-              {t("createWorkspace")}
+            <>
+              <button
+                type="button"
+                disabled={atLimit}
+                aria-describedby={atLimit ? limitReasonId : undefined}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground outline-none transition-colors enabled:hover:bg-muted/60 focus-visible:bg-muted/60 disabled:opacity-60"
+                onClick={() => setCreating(true)}
+              >
+                <Plus className="size-3.5 text-muted-foreground" />
+                {t("createWorkspace")}
+                {limit !== null && (
+                  <span className="ml-auto tabular-nums text-muted-foreground">
+                    {quota.used}/{limit}
+                  </span>
+                )}
+              </button>
               {atLimit && (
-                <span className="ml-auto tabular-nums">
-                  {quota.ownedWorkspaces} / {quota.maxOwnedWorkspaces}
-                </span>
+                <p
+                  id={limitReasonId}
+                  className="px-2.5 pb-1.5 text-[10px] leading-4 text-muted-foreground"
+                >
+                  {managementT("workspaceLimitReached", { limit })}
+                </p>
               )}
-            </button>
+            </>
           )}
         </div>
       </MorphPopoverContent>

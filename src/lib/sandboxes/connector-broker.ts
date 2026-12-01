@@ -13,6 +13,14 @@ import {
   openDesktopStream,
   setDesktopUserControl,
 } from "./desktop";
+import { observeWorkspaceStreamRevocation } from "@/lib/workspace/access-stream";
+import { beginAgentConversationSandboxAccess } from "./activity";
+import {
+  openVmScreenStream,
+  vmViewerStillAuthorized,
+  type VmScreenViewer,
+} from "./vm/screen";
+import { VmScreenInput } from "./vm/screen-input";
 
 const DEFAULT_CONNECTOR_WS_PORT = 9321;
 const DEFAULT_CONNECTOR_WS_BIND = "0.0.0.0";
@@ -73,9 +81,12 @@ type TerminalSession = {
   streams: Set<ServerResponse>;
 };
 
-type ScreenSession = {
+type LocalScreenSource =
+  | { kind: "docker"; desktopPort: number }
+  | { kind: "vm"; vm: VmScreenViewer };
+
+type ScreenSession = (LocalScreenSource | { kind: "connector" }) & {
   id: string;
-  kind: "connector" | "docker";
   sandboxId: string;
   displayId: string;
   ticket: string;
@@ -83,7 +94,8 @@ type ScreenSession = {
   timer: ReturnType<typeof setTimeout>;
   source?: WebSocket;
   viewer?: WebSocket;
-  desktopPort?: number;
+  endViewerAccess?: () => void;
+  vmCleanup?: Promise<void>;
   child?: ChildProcess;
   control?: boolean;
   controlTimer?: NodeJS.Timeout;
@@ -294,7 +306,8 @@ function closeScreenSession(session: ScreenSession, reason: string) {
   s.screenTickets.delete(session.ticket);
   clearTimeout(session.timer);
   clearInterval(session.controlTimer);
-  if (session.control) {
+  session.endViewerAccess?.();
+  if (session.kind === "docker" && session.control) {
     session.control = false;
     session.controlCleanup = setDesktopUserControl(
       session.sandboxId,
@@ -517,17 +530,75 @@ function attachScreenSocket(
   }
 }
 
-function attachDockerScreenViewer(session: ScreenSession, ws: WebSocket) {
+async function openAuthorizedVmScreen(
+  session: ScreenSession,
+  viewer: VmScreenViewer,
+) {
+  const release = beginAgentConversationSandboxAccess(session.sandboxId);
+  const controller = new AbortController();
+  const revoke = () => closeScreenSession(session, "screen access ended");
+  const unsubscribe = observeWorkspaceStreamRevocation(
+    viewer.workspaceId,
+    viewer.userId,
+    revoke,
+  );
+  let checking = false;
+  const check = async () => {
+    if (checking || controller.signal.aborted) return;
+    checking = true;
+    try {
+      if (!(await vmViewerStillAuthorized(viewer))) revoke();
+    } catch {
+      revoke();
+    } finally {
+      checking = false;
+    }
+  };
+  const timer = setInterval(() => {
+    void check();
+  }, 5000);
+  timer.unref();
+  session.endViewerAccess = () => {
+    controller.abort();
+    clearInterval(timer);
+    unsubscribe();
+    release();
+  };
+  const opening = check().then(() => {
+    controller.signal.throwIfAborted();
+    return openVmScreenStream(viewer, controller.signal);
+  });
+  session.vmCleanup = opening.then(
+    (stream) => stream.cleaned,
+    () => {},
+  );
+  return (await opening).child;
+}
+
+async function attachLocalScreenViewer(
+  session: ScreenSession & LocalScreenSource,
+  ws: WebSocket,
+) {
   session.viewer = ws;
   ws.once("close", () =>
     closeScreenSession(session, "screen viewer disconnected"),
   );
   ws.once("error", () => closeScreenSession(session, "screen viewer failed"));
   try {
-    const child = openDesktopStream(
-      session.sandboxId,
-      session.desktopPort ?? 0,
-    );
+    const child =
+      session.kind === "vm"
+        ? await openAuthorizedVmScreen(session, session.vm)
+        : openDesktopStream(session.sandboxId, session.desktopPort);
+    if (state().screenSessions.get(session.id) !== session) {
+      // A revoke during setup can win before the OS reports a spawn failure.
+      child.once("error", () => {});
+      child.kill("SIGKILL");
+      return;
+    }
+    const input =
+      session.kind === "vm"
+        ? new VmScreenInput(MAX_SCREEN_RELAY_BUFFER, MAX_SCREEN_RELAY_MESSAGES)
+        : undefined;
     session.child = child;
     child.once("error", () =>
       closeScreenSession(session, "screen source failed"),
@@ -541,10 +612,30 @@ function attachDockerScreenViewer(session: ScreenSession, ws: WebSocket) {
     child.stdout?.once("error", () =>
       closeScreenSession(session, "screen source failed"),
     );
-    child.stdout?.on("data", (data: Buffer) =>
-      relayScreenData(session, "source", data, true),
-    );
+    child.stdout?.on("data", (data: Buffer) => {
+      if (input && !input.acceptsServerBanner(data)) {
+        closeScreenSession(session, "unsupported screen protocol");
+        return;
+      }
+      relayScreenData(session, "source", data, true);
+    });
+    let pendingWrites = 0;
+    const writeVmInput = (message: Buffer) => {
+      const stdin = child.stdin;
+      if (
+        !stdin?.writable ||
+        pendingWrites >= MAX_SCREEN_RELAY_MESSAGES ||
+        stdin.writableLength + message.length > MAX_SCREEN_RELAY_BUFFER
+      ) {
+        throw new Error("Screen relay buffer exceeded");
+      }
+      pendingWrites++;
+      stdin.write(message, () => {
+        pendingWrites--;
+      });
+    };
     ws.on("message", (raw, isBinary) => {
+      if (state().screenSessions.get(session.id) !== session) return;
       if (!isBinary) {
         closeScreenSession(session, "screen relay requires binary messages");
         return;
@@ -557,7 +648,16 @@ function attachDockerScreenViewer(session: ScreenSession, ws: WebSocket) {
         closeScreenSession(session, "screen relay buffer exceeded");
         return;
       }
-      child.stdin.write(data);
+      const stdin = child.stdin;
+      if (input) {
+        try {
+          input.accept(data, !!session.control, writeVmInput);
+        } catch {
+          closeScreenSession(session, "invalid screen input");
+        }
+      } else {
+        stdin.write(data);
+      }
     });
     clearTimeout(session.timer);
   } catch {
@@ -620,7 +720,7 @@ async function handleScreenSourceUpgrade(
 ) {
   const s = state();
   const session = s.screenSessions.get(sessionId);
-  if (!session || session.kind === "docker") {
+  if (session?.kind !== "connector") {
     rejectUpgrade(socket, "401 Unauthorized");
     return;
   }
@@ -671,8 +771,8 @@ function handleScreenViewerUpgrade(
   }
   s.screenTickets.delete(ticket);
   s.wss?.handleUpgrade(req, socket, head, (ws) => {
-    if (session.kind === "docker") attachDockerScreenViewer(session, ws);
-    else attachScreenSocket(session, "viewer", ws);
+    if (session.kind === "connector") attachScreenSocket(session, "viewer", ws);
+    else void attachLocalScreenViewer(session, ws);
   });
 }
 
@@ -1044,6 +1144,32 @@ export async function createDockerScreenSession(
   ) {
     throw new Error("screen unavailable");
   }
+  return createLocalScreenSession(
+    { kind: "docker", desktopPort: desktop.port },
+    sandboxId,
+    displayId,
+    serverUrl,
+  );
+}
+
+export function createVmScreenSession(
+  viewer: VmScreenViewer,
+  serverUrl: string,
+) {
+  return createLocalScreenSession(
+    { kind: "vm", vm: viewer },
+    viewer.id,
+    "vm",
+    serverUrl,
+  );
+}
+
+async function createLocalScreenSession(
+  source: LocalScreenSource,
+  sandboxId: string,
+  displayId: string,
+  serverUrl: string,
+) {
   await ensureConnectorBroker();
   const s = state();
   for (const existing of s.screenSessions.values()) {
@@ -1057,10 +1183,9 @@ export async function createDockerScreenSession(
   const viewerUrl = connectorScreenViewerUrl(serverUrl, ticket);
   const session: ScreenSession = {
     id,
-    kind: "docker",
+    ...source,
     sandboxId,
     displayId,
-    desktopPort: desktop.port,
     ticket,
     expiresAt,
     timer: setTimeout(() => {
@@ -1084,9 +1209,19 @@ export async function setScreenSessionControl(
   sessionId: string,
   sandboxId: string,
   control: boolean,
+  userId: string,
 ): Promise<boolean> {
   const session = state().screenSessions.get(sessionId);
   if (!session || session.sandboxId !== sandboxId) return false;
+  if (session.kind === "vm") {
+    if (
+      session.vm.userId !== userId ||
+      session.viewer?.readyState !== WebSocket.OPEN
+    )
+      return false;
+    session.control = control;
+    return true;
+  }
   if (session.kind !== "docker") return true;
   clearInterval(session.controlTimer);
   session.controlTimer = undefined;
@@ -1110,6 +1245,19 @@ export async function setScreenSessionControl(
     throw error;
   }
   return state().screenSessions.get(sessionId) === session;
+}
+
+/** A person is driving this KVM computer's screen through an open viewer. */
+export function vmScreenUserControlled(sandboxId: string): boolean {
+  for (const session of state().screenSessions.values())
+    if (
+      session.kind === "vm" &&
+      session.sandboxId === sandboxId &&
+      session.control &&
+      session.viewer?.readyState === WebSocket.OPEN
+    )
+      return true;
+  return false;
 }
 
 export function connectorStatus(sandboxId: string): {
@@ -1200,7 +1348,12 @@ export async function shutdownConnectorBroker(): Promise<void> {
   const screenSessions = [...s.screenSessions.values()];
   for (const session of screenSessions)
     closeScreenSession(session, "connector broker stopped");
-  await Promise.all(screenSessions.map((session) => session.controlCleanup));
+  await Promise.all(
+    screenSessions.flatMap((session) => [
+      session.controlCleanup,
+      session.vmCleanup,
+    ]),
+  );
   const server = s.server;
   if (server?.listening) {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -24,6 +24,11 @@ import {
   BudgetWarningSchema,
   type BudgetWarning,
 } from "@/lib/agents/budget-warning";
+import {
+  TODO_LIST_PART,
+  parseTodoBlockItems,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,6 +54,7 @@ function completedOutput(
   let reasoningSequence = 0;
   let runtimeSequence = 0;
   let budgetWarning: BudgetWarning | undefined;
+  let todos: TodoBlockItem[] | undefined;
   let timing: Pick<
     WorkOutputSnapshot,
     "startedAt" | "runtimeKind" | "modelName"
@@ -61,6 +67,10 @@ function completedOutput(
       if (value.type === BUDGET_WARNING_PART) {
         const parsed = BudgetWarningSchema.safeParse(value.data);
         if (parsed.success) budgetWarning = parsed.data;
+      }
+      if (value.type === TODO_LIST_PART) {
+        const parsed = parseTodoBlockItems(value.data);
+        if (parsed?.length) todos = parsed;
       }
       if (value.type === STREAM_RULE_TRIGGER_PART) {
         const trigger = StreamRuleTriggerSchema.safeParse(value.data);
@@ -166,6 +176,7 @@ function completedOutput(
   return {
     text: text.join("\n\n"),
     activities,
+    ...(todos?.length ? { todos } : {}),
     ...(streamRuleTriggers.length ? { streamRuleTriggers } : {}),
     active: false,
     done: true,

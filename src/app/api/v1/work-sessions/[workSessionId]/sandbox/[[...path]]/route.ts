@@ -4,9 +4,15 @@ import { resolveRequestUser } from "@/lib/auth/request-user";
 import { db } from "@/lib/db";
 import { livePort } from "@/lib/process/supervisor";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
-import { proxyConversationWorkspace } from "@/lib/agents/conversation-workspace-proxy";
+import {
+  proxyConversationWorkspace,
+  wakeConversationWorkspace,
+} from "@/lib/agents/conversation-workspace-proxy";
 import { resolvePinnedAgent } from "@/lib/agents/revisions";
-import { serveHistoricalSandboxFiles } from "@/lib/agents/historical-sandbox";
+import {
+  archivedSandbox,
+  serveHistoricalSandboxFiles,
+} from "@/lib/agents/historical-sandbox";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,6 +47,7 @@ async function proxy(req: Request, { params }: Params) {
       req,
       path,
       work.conversation.sandbox ?? work.sandbox,
+      work.conversationId,
     );
   try {
     await resolvePinnedAgent(work.agent, work.agentRevisionId);
@@ -50,6 +57,19 @@ async function proxy(req: Request, { params }: Params) {
       { status: 403 },
     );
   }
+  if (archivedSandbox(work.conversation.sandbox))
+    return serveHistoricalSandboxFiles(
+      req,
+      path,
+      work.conversation.sandbox,
+      work.conversationId,
+    );
+  if (path.length === 1 && path[0] === "wake")
+    return wakeConversationWorkspace(req, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      conversationId: work.conversationId,
+    });
   return proxyConversationWorkspace(req, path, async () => {
     const current = await db.workSession.findFirst({
       where: {
@@ -73,6 +93,7 @@ async function proxy(req: Request, { params }: Params) {
     });
     if (
       !mapping ||
+      mapping.readOnly ||
       (current.sandboxId && current.sandboxId !== mapping.sandboxId)
     )
       return null;

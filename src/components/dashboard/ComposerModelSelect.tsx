@@ -36,7 +36,7 @@ export function ComposerModelSelect({
     ? `${provider?.name ?? ""}${provider ? " · " : ""}${selection.model}`
     : t("choose");
   return (
-    <div className="flex min-w-0 items-center gap-1">
+    <div className="flex min-w-0 shrink items-center gap-1">
       <ModelPicker
         providers={providers}
         value={selection}
@@ -47,6 +47,7 @@ export function ComposerModelSelect({
             layout="compact"
             label={label}
             aria-label={selection ? `${t("choose")}: ${label}` : t("choose")}
+            className="max-w-[min(14rem,36vw)]"
             icon={
               overridden ? (
                 <span className="size-1.5 rounded-full bg-primary" />

@@ -8,7 +8,6 @@ import {
   sandboxExecutionBusy,
   withSandboxExecutionLease,
   serializeSandboxStep,
-  withSandboxSessionLease,
 } from "@/lib/agents/sandbox-execution-gate";
 
 describe("native A2A execution credentials and sandbox serialization", () => {
@@ -69,50 +68,20 @@ describe("native A2A execution credentials and sandbox serialization", () => {
     ).rejects.toThrow();
     await withSandboxExecutionLease("sandbox", async () => undefined);
   });
-  it("runs different sessions of one sandbox concurrently but keeps each session and maintenance exclusive", async () => {
-    const { promise: blocked, resolve: release } =
-      Promise.withResolvers<void>();
-    const first = withSandboxSessionLease("shared", "conversation-a", () =>
-      withSandboxSessionLease("shared", "conversation-a", () => blocked),
-    );
-    const second = withSandboxSessionLease("shared", "conversation-b", () =>
-      withSandboxSessionLease("shared", "conversation-b", () => blocked),
-    );
-    expect(() =>
-      withSandboxSessionLease(
-        "shared",
-        "conversation-a",
-        async () => undefined,
-      ),
-    ).toThrow();
-    expect(() =>
-      withSandboxExecutionLease("shared", async () => undefined),
-    ).toThrow();
-    release();
+  it("admits two session sandboxes independently while each lease excludes maintenance", async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const first = withSandboxExecutionLease("conversation-a", () => promise);
+    const second = withSandboxExecutionLease("conversation-b", () => promise);
+    for (const id of ["conversation-a", "conversation-b"]) {
+      expect(sandboxExecutionBusy(id)).toBe(true);
+      expect(() =>
+        withSandboxExecutionLease(id, async () => undefined),
+      ).toThrow();
+    }
+    resolve();
     await Promise.all([first, second]);
-    expect(sandboxExecutionBusy("shared")).toBe(false);
-
-    const { promise: held, resolve: finish } = Promise.withResolvers<void>();
-    const upgraded = withSandboxSessionLease("shared", "conversation-a", () =>
-      withSandboxExecutionLease("shared", () => held),
-    );
-    expect(() =>
-      withSandboxSessionLease(
-        "shared",
-        "conversation-b",
-        async () => undefined,
-      ),
-    ).toThrow();
-    finish();
-    await upgraded;
-    await withSandboxExecutionLease("shared", () =>
-      withSandboxSessionLease(
-        "shared",
-        "conversation-b",
-        async () => undefined,
-      ),
-    );
-    expect(sandboxExecutionBusy("shared")).toBe(false);
+    expect(sandboxExecutionBusy("conversation-a")).toBe(false);
+    expect(sandboxExecutionBusy("conversation-b")).toBe(false);
   });
   it("runs per-sandbox steps in order and keeps the queue after a failure", async () => {
     const order: string[] = [];

@@ -26,6 +26,8 @@ export type AdminWorkspaceAccess = {
   workspace: { id: string; slug: string; name: string; status: string };
   role: WorkspaceRole;
   permissions: WorkspacePermissionState[];
+  /** Non-retired Agents; the owner's per-workspace limit counts these. */
+  agentCount: number;
 };
 
 export async function listUserWorkspaceAccess(
@@ -48,14 +50,16 @@ export async function listUserWorkspaceAccess(
           revokedPermissions: true,
         },
       },
+      _count: { select: { agents: { where: { retiredAt: null } } } },
     },
   });
-  return workspaces.map(({ ownerId, members, ...workspace }) => {
+  return workspaces.map(({ ownerId, members, _count, ...workspace }) => {
     const membership = members[0];
     const role = workspaceRoleOf(ownerId, userId, membership?.role);
     return {
       workspace,
       role,
+      agentCount: _count.agents,
       permissions: workspacePermissionStates(
         role,
         membership?.grantedPermissions ?? [],

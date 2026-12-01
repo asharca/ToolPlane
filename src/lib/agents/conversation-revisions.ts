@@ -28,6 +28,7 @@ import {
 import { stopSessionMcp } from "@/lib/process/session-mcp";
 import { killProcess } from "@/lib/process/supervisor";
 import { assertRuntimeOwner } from "@/lib/runtime/ownership-state";
+import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
 import { narrowExternalSandboxAccess } from "@/lib/sandboxes/external";
 import { agentPermissionAdditions } from "./permission-additions";
 import { TERMINAL } from "@/lib/a2a/model";
@@ -248,7 +249,11 @@ export function diffAgentRevisions(
         b.runtimeKind === "omp" ? b.ompConfigChecksum : null,
       ],
     ],
-    ["externalSandboxes", a.externalSandboxes, b.externalSandboxes],
+    [
+      "externalSandboxes",
+      [a.externalSandboxes, a.computerSandboxId],
+      [b.externalSandboxes, b.computerSandboxId],
+    ],
     [
       "builtinTools",
       [a.disabledBuiltinTools, a.optionalBuiltinTools ?? []],
@@ -451,73 +456,191 @@ export async function upgradeAgentConversationRevision(
     return await withAgentExecutionLease(
       { agentId: input.agentId, sessionId: input.conversationId, wait: false },
       async () => {
-        const result = await db.$transaction(
-          async (tx) => {
-            await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
-            await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
-            await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id = ${input.conversationId} AND "agentId" = ${input.agentId} FOR UPDATE`;
-            await tx.$queryRaw`SELECT id FROM "WorkSession" WHERE "conversationId" = ${input.conversationId} FOR UPDATE`;
-            const { conversation, from, to } = await load(tx, input);
-            const shared = await tx.sandbox.findFirst({
-              where: {
-                workspaceId: input.workspaceId,
-                AND: [
-                  {
-                    config: {
-                      path: ["managedBy"],
-                      equals: "agent-conversation",
-                    },
-                  },
-                  { config: { path: ["agentId"], equals: input.agentId } },
-                  { config: { path: ["scope"], equals: "agent" } },
-                ],
-              },
-              select: { config: true },
-            });
-            if (shared) {
-              const config = shared.config as Record<string, Prisma.JsonValue>;
-              if (config.readOnly === true)
-                throw new AgentConversationRevisionError("readOnly");
+        const upgrade = () =>
+          db.$transaction(
+            async (tx) => {
+              await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
+              await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
+              await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id = ${input.conversationId} AND "agentId" = ${input.agentId} FOR UPDATE`;
+              await tx.$queryRaw`SELECT id FROM "WorkSession" WHERE "conversationId" = ${input.conversationId} FOR UPDATE`;
+              const { conversation, from, to } = await load(tx, input);
+              if (conversation.sandboxId !== initial.conversation.sandboxId)
+                throw new AgentConversationRevisionError("busy");
+              const work = conversation.workSession;
               if (
-                Array.isArray(config.pendingWorkspaceDeletes) &&
-                config.pendingWorkspaceDeletes.includes(conversation.id)
+                work &&
+                ["queued", "running", "cancelling"].includes(work.status)
               )
                 throw new AgentConversationRevisionError("busy");
-              const pin =
-                typeof config.agentRevisionId === "string"
-                  ? await tx.agentRevision.findFirst({
-                      where: {
-                        id: config.agentRevisionId,
-                        agentId: input.agentId,
-                      },
-                      select: { config: true },
-                    })
-                  : null;
-              const environmentOwner =
-                pin && AgentRevisionConfigSchema.parse(pin.config);
-              if (
-                !environmentOwner ||
-                environmentOwner.runtimeKind !== to.config.runtimeKind ||
-                !equal(environmentOwner.environment, to.config.environment)
-              )
-                throw new AgentConversationRevisionError(
-                  "AGENT_SHARED_ENVIRONMENT_CONFLICT",
+              const contexts = await conversationEntryContexts(
+                tx,
+                input,
+                conversation,
+                to,
+              );
+              if (from.id === to.id) {
+                // Repair earlier upgrades that advanced the Conversation but not its task context.
+                await advanceConversationEntryContexts(
+                  tx,
+                  input,
+                  contexts,
+                  to.id,
                 );
-            }
-            const work = conversation.workSession;
-            if (
-              work &&
-              ["queued", "running", "cancelling"].includes(work.status)
-            )
-              throw new AgentConversationRevisionError("busy");
-            const contexts = await conversationEntryContexts(
-              tx,
-              input,
-              conversation,
-              to,
-            );
-            if (from.id === to.id) {
-              // Repair earlier upgrades that advanced the Conversation but not its task context.
+                await onUpgraded?.(tx, {
+                  conversationId: conversation.id,
+                  version: to.version,
+                });
+                return { conversationId: conversation.id, version: to.version };
+              }
+              const sandbox = conversation.sandbox;
+              const environmentChanged = !equal(
+                from.config.environment,
+                to.config.environment,
+              );
+              const config =
+                sandbox?.config &&
+                typeof sandbox.config === "object" &&
+                !Array.isArray(sandbox.config)
+                  ? sandbox.config
+                  : {};
+              if (sandbox && config.migrationArchive !== true) {
+                if (
+                  config.readOnly === true ||
+                  config.managedBy !== "agent-conversation" ||
+                  config.agentId !== input.agentId ||
+                  config.scope !== "session" ||
+                  config.ownerKind !== "conversation" ||
+                  config.ownerId !== conversation.id
+                )
+                  throw new AgentConversationRevisionError("readOnly");
+                if (
+                  [
+                    "deleting",
+                    "reclaiming",
+                    "copying",
+                    "provisioning",
+                    "restoring",
+                  ].includes(sandbox.deployment.status)
+                )
+                  throw new AgentConversationRevisionError("busy");
+                if (environmentChanged) assertRuntimeOwner();
+                if (environmentChanged)
+                  await killProcess(sandbox.deploymentId, {
+                    finalStatus: "stopped",
+                  });
+                await tx.sandbox.update({
+                  where: { id: sandbox.id },
+                  data: {
+                    config: {
+                      ...config,
+                      sourceSandboxId:
+                        to.config.sandboxTemplateId ?? "revision",
+                      agentRevisionId: to.id,
+                    } as Prisma.InputJsonValue,
+                    image: to.config.environment.image,
+                    network: to.config.environment.network,
+                  },
+                });
+                if (environmentChanged) {
+                  const cfg = sandbox.deployment.installCfg;
+                  await tx.deployment.update({
+                    where: { id: sandbox.deploymentId },
+                    data: {
+                      sourceRef: to.config.environment.image,
+                      installCfg: {
+                        ...(cfg &&
+                        typeof cfg === "object" &&
+                        !Array.isArray(cfg)
+                          ? cfg
+                          : {}),
+                        image: to.config.environment.image,
+                        network: to.config.environment.network,
+                        ...("ompVersion" in to.config.environment
+                          ? { ompVersion: to.config.environment.ompVersion }
+                          : { piVersion: to.config.environment.piVersion }),
+                      } as Prisma.InputJsonValue,
+                    },
+                  });
+                }
+              }
+              // Stop using the old, still-authorized pin before changing it. Volumes stay intact.
+              if (from.config.mcpGrants.length)
+                await stopSessionMcp({
+                  workspaceId: input.workspaceId,
+                  agentId: input.agentId,
+                  conversationId: input.conversationId,
+                  agentRevisionId: from.id,
+                });
+              if (!equal(from.config.packages, to.config.packages))
+                await tx.piSessionPackageSet.deleteMany({
+                  where: { conversationId: conversation.id },
+                });
+              await tx.conversation.update({
+                where: { id: conversation.id },
+                data: { agentRevisionId: to.id },
+              });
+              if (work) {
+                const session =
+                  to.config.runtimeKind === "pi-sdk"
+                    ? await resolvePiSessionPackages(
+                        {
+                          workspaceId: input.workspaceId,
+                          agentId: input.agentId,
+                          conversationId: conversation.id,
+                        },
+                        tx,
+                      )
+                    : null;
+                const snapshot =
+                  work.runtimeSnapshot &&
+                  typeof work.runtimeSnapshot === "object" &&
+                  !Array.isArray(work.runtimeSnapshot)
+                    ? work.runtimeSnapshot
+                    : {};
+                await tx.workSession.update({
+                  where: { id: work.id },
+                  data: {
+                    agentRevisionId: to.id,
+                    runtimeSnapshot: {
+                      ...snapshot,
+                      agentRevisionId: to.id,
+                      providerId: to.config.providerId,
+                      model: to.config.model,
+                      modelName: to.config.model,
+                      contextWindow: null,
+                      contextWindowEstimated: true,
+                      systemPrompt: to.config.systemPrompt,
+                      agentMaxSteps: to.config.maxSteps,
+                      deploymentIds: to.config.mcpGrants.map(
+                        (grant) => grant.deploymentId,
+                      ),
+                      installedSkillIds: to.config.skills.map(
+                        (skill) => skill.installedSkillId,
+                      ),
+                      knowledgeBaseIds: to.config.knowledgeBaseIds,
+                      ...(session
+                        ? {
+                            piPackages: session.packages.map(
+                              ({
+                                marketInstallId,
+                                releaseId,
+                                checksum,
+                                mcpBindingsChecksum,
+                              }) => ({
+                                marketInstallId,
+                                releaseId,
+                                checksum,
+                                ...(mcpBindingsChecksum
+                                  ? { mcpBindingsChecksum }
+                                  : {}),
+                              }),
+                            ),
+                          }
+                        : {}),
+                    } as Prisma.InputJsonValue,
+                  },
+                });
+              }
               await advanceConversationEntryContexts(
                 tx,
                 input,
@@ -529,169 +652,22 @@ export async function upgradeAgentConversationRevision(
                 version: to.version,
               });
               return { conversationId: conversation.id, version: to.version };
-            }
-            const sandbox = conversation.sandbox;
-            const environmentChanged = !equal(
-              from.config.environment,
-              to.config.environment,
-            );
-            if (sandbox) {
-              const config =
-                sandbox.config &&
-                typeof sandbox.config === "object" &&
-                !Array.isArray(sandbox.config)
-                  ? sandbox.config
-                  : {};
-              if (
-                config.readOnly === true ||
-                config.managedBy !== "agent-conversation" ||
-                config.agentId !== input.agentId
-              )
-                throw new AgentConversationRevisionError("readOnly");
-              if (
-                Array.isArray(config.pendingWorkspaceDeletes) &&
-                config.pendingWorkspaceDeletes.includes(conversation.id)
-              )
-                throw new AgentConversationRevisionError("busy");
-              // A conversation upgrade cannot change every other session's
-              // image, network, limits, credentials or immutable seed snapshot.
-              // Environment cutover requires an explicit Agent-wide decision.
-              if (
-                environmentChanged &&
-                (config.scope === "agent" ||
-                  !equal(
-                    from.config.environment.initialSnapshot,
-                    to.config.environment.initialSnapshot,
-                  ))
-              )
-                throw new AgentConversationRevisionError(
-                  "AGENT_SHARED_ENVIRONMENT_CONFLICT",
-                );
-              if (environmentChanged) assertRuntimeOwner();
-              if (environmentChanged)
-                await killProcess(sandbox.deploymentId, {
-                  finalStatus: "stopped",
-                });
-              if (config.scope !== "agent")
-                await tx.sandbox.update({
-                  where: { id: sandbox.id },
-                  data: {
-                    config: {
-                      ...config,
-                      agentRevisionId: to.id,
-                    } as Prisma.InputJsonValue,
-                    image: to.config.environment.image,
-                    network: to.config.environment.network,
-                  },
-                });
-              if (environmentChanged) {
-                const cfg = sandbox.deployment.installCfg;
-                await tx.deployment.update({
-                  where: { id: sandbox.deploymentId },
-                  data: {
-                    installCfg: {
-                      ...(cfg && typeof cfg === "object" && !Array.isArray(cfg)
-                        ? cfg
-                        : {}),
-                      image: to.config.environment.image,
-                      network: to.config.environment.network,
-                      resourceLimits: to.config.environment.resourceLimits,
-                      ...("ompVersion" in to.config.environment
-                        ? { ompVersion: to.config.environment.ompVersion }
-                        : { piVersion: to.config.environment.piVersion }),
-                    } as Prisma.InputJsonValue,
-                  },
-                });
-              }
-            }
-            // Stop using the old, still-authorized pin before changing it. Volumes stay intact.
-            if (from.config.mcpGrants.length)
-              await stopSessionMcp({
-                workspaceId: input.workspaceId,
-                agentId: input.agentId,
-                conversationId: input.conversationId,
-                agentRevisionId: from.id,
-              });
-            if (!equal(from.config.packages, to.config.packages))
-              await tx.piSessionPackageSet.deleteMany({
-                where: { conversationId: conversation.id },
-              });
-            await tx.conversation.update({
-              where: { id: conversation.id },
-              data: { agentRevisionId: to.id },
-            });
-            if (work) {
-              const session =
-                to.config.runtimeKind === "pi-sdk"
-                  ? await resolvePiSessionPackages(
-                      {
-                        workspaceId: input.workspaceId,
-                        agentId: input.agentId,
-                        conversationId: conversation.id,
-                      },
-                      tx,
-                    )
-                  : null;
-              const snapshot =
-                work.runtimeSnapshot &&
-                typeof work.runtimeSnapshot === "object" &&
-                !Array.isArray(work.runtimeSnapshot)
-                  ? work.runtimeSnapshot
-                  : {};
-              await tx.workSession.update({
-                where: { id: work.id },
-                data: {
-                  agentRevisionId: to.id,
-                  runtimeSnapshot: {
-                    ...snapshot,
-                    agentRevisionId: to.id,
-                    providerId: to.config.providerId,
-                    model: to.config.model,
-                    modelName: to.config.model,
-                    contextWindow: null,
-                    contextWindowEstimated: true,
-                    systemPrompt: to.config.systemPrompt,
-                    agentMaxSteps: to.config.maxSteps,
-                    deploymentIds: to.config.mcpGrants.map(
-                      (grant) => grant.deploymentId,
-                    ),
-                    installedSkillIds: to.config.skills.map(
-                      (skill) => skill.installedSkillId,
-                    ),
-                    knowledgeBaseIds: to.config.knowledgeBaseIds,
-                    ...(session
-                      ? {
-                          piPackages: session.packages.map(
-                            ({
-                              marketInstallId,
-                              releaseId,
-                              checksum,
-                              mcpBindingsChecksum,
-                            }) => ({
-                              marketInstallId,
-                              releaseId,
-                              checksum,
-                              ...(mcpBindingsChecksum
-                                ? { mcpBindingsChecksum }
-                                : {}),
-                            }),
-                          ),
-                        }
-                      : {}),
-                  } as Prisma.InputJsonValue,
-                },
-              });
-            }
-            await advanceConversationEntryContexts(tx, input, contexts, to.id);
-            await onUpgraded?.(tx, {
-              conversationId: conversation.id,
-              version: to.version,
-            });
-            return { conversationId: conversation.id, version: to.version };
-          },
-          { timeout: 30_000 },
+            },
+            { timeout: 30_000 },
+          );
+        const sandboxId = initial.conversation.sandboxId;
+        if (
+          !sandboxId ||
+          equal(initial.from.config.environment, initial.to.config.environment)
+        )
+          return upgrade();
+        const upgraded = await enqueueSandboxOperation(
+          input.workspaceId,
+          sandboxId,
+          upgrade,
         );
-        return result;
+        if (!upgraded) throw new AgentConversationRevisionError("busy");
+        return upgraded;
       },
     );
   } catch (error) {

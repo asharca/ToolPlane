@@ -148,7 +148,11 @@ beforeAll(async () => {
   const suffix = randomUUID();
   userId = (
     await db.user.create({
-      data: { email: `sync-owner-${suffix}@test.dev`, passwordHash: "fixture" },
+      data: {
+        email: `sync-owner-${suffix}@test.dev`,
+        passwordHash: "fixture",
+        maxAgentsPerWorkspace: 100,
+      },
     })
   ).id;
   memberId = (

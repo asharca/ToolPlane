@@ -13,10 +13,21 @@ import {
   type StoredMcpToolPolicy,
 } from "@/lib/workspace/mcp-tool-exposure";
 import { isSandboxMcpTool } from "./mcp-policy";
+import { db } from "@/lib/db";
+import { enqueueSandboxOperation } from "./lifecycle";
+import { beginAgentConversationSandboxAccess } from "./activity";
+import { runVmLifecycle } from "./vm/lifecycle";
+import { computerSetupProgress } from "./vm/setup";
+import { sandboxToolCatalog } from "../../../scripts/sandbox-tool-catalog.mjs";
+import { vmScreenUserControlled } from "./connector-broker";
+
+/** Below the agent runtime's sandbox proxy timeout, so the wait reports itself. */
+const USER_CONTROL_WAIT_MS = 150_000;
 
 /** Sandbox row shape needed to list or invoke its runtime tools. */
 export type DispatchableSandbox = {
   id: string;
+  kind?: string;
   workspaceId: string;
   deploymentId: string;
   deployment: StoredMcpToolPolicy & { status: string };
@@ -51,13 +62,22 @@ function permitted(
   );
 }
 
-/** Live catalog narrowed to `allowed` and the deployment exposure policy; empty while stopped. */
+/** Listing never powers on a guest. Its static schemas match the live bridge. */
 export async function listSandboxTools(
   sandbox: DispatchableSandbox,
   allowed: readonly string[],
   signal?: AbortSignal,
 ) {
-  if (!running(sandbox)) return [];
+  if (!running(sandbox)) {
+    if (
+      sandbox.kind === "vm" &&
+      ["stopped", "provisioning"].includes(sandbox.deployment.status)
+    )
+      return sandboxToolCatalog(sandbox.kind).filter((tool) =>
+        permitted(sandbox, allowed, tool.name),
+      );
+    return [];
+  }
   // Sandbox runtime catalogs are fixed code, never persisted per deployment.
   const tools = await listMcpTools(sandbox.deploymentId, {
     signal,
@@ -72,13 +92,37 @@ export async function callSandboxTool(
   allowed: readonly string[],
   name: string,
   args: Record<string, unknown>,
+  authorizeWake?: () => Promise<boolean>,
 ): Promise<CallToolResult> {
   if (!permitted(sandbox, allowed, name))
     return sandboxToolError("Tool not authorized.");
-  if (!running(sandbox))
+  if (sandbox.kind === "vm" && sandbox.deployment.status === "provisioning")
+    return sandboxToolError(
+      "The computer is still being created. Retry shortly. No command was submitted.",
+    );
+  const wake =
+    sandbox.kind === "vm" &&
+    sandbox.deployment.status === "stopped" &&
+    authorizeWake;
+  if (!running(sandbox) && !wake)
     return sandboxToolError(
       "Sandbox is stopped, unavailable or under maintenance. No command was submitted.",
     );
+  // Agent input waits while a person drives the computer's screen.
+  if (
+    sandbox.kind === "vm" &&
+    name === "computer" &&
+    args.action !== "screenshot"
+  ) {
+    const deadline = Date.now() + USER_CONTROL_WAIT_MS;
+    while (vmScreenUserControlled(sandbox.id)) {
+      if (Date.now() >= deadline)
+        return sandboxToolError(
+          "The user is still controlling the computer's screen. No input was sent; take a screenshot and retry after they hand it back.",
+        );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
   const release = beginWorkspaceOperation(sandbox.workspaceId);
   if (!release)
     return sandboxToolError(
@@ -86,19 +130,62 @@ export async function callSandboxTool(
     );
   let dispatchAttempted = false;
   try {
-    return await withSandboxExecutionLease(sandbox.id, async () => {
-      // The underlying runtime bounds commands to 120 seconds; leave room for
-      // its cleanup. A rejected RPC does not prove the operation never started.
-      dispatchAttempted = true;
-      const result = await mcpRpc(
-        sandbox.deploymentId,
-        "tools/call",
-        { name, arguments: args },
-        180_000,
-        { maxRequestBytes: 4_000_000, maxResponseBytes: 8_000_000 },
+    if (wake && !running(sandbox)) {
+      const ready = await enqueueSandboxOperation(
+        sandbox.workspaceId,
+        sandbox.id,
+        async () => {
+          const current = await db.sandbox.findFirst({
+            where: {
+              id: sandbox.id,
+              workspaceId: sandbox.workspaceId,
+              kind: "vm",
+            },
+            include: { deployment: true },
+          });
+          if (!current || !permitted(current, allowed, name) || !(await wake()))
+            return false;
+          if (current.deployment.status === "stopped")
+            await runVmLifecycle(current, "start");
+          else if (!running(current)) return false;
+          return true;
+        },
       );
-      const parsed = CallToolResultSchema.safeParse(result);
-      return parsed.success ? parsed.data : unconfirmedReply();
+      if (!ready || !(await wake()))
+        return sandboxToolError(
+          "Sandbox unavailable or grant revoked. No command was submitted.",
+        );
+    }
+    return await withSandboxExecutionLease(sandbox.id, async () => {
+      const setup =
+        sandbox.kind === "vm" ? computerSetupProgress(sandbox.id) : null;
+      if (setup?.blocking) {
+        const progress = setup.total
+          ? ` (${setup.current}/${setup.total}: ${setup.name})`
+          : "";
+        return sandboxToolError(
+          `The computer is running its setup scripts${progress}. Retry in a minute. No command was submitted.`,
+        );
+      }
+      const endAccess =
+        sandbox.kind === "vm"
+          ? beginAgentConversationSandboxAccess(sandbox.id)
+          : undefined;
+      try {
+        // Never retry a possibly submitted operation when the reply is lost.
+        dispatchAttempted = true;
+        const result = await mcpRpc(
+          sandbox.deploymentId,
+          "tools/call",
+          { name, arguments: args },
+          180_000,
+          { maxRequestBytes: 4_000_000, maxResponseBytes: 8_000_000 },
+        );
+        const parsed = CallToolResultSchema.safeParse(result);
+        return parsed.success ? parsed.data : unconfirmedReply();
+      } finally {
+        endAccess?.();
+      }
     });
   } catch {
     // Only pre-dispatch rejection can safely promise no command was sent.

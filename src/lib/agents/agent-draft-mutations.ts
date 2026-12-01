@@ -70,7 +70,7 @@ export async function validateExternalSandboxes(
       })
     )
       throw new AgentConfigurationError(
-        "Only SSH, connector or standalone Docker sandboxes in this workspace can be attached.",
+        "Only VM, SSH, connector or standalone Docker sandboxes in this workspace can be attached.",
       );
   }
   return requested.map(({ sandboxId, access }) => ({ sandboxId, access }));
@@ -617,18 +617,29 @@ export async function setAgentTools(
   return withAgentDraftLease(agentId, async () => {
     const agent = await db.agent.findFirst({
       where: { id: agentId, workspaceId },
-      select: { id: true, runtimeKind: true, retiredAt: true },
+      select: {
+        id: true,
+        runtimeKind: true,
+        retiredAt: true,
+        computerSandboxId: true,
+      },
     });
     if (!agent) return;
     assertNativeAgent(agent.runtimeKind, agent.retiredAt);
     // The Agent's own sandbox is fixed at creation; only attachments change here.
+    // The dedicated computer has its own switch, so its row is never replaced here.
     const externalSandboxes =
       tools.externalSandboxes &&
       (await validateExternalSandboxes(
         db,
         workspaceId,
-        tools.externalSandboxes,
+        tools.externalSandboxes.filter(
+          (entry) => entry.sandboxId !== agent.computerSandboxId,
+        ),
       ));
+    const keepComputer = agent.computerSandboxId
+      ? { sandboxId: { not: agent.computerSandboxId } }
+      : {};
     const [deployments, skills, toolkits] = await Promise.all([
       db.deployment.findMany({
         where: {
@@ -663,7 +674,9 @@ export async function setAgentTools(
       db.agentToolkit.deleteMany({ where: { agentId } }),
       ...(externalSandboxes
         ? [
-            db.agentExternalSandbox.deleteMany({ where: { agentId } }),
+            db.agentExternalSandbox.deleteMany({
+              where: { agentId, ...keepComputer },
+            }),
             db.agentExternalSandbox.createMany({
               data: externalSandboxes.map(({ sandboxId, access }) => ({
                 agentId,

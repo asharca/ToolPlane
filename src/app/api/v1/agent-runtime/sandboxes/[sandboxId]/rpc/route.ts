@@ -15,7 +15,7 @@ import {
 
 export const runtime = "nodejs";
 // Sandbox commands are bounded at 120 seconds; the dispatcher waits up to 180.
-export const maxDuration = 200;
+export const maxDuration = 360;
 
 const runtimeRpc = z
   .object({
@@ -98,6 +98,7 @@ export const POST = withRequestLogging(
           where: { id: sandboxId, workspaceId: token.workspaceId },
           select: {
             id: true,
+            kind: true,
             workspaceId: true,
             deploymentId: true,
             deployment: {
@@ -111,7 +112,7 @@ export const POST = withRequestLogging(
         })
       : null;
     if (body.method === "tools/list") {
-      // A detached or stopped sandbox lists nothing instead of aborting the session.
+      // A stopped VM exposes its fixed catalog without starting the guest.
       const tools =
         sandbox && allowed
           ? await listSandboxTools(sandbox, allowed, req.signal).catch(() => [])
@@ -139,6 +140,12 @@ export const POST = withRequestLogging(
       allowed,
       call.data.name,
       call.data.arguments ?? {},
+      async () =>
+        Boolean(
+          (await resolveAgentRuntimeGrant(token))?.externalSandboxTools[
+            sandboxId
+          ]?.some((name) => name === call.data.name),
+        ),
     );
     return NextResponse.json({ jsonrpc: "2.0", id, result });
   },

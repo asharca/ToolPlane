@@ -15,7 +15,10 @@ import {
 } from "@/components/motion/collapsible";
 import { A2AArtifactParts } from "@/components/dashboard/agents/A2AArtifactParts";
 import { useRuntimeErrorText } from "@/components/dashboard/useRuntimeErrorText";
-import type { A2AWirePart } from "@/lib/conversation/a2a-parts";
+import {
+  partitionA2ATaskConversation,
+  type A2AWirePart,
+} from "@/lib/conversation/a2a-parts";
 import type {
   A2ATaskDetail as A2ATaskDetailView,
   A2ATaskNode,
@@ -110,19 +113,25 @@ export function A2ATaskTree({
 }
 
 export function A2ATaskConversation({
-  messages,
-  artifacts,
+  messages: rawMessages,
+  artifacts: rawArtifacts,
+  liveContent,
   renderParts,
   participants,
 }: {
   messages: A2AMessageView[];
   artifacts: A2AArtifactView[];
+  liveContent?: ReactNode;
   renderParts?: (parts: JsonValue[], name: string, taskId: string) => ReactNode;
   participants?: (
     taskId: string,
   ) => { user?: string; agent?: string } | undefined;
 }) {
   const t = useTranslations("console.observability.viewer");
+  const { messages, artifacts } = useMemo(
+    () => partitionA2ATaskConversation(rawMessages, rawArtifacts),
+    [rawMessages, rawArtifacts],
+  );
   const parts = (items: JsonValue[], name: string, taskId: string) =>
     renderParts ? (
       renderParts(items, name, taskId)
@@ -133,7 +142,9 @@ export function A2ATaskConversation({
     <>
       <section className="space-y-3">
         <h2 className="text-sm font-semibold">{t("messages")}</h2>
-        {!messages.length && <EmptyState message={t("noMessages")} />}
+        {!messages.length && !liveContent && (
+          <EmptyState message={t("noMessages")} />
+        )}
         <div className="space-y-4">
           {messages.map((message) => {
             const party = participants?.(message.taskId);
@@ -167,6 +178,7 @@ export function A2ATaskConversation({
               </article>
             );
           })}
+          {liveContent}
         </div>
       </section>
       {artifacts.length > 0 && (

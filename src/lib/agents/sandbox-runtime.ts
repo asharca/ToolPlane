@@ -1,7 +1,7 @@
 import "server-only";
 import { attachedFileText } from "@/lib/attachments/attached-file-text";
 import type { StreamRule, StreamRuleTrigger } from "./stream-rules";
-import { withSandboxSessionLease } from "./sandbox-execution-gate";
+import { withSandboxExecutionLease } from "./sandbox-execution-gate";
 import {
   findAgentConversationSandbox,
   type AgentConversationSandbox,
@@ -13,18 +13,19 @@ import {
   runtimeAbortSignal,
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { readFile } from "node:fs/promises";
 import { db } from "@/lib/db";
 import { attachmentHardLimit } from "./attachment-limits";
-import { modelReasoningSupported } from "./model";
+import { modelImageInputSupported, modelReasoningSupported } from "./model";
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
-import { effectiveStatus } from "@/lib/process/supervisor";
 import {
   sandboxContainerName,
+  runOfflinePiSession,
   syncDockerSandboxEnvironment,
 } from "@/lib/sandboxes/runtime";
+import { recordSandboxActivity } from "@/lib/sandboxes/activity";
 import {
   buildInstalledSkillMarkdown,
   installedSkillExtraFiles,
@@ -40,16 +41,12 @@ import type {
 import type { PiPackageManifestV1 } from "@/lib/pi-packages/manifest";
 import { z } from "zod";
 import type { ReasoningEffort } from "./constants";
-import {
-  agentSessionWorkingDirectory,
-  agentSessionWorkspaceRoot,
-  type AgentSessionIdentity,
-} from "./session-paths";
+import { agentSessionWorkingDirectory } from "./session-paths";
 import type { AgentExecutionStage } from "./execution-stages";
 import {
   isSupportedPiVersion,
   PI_SDK_VERSION,
-  PI_SDK_VERSIONS,
+  PI_SDK_RUNTIME_DIRECTORY,
 } from "./pi-version";
 import type {
   AgentMessageQueue,
@@ -77,10 +74,7 @@ import {
   type PiHarnessBinding,
   type PiHarnessOperationResult,
 } from "./sandbox-runtime/retired-harness";
-import {
-  stopPiSessionInSandbox,
-  forkPiSessionInSandbox,
-} from "./sandbox-runtime/session-lifecycle";
+import { forkPiSessionInSandbox } from "./sandbox-runtime/session-lifecycle";
 import { runPiSdk } from "./sandbox-runtime/pi-runner";
 
 export const SANDBOX_TURN_PREPARER = `
@@ -137,7 +131,7 @@ export const PI_SDK_RUNTIME = {
     `@earendil-works/pi-coding-agent@${PI_SDK_VERSION}`,
     `@earendil-works/pi-ai@${PI_SDK_VERSION}`,
   ],
-  directory: `/workspace/.toolplane/runtime-packages/pi-sdk-${PI_SDK_VERSION}`,
+  directory: PI_SDK_RUNTIME_DIRECTORY,
   binary: "pi",
   ignoreScripts: true,
   allowBuilds: [],
@@ -158,6 +152,8 @@ export type SandboxRuntimeProvider = {
 export type SandboxRuntimeMcpServer = {
   deploymentId: string;
   url: string;
+  /** Present only for an attached external sandbox routed through its scoped proxy. */
+  sandboxId?: string;
   /** Display name shown to the model; defaults to the generated alias. */
   label?: string;
   /** Per-request budget; sandbox commands need longer than ordinary MCP calls. */
@@ -310,7 +306,7 @@ function safeSegment(value: string, fallback: string): string {
 
 function runtimeFilePath(
   part: SandboxRuntimeMessage["parts"][number],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string | null {
   if (!part.providerMetadata || typeof part.providerMetadata !== "object")
     return null;
@@ -320,8 +316,8 @@ function runtimeFilePath(
   const value = (toolplane as Record<string, unknown>).runtimePath;
   if (typeof value !== "string") return null;
   try {
-    return identity
-      ? agentSessionWorkingDirectory(identity, value)
+    return workspaceRoot
+      ? agentSessionWorkingDirectory(workspaceRoot, value)
       : normalizeSandboxWorkingDirectory(value);
   } catch {
     return null;
@@ -330,7 +326,7 @@ function runtimeFilePath(
 
 function messagePartText(
   part: SandboxRuntimeMessage["parts"][number],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string | null {
   if (part.type === "text" && typeof part.text === "string") return part.text;
   if (part.type === "work-tool" && part.toolName) {
@@ -344,7 +340,7 @@ function messagePartText(
   const filename =
     (typeof part.filename === "string" ? part.filename.trim() : "") ||
     "attachment";
-  const path = runtimeFilePath(part, identity);
+  const path = runtimeFilePath(part, workspaceRoot);
   if (path) return attachedFileText(filename, path);
   return `[Attached ${part.type === "image" ? "image" : "file"}: ${filename.replace(/\s+/g, " ").slice(0, 240)}; bytes are not mounted in this sandbox turn]`;
 }
@@ -375,14 +371,14 @@ export function normalizeSandboxWorkingDirectory(value: unknown): string {
 
 export function buildSandboxTranscript(
   messages: readonly SandboxRuntimeMessage[],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string {
   return messages
     .flatMap((message) => {
       if (message.role !== "user" && message.role !== "assistant") return [];
       const text = message.parts
         .flatMap((part) => {
-          const value = messagePartText(part, identity);
+          const value = messagePartText(part, workspaceRoot);
           return value?.trim() ? [value] : [];
         })
         .join("\n")
@@ -566,10 +562,27 @@ export function sandboxRuntimeExecWrapper(controlPrefix: string): string {
   return `pid_file=$1; shift; umask 077; printf '%s\\n' "$$" > "$pid_file"; trap 'rm -f -- "$pid_file"' EXIT; printf '${controlPrefix}%s\\n' "$$"; "$@"`;
 }
 
+export type PiModelInput = ("text" | "image")[];
+
+/** Screenshots reach the model only when its record (or the catalog) accepts images. */
+export async function piModelInput(
+  providerId: string,
+  modelId: string,
+): Promise<PiModelInput> {
+  const record = await db.providerModel.findUnique({
+    where: { providerId_modelId: { providerId, modelId } },
+    select: { inputModalities: true },
+  });
+  return modelImageInputSupported(modelId, record)
+    ? ["text", "image"]
+    : ["text"];
+}
+
 export function buildPiModelsConfig(options: {
   provider: SandboxRuntimeProvider;
   modelId: string;
   modelProxyBase: string;
+  input: PiModelInput;
 }): string {
   return JSON.stringify(
     {
@@ -584,7 +597,7 @@ export function buildPiModelsConfig(options: {
               id: options.modelId,
               name: options.modelId,
               reasoning: false,
-              input: ["text"],
+              input: options.input,
               contextWindow: 128_000,
               maxTokens: 16_384,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -605,8 +618,11 @@ export function buildPiMcpConfig(
     servers: servers.map((server, index) => ({
       name: mcpName(server, index),
       deploymentId: server.deploymentId,
+      ...(server.sandboxId ? { sandboxId: server.sandboxId } : {}),
       url: httpUrl(server.url, "MCP proxy URL"),
-      ...(server.label ? { label: server.label.slice(0, 80) } : {}),
+      ...(server.label
+        ? { label: server.label.slice(0, server.sandboxId ? 160 : 80) }
+        : {}),
       ...(server.timeoutMs ? { timeoutMs: server.timeoutMs } : {}),
     })),
     resultFileBytes: attachmentHardLimit(),
@@ -655,58 +671,20 @@ export async function forkWorkPiSession(input: {
   if (
     !source ||
     !target ||
-    source.sandboxId !== target.sandboxId ||
+    source.readOnly ||
+    target.readOnly ||
+    source.sandboxId === target.sandboxId ||
+    source.sandboxId !== input.source.sandboxId ||
+    target.sandboxId !== input.target.sandboxId ||
     source.workspaceRoot !== input.source.workspaceRoot ||
     target.workspaceRoot !== input.target.workspaceRoot
   )
     throw new Error("PI_SDK_SESSION_SCOPE");
-  return withSandboxSessionLease(
-    source.sandboxId,
-    input.sourceConversationId,
-    () => forkPiSessionInSandbox(input, source, target),
+  return withSandboxExecutionLease(source.sandboxId, () =>
+    withSandboxExecutionLease(target.sandboxId, () =>
+      forkPiSessionInSandbox(input, source, target),
+    ),
   );
-}
-
-/** Caller holds the sandbox execution lease; no other conversation/container is stopped. */
-export async function stopAgentSessionRuntime(input: {
-  workspaceId: string;
-  agentId: string;
-  sandboxId: string;
-  conversationId?: string;
-  a2aContextId?: string;
-}): Promise<void> {
-  assertRuntimeOwner();
-  const mapped = await findAgentConversationSandbox({
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    conversationId: input.conversationId,
-    contextId: input.a2aContextId,
-    cleanup: true,
-  });
-  if (!mapped || mapped.sandboxId !== input.sandboxId)
-    throw new Error("The sandbox does not match this conversation/context.");
-  const sandbox = await db.sandbox.findFirst({
-    where: {
-      id: mapped.sandboxId,
-      workspaceId: input.workspaceId,
-      kind: "docker",
-    },
-    select: { deploymentId: true, deployment: { select: { status: true } } },
-  });
-  if (!sandbox) throw new Error("Conversation sandbox binding is invalid.");
-  if (
-    effectiveStatus(sandbox.deploymentId, sandbox.deployment.status) !==
-    "running"
-  )
-    return;
-  const workspaceRoot = mapped.workspaceRoot;
-  const stateRoot = sandboxRuntimeStateRoot(
-    "pi-sdk",
-    input.agentId,
-    workspaceRoot,
-  );
-  const container = sandboxContainerName(input.sandboxId);
-  await stopPiSessionInSandbox(container, workspaceRoot, stateRoot);
 }
 
 export const piSdkPackageReferencesSchema = z
@@ -746,54 +724,12 @@ export function recoverPiSdkPackageReferences(value: unknown) {
   return proof.data.packages;
 }
 
-/** Read before overwriting private config; a checksum alone cannot recover a preimage. */
-export async function readLegacyPiSdkPackageReferences(input: {
-  sandboxId: string;
-  agentId: string;
-  runtimeSessionId: string;
-  conversationId?: string;
-  a2aContextId?: string;
-}) {
-  const workspaceRoot =
-    input.conversationId || input.a2aContextId
-      ? agentSessionWorkspaceRoot(input)
-      : "/workspace";
-  const root = sandboxRuntimeStateRoot("pi-sdk", input.agentId, workspaceRoot);
-  const output = await runTrackedDockerExec({
-    container: sandboxContainerName(input.sandboxId),
-    workdir: "/workspace",
-    executable: "node",
-    args: [
-      "-e",
-      `
-      const fs = require('node:fs');
-      const [statePath, configPath] = process.argv.slice(1);
-      if (!fs.existsSync(statePath)) {
-        throw Error('PI_SDK_LEGACY_RECOVERY_REQUIRED');
-      } else {
-        const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        if (saved.runtimeKind !== 'pi-sdk' || !${JSON.stringify(PI_SDK_VERSIONS)}.includes(saved.sdkVersion)) throw Error('PI_SDK_LEGACY_RECOVERY_REQUIRED');
-        const config = saved.packageReferences ? null : JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        const refs = (saved.packageReferences ?? config.packages).map(({marketInstallId, releaseId, checksum, mcpBindingsChecksum}) => ({marketInstallId, releaseId, checksum, ...(mcpBindingsChecksum ? {mcpBindingsChecksum} : {})}));
-        process.stdout.write(JSON.stringify({ packageSetChecksum: saved.packageSetChecksum, packages: refs }));
-      }
-    `,
-      `${root}/sessions/${safeSegment(input.runtimeSessionId, "runtime session")}.json`,
-      `${root}/host/${safeSegment(input.runtimeSessionId, "runtime session")}.json`,
-    ],
-    timeoutMs: 10_000,
-    maxStdoutBytes: 32_000,
-  }).catch(() => {
-    throw new Error("PI_SDK_LEGACY_RECOVERY_REQUIRED");
-  });
-  const refs: unknown = JSON.parse(output);
-  return recoverPiSdkPackageReferences(refs);
-}
 /** Read-only export runs beside an active turn, never through the model/broker queue. */
 export async function runSandboxSessionExport(input: {
   sandboxId: string;
   stateRoot: string;
   runtimeSessionId: string;
+  archivedWorkspaceRoot?: string;
   jsonl?: string;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -802,6 +738,15 @@ export async function runSandboxSessionExport(input: {
     posix.join(process.cwd(), "scripts/pi-sdk-session-export.mjs"),
     "utf8",
   );
+  if (input.archivedWorkspaceRoot) {
+    return runOfflinePiSession({
+      source: {
+        sandboxId: input.sandboxId,
+        workspaceRoot: input.archivedWorkspaceRoot,
+      },
+      script: `${source}\nawait exportSession(${JSON.stringify({ stateRoot: input.stateRoot, runtimeSessionId: safeSegment(input.runtimeSessionId, "runtime session"), packageRoot: "/opt/pi-sdk", jsonl: input.jsonl })});`,
+    });
+  }
   return runTrackedDockerExec({
     container: sandboxContainerName(input.sandboxId),
     workdir: "/tmp",
@@ -841,21 +786,11 @@ export async function runSandboxAgentTurn(
     )
       options = { ...options, reasoningEffort: undefined };
   }
-  // A turn without a durable session still gets a private one-shot session.
-  const session =
-    options.runtimeSessionId ??
-    options.a2aContextId ??
-    options.conversationId ??
-    randomUUID();
   try {
-    return await withSandboxSessionLease(
-      options.sandboxId,
-      session,
-      async () => {
-        await options.onExecutionStage?.("preparing");
-        return runSessionSandboxAgentTurn(options);
-      },
-    );
+    return await withSandboxExecutionLease(options.sandboxId, async () => {
+      await options.onExecutionStage?.("preparing");
+      return runSessionSandboxAgentTurn(options);
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const safeMessage = redact(message, [options.runtimeAccessToken]);
@@ -905,13 +840,9 @@ async function runSessionSandboxAgentTurn(
   const sandboxDeploymentId = assigned.deploymentId;
   const container = sandboxContainerName(options.sandboxId);
   const workspaceRoot = assigned.workspaceRoot ?? "/workspace";
-  const workdir =
-    assigned.identity && workspaceRoot !== "/workspace"
-      ? agentSessionWorkingDirectory(
-          assigned.identity,
-          options.workingDirectory,
-        )
-      : normalizeSandboxWorkingDirectory(options.workingDirectory);
+  const workdir = assigned.identity
+    ? agentSessionWorkingDirectory(workspaceRoot, options.workingDirectory)
+    : normalizeSandboxWorkingDirectory(options.workingDirectory);
   const prompt = buildSandboxTranscript(options.messages);
   if (!prompt && !options.command)
     throw new Error("The sandbox runtime turn has no user-visible message.");
@@ -939,7 +870,7 @@ async function runSessionSandboxAgentTurn(
       mcpServers,
     );
   } finally {
-    // Commands of this turn may have installed packages into the shared rootfs.
+    void recordSandboxActivity(options.sandboxId);
     void syncDockerSandboxEnvironment(options.sandboxId, {
       replay: true,
     }).catch(() => undefined);
@@ -957,30 +888,26 @@ export async function cancelPiHarnessOperation(
   binding: PiHarnessBinding,
 ): Promise<PiHarnessOperationResult> {
   // Drain only an already-bound old operation; never prepare a session or install a runtime.
-  return withSandboxSessionLease(
-    options.sandboxId,
-    options.a2aContextId,
-    async () => {
-      assertRuntimeOwner();
-      const task = await db.a2ATask.findFirst({
-        where: {
-          id: binding.taskId,
-          contextId: binding.contextId,
-          nativeOperationId: binding.operationId,
-          executionBackend: "pi-harness",
-          context: { workspaceId: options.workspaceId },
-        },
-        select: { context: { select: { agentId: true } } },
-      });
-      if (
-        task?.context.agentId !== options.agentId ||
-        options.a2aContextId !== binding.contextId ||
-        !/^[a-zA-Z0-9_-]{1,200}$/.test(binding.operationId)
-      )
-        throw new Error("Native cleanup operation binding changed.");
-      await assertAssignedDockerSandbox(options, true);
-      const container = sandboxContainerName(options.sandboxId);
-      return runRetiredHarnessDrain(container, options, binding);
-    },
-  );
+  return withSandboxExecutionLease(options.sandboxId, async () => {
+    assertRuntimeOwner();
+    const task = await db.a2ATask.findFirst({
+      where: {
+        id: binding.taskId,
+        contextId: binding.contextId,
+        nativeOperationId: binding.operationId,
+        executionBackend: "pi-harness",
+        context: { workspaceId: options.workspaceId },
+      },
+      select: { context: { select: { agentId: true } } },
+    });
+    if (
+      task?.context.agentId !== options.agentId ||
+      options.a2aContextId !== binding.contextId ||
+      !/^[a-zA-Z0-9_-]{1,200}$/.test(binding.operationId)
+    )
+      throw new Error("Native cleanup operation binding changed.");
+    await assertAssignedDockerSandbox(options, true);
+    const container = sandboxContainerName(options.sandboxId);
+    return runRetiredHarnessDrain(container, options, binding);
+  });
 }

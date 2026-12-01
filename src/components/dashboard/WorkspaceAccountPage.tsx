@@ -9,7 +9,7 @@ import {
   getDefaultWorkspace,
   listWorkspacesForUser,
 } from "@/lib/workspace/queries";
-import { getUserQuotaSummary } from "@/lib/storage/user-quota";
+import { getWorkspaceQuota } from "@/lib/workspace/quotas";
 import {
   WORKSPACE_MANAGER_HREF,
   lastWorkspaceCookieName,
@@ -60,7 +60,7 @@ export async function WorkspaceAccountPage({
   );
   const [workspaces, quota] = await Promise.all([
     view === "workspaces" ? listWorkspacesForUser(user.id) : [],
-    view === "workspaces" ? getUserQuotaSummary(user.id) : null,
+    view === "workspaces" ? getWorkspaceQuota(user.id) : null,
   ]);
 
   return (
@@ -238,13 +238,7 @@ export async function WorkspaceAccountPage({
                     description={t("createDescription")}
                   >
                     {quota && (
-                      <CreateWorkspaceForm
-                        intent={intent}
-                        quota={{
-                          ownedWorkspaces: quota.ownedWorkspaces,
-                          maxOwnedWorkspaces: quota.maxOwnedWorkspaces,
-                        }}
-                      />
+                      <CreateWorkspaceForm intent={intent} quota={quota} />
                     )}
                   </DashboardPanel>
                 </div>

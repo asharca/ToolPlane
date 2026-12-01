@@ -7,7 +7,9 @@ import base64
 import json
 import os
 import platform
+import re
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -19,6 +21,14 @@ MAX_WRITE = 2_000_000
 MAX_READ = 128_000
 MAX_DOWNLOAD = 5_000_000
 MAX_ENVELOPE = 4_000_000
+# Computer use on a KVM computer's X display, after Anthropic's reference
+# computer tool: xdotool input, ImageMagick screenshots scaled to a bounded width.
+DESKTOP_DISPLAY = ":1"
+DESKTOP_MAX_WIDTH = 1280
+DESKTOP_MAX_IMAGE = 200_000
+DESKTOP_KEY = re.compile(r"^[A-Za-z0-9_+]+$")
+DESKTOP_BUTTONS = {"click": "1", "right_click": "3", "middle_click": "2"}
+DESKTOP_SCROLL = {"up": "4", "down": "5", "left": "6", "right": "7"}
 
 
 def components(value, absolute=False):
@@ -257,6 +267,109 @@ def run_process(root, tool, args, env, disconnect_fd=None):
             stream.close()
 
 
+class DesktopError(Exception):
+    pass
+
+
+def desktop_exec(argv, env, timeout):
+    try:
+        done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise DesktopError(argv[0] + " timed out")
+    except OSError:
+        raise DesktopError(argv[0] + " is unavailable")
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf8", errors="replace").strip()[-300:]
+        raise DesktopError(argv[0] + " failed" + (": " + detail if detail else ""))
+    return done.stdout
+
+
+def desktop_ready(env):
+    if not (shutil.which("xdotool") and shutil.which("import")):
+        # Computers created before these packages joined the desktop setup script.
+        try:
+            desktop_exec(["sudo", "-n", "--preserve-env=http_proxy,https_proxy,no_proxy", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "-y", "--no-install-recommends", "xdotool", "imagemagick"], env, 90)
+        except DesktopError:
+            raise DesktopError("xdotool and ImageMagick are missing and could not be installed. Run `sudo apt-get update && sudo apt-get install -y xdotool imagemagick` with shell_exec, then retry.")
+    try:
+        width, height = (int(value) for value in desktop_exec(["xdotool", "getdisplaygeometry"], env, 10).split()[:2])
+    except (DesktopError, ValueError):
+        raise DesktopError("No graphical desktop is running on display " + DESKTOP_DISPLAY + ". Add the desktop setup script to this computer, or start it with `sudo systemctl start toolplane-desktop`.")
+    scale = min(1.0, DESKTOP_MAX_WIDTH / width)
+    return scale, round(width * scale), round(height * scale)
+
+
+def desktop_screenshot(env, width, height):
+    for quality in ("70", "55", "40"):
+        data = desktop_exec(["import", "-silent", "-window", "root", "-resize", "%dx%d!" % (width, height), "-quality", quality, "jpeg:-"], env, 30)
+        encoded = base64.b64encode(data).decode("ascii")
+        if len(encoded) <= DESKTOP_MAX_IMAGE:
+            return encoded
+    raise DesktopError("The screenshot exceeds the size limit.")
+
+
+def desktop_point(args, x_name, y_name, scale, width, height):
+    x, y = args.get(x_name), args.get(y_name)
+    for value in (x, y):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise DesktopError("%s and %s must be integers." % (x_name, y_name))
+    if not (0 <= x < width and 0 <= y < height):
+        raise DesktopError("%s, %s must be inside the %dx%d screenshot." % (x_name, y_name, width, height))
+    return [str(round(x / scale)), str(round(y / scale))]
+
+
+def desktop(args):
+    env = dict(os.environ)
+    env["DISPLAY"] = DESKTOP_DISPLAY
+    action = args.get("action")
+    try:
+        scale, width, height = desktop_ready(env)
+        if action == "screenshot":
+            return {"action": action, "image": desktop_screenshot(env, width, height)}
+        if action == "wait":
+            seconds = args.get("seconds", 1)
+            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 30:
+                raise DesktopError("seconds must be between 0 and 30.")
+            time.sleep(seconds)
+            return {"action": action, "text": "wait done"}
+        if action in DESKTOP_BUTTONS or action == "double_click":
+            point = desktop_point(args, "x", "y", scale, width, height)
+            click = ["click", "--repeat", "2", "1"] if action == "double_click" else ["click", DESKTOP_BUTTONS[action]]
+            desktop_exec(["xdotool", "mousemove", "--sync"] + point + click, env, 15)
+        elif action == "move":
+            desktop_exec(["xdotool", "mousemove", "--sync"] + desktop_point(args, "x", "y", scale, width, height), env, 15)
+        elif action == "drag":
+            start = desktop_point(args, "x", "y", scale, width, height)
+            end = desktop_point(args, "to_x", "to_y", scale, width, height)
+            desktop_exec(["xdotool", "mousemove", "--sync"] + start + ["mousedown", "1", "mousemove", "--sync"] + end + ["mouseup", "1"], env, 15)
+        elif action == "type":
+            text = args.get("text")
+            if not isinstance(text, str) or not text or len(text) > 4000:
+                raise DesktopError("text is required (at most 4000 characters).")
+            for start in range(0, len(text), 50):
+                desktop_exec(["xdotool", "type", "--delay", "12", "--", text[start:start + 50]], env, 30)
+        elif action == "key":
+            keys = args.get("keys")
+            parts = keys.split() if isinstance(keys, str) and len(keys) <= 200 else []
+            if not parts or not all(DESKTOP_KEY.match(key) for key in parts):
+                raise DesktopError("keys must use xdotool key syntax, e.g. \"ctrl+l\" or \"Return\".")
+            desktop_exec(["xdotool", "key", "--"] + parts, env, 15)
+        elif action == "scroll":
+            button = DESKTOP_SCROLL.get(args.get("direction", "down"))
+            amount = args.get("amount", 3)
+            if not button or isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 50:
+                raise DesktopError("direction must be up, down, left or right; amount 1-50.")
+            desktop_exec(["xdotool", "mousemove", "--sync"] + desktop_point(args, "x", "y", scale, width, height) + ["click", "--repeat", str(amount), button], env, 30)
+        else:
+            raise DesktopError("Unknown action.")
+        if args.get("screenshot") is False:
+            return {"action": action, "text": action + " done"}
+        time.sleep(0.5)
+        return {"action": action, "text": action + " done", "image": desktop_screenshot(env, width, height)}
+    except DesktopError as error:
+        return {"action": action, "error": str(error)}
+
+
 def dispatch(request, disconnect_fd=None):
     root = request["root"]
     args = request.get("args", {})
@@ -269,6 +382,8 @@ def dispatch(request, disconnect_fd=None):
         return {"kind": "ssh", "root": root, "workspace": root, "workspacePath": root, "platform": platform.system().lower(), "arch": platform.machine(), "shellFamily": "posix", "shell": "/bin/sh", "capabilities": {"shell": True, "files": True, "process": True, "pty": True, "screen": False}, "securityBoundary": "ssh-account-not-workspace"}
     if tool in ("shell_exec", "process_exec"):
         return run_process(root, tool, args, request.get("env", {}), disconnect_fd)
+    if tool == "computer":
+        return desktop(args)
     if tool not in ("read_file", "write_file", "download_file", "delete_file", "list_dir"):
         raise ValueError("Unknown tool")
     return file_operation(root, tool, args)
@@ -293,7 +408,7 @@ def main():
     request = json.loads(line)
     try:
         result = dispatch(request, sys.stdin.fileno())
-        failed = result.get("timedOut", False) or result.get("disconnected", False) or result.get("exitCode", 0) != 0
+        failed = result.get("timedOut", False) or result.get("disconnected", False) or result.get("exitCode", 0) != 0 or "error" in result
         response = {"ok": True, "result": result, "isError": failed}
     except (ValueError, OSError, KeyError, TypeError, RequestInterrupted):
         # No absolute credential paths, exception repr or command content.

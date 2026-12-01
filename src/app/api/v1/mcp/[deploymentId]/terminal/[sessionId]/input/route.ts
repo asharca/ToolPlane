@@ -18,24 +18,28 @@ export const POST = withRequestLogging(
     const { deploymentId, sessionId } = await params;
     const resolved = await resolveLiveDeployment(req, deploymentId);
     if ("response" in resolved) return resolved.response;
-    return withDeploymentSandboxAccess(resolved.dep.sandbox?.id, async () => {
-      const body = await req.text();
-      const upstream = await fetch(
-        `http://127.0.0.1:${resolved.port}/terminal/session/${encodeURIComponent(sessionId)}/input`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: body || "{}",
-          signal: AbortSignal.timeout(10000),
-        },
-      );
-      return new Response(await upstream.text(), {
-        status: upstream.status,
-        headers: {
-          "content-type":
-            upstream.headers.get("content-type") ?? "application/json",
-        },
-      });
-    });
+    return withDeploymentSandboxAccess(
+      resolved.dep.sandbox?.id,
+      req.signal,
+      async () => {
+        const body = await req.text();
+        const upstream = await fetch(
+          `http://127.0.0.1:${resolved.port}/terminal/session/${encodeURIComponent(sessionId)}/input`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: body || "{}",
+            signal: AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]),
+          },
+        );
+        return new Response(await upstream.text(), {
+          status: upstream.status,
+          headers: {
+            "content-type":
+              upstream.headers.get("content-type") ?? "application/json",
+          },
+        });
+      },
+    );
   },
 );

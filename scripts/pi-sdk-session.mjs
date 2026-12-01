@@ -11,7 +11,6 @@ import {
   readSync,
   realpathSync,
   renameSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -32,10 +31,7 @@ import { createContextMaintenance } from "./pi-sdk-context.mjs";
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 // Native tools inherit this: importing a skill must not add files to its pinned snapshot.
 process.env.PYTHONDONTWRITEBYTECODE = "1";
-process.env.TOOLPLANE_BROWSER_NETWORK =
-  config.browserNetwork === "isolated" ? "isolated" : "none";
-// Pi state belongs to this conversation; HOME/XDG (CLI logins, user installs)
-// are the Agent-wide directories passed by the runtime, never /root.
+// The session volume holds both Pi state and HOME/XDG (CLI logins and user installs).
 mkdirSync(config.agentDir, { recursive: true, mode: 0o700 });
 process.env.PI_CODING_AGENT_DIR = config.agentDir;
 for (const name of [
@@ -51,13 +47,6 @@ for (const name of [
 const userBin = join(process.env.HOME, ".local/bin");
 if (!(process.env.PATH ?? "").split(":").includes(userBin))
   process.env.PATH = `${userBin}:${process.env.PATH ?? ""}`;
-// The trusted runtime supplies Agent-wide files linked into each conversation workspace.
-mkdirSync(config.sharedDir, { recursive: true });
-try {
-  lstatSync(join(config.workspaceRoot, "shared"));
-} catch {
-  symlinkSync(config.sharedDir, join(config.workspaceRoot, "shared"));
-}
 const sdkEntry = realpathSync(
   join(
     config.packageRoot,
@@ -190,7 +179,6 @@ globalThis[Symbol.for("toolplane.pi.host-context.v1")] = {
   getEventSource: () => toolSources.getStore(),
   lsp: {
     packageRoot: config.lspPackageRoot,
-    sharedDir: config.sharedDir,
     cwd: resolve(config.cwd),
   },
 };
@@ -770,6 +758,7 @@ const nativeUi = createNativeUi({
 // Present only in sandboxes built from the ToolPlane desktop image.
 const desktopTools = createDesktopTools({
   requestTakeover: (request) => nativeUi.takeover(request),
+  cwd,
 });
 const settingsManager = sdk.SettingsManager.inMemory({
   defaultTools: config.defaultTools,
@@ -1074,12 +1063,13 @@ function toolPayload(value, toolName) {
   if (value === undefined) return undefined;
   const text =
     typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  // Browser screenshots are already bounded at capture. Preserve their native
-  // image block for both realtime UI and persisted tool history, not base64 text
-  // cut in half by the ordinary textual-output budget.
+  // Keep a single screenshot (the session browser's, or a KVM computer's MCP
+  // `computer` tool) within the bound below as its native image
+  // block for realtime UI and persisted tool history, not base64 text cut in half
+  // by the ordinary textual-output budget.
   const image = value?.content?.[0];
   if (
-    toolName === "browser" &&
+    /^(browser|mcp__s\d+_t\d+__computer)$/.test(toolName) &&
     text.length <= 206_000 &&
     value.content.length === 1 &&
     image?.type === "image" &&
@@ -1755,21 +1745,49 @@ async function handle(request) {
     }
     return;
   }
-  if (["steer", "follow_up", "clear_queue"].includes(request.type)) {
+  if (
+    [
+      "steer",
+      "follow_up",
+      "clear_queue",
+      "remove_queued",
+      "edit_queued",
+      "promote_queued",
+    ].includes(request.type)
+  ) {
     queueOperation = queueOperation
       .catch(() => {})
       .then(async () => {
+        const requiresRunning =
+          request.type !== "clear_queue" && request.type !== "remove_queued";
         if (
           !active ||
           !acceptingQueue ||
           !runtime ||
-          (request.type !== "clear_queue" && !runtime.session.isStreaming)
+          (requiresRunning && !runtime.session.isStreaming)
         ) {
           respond(false, undefined, "PI_SDK_QUEUE_NOT_RUNNING");
           return;
         }
+        const isItemAction =
+          request.type === "remove_queued" ||
+          request.type === "edit_queued" ||
+          request.type === "promote_queued";
         if (
-          request.type !== "clear_queue" &&
+          isItemAction &&
+          (typeof request.targetId !== "string" ||
+            !request.targetId.trim() ||
+            request.targetId.length > 200)
+        ) {
+          respond(false, undefined, "PI_SDK_QUEUE_INVALID");
+          return;
+        }
+        const requiresMessage =
+          request.type === "steer" ||
+          request.type === "follow_up" ||
+          request.type === "edit_queued";
+        if (
+          requiresMessage &&
           (typeof request.message !== "string" ||
             !request.message.trim() ||
             request.message.length > 100_000)
@@ -1785,7 +1803,7 @@ async function handle(request) {
           return;
         }
         if (
-          request.type !== "clear_queue" &&
+          (request.type === "steer" || request.type === "follow_up") &&
           (queuedInputs.length >= 32 ||
             Buffer.byteLength(JSON.stringify(queueState())) +
               Buffer.byteLength(JSON.stringify(request.message)) >
@@ -1794,26 +1812,94 @@ async function handle(request) {
           respond(false, undefined, "PI_SDK_QUEUE_FULL");
           return;
         }
+        if (
+          request.type === "edit_queued" &&
+          Buffer.byteLength(JSON.stringify(queueState())) +
+            Buffer.byteLength(JSON.stringify(request.message)) >
+            1024 * 1024
+        ) {
+          respond(false, undefined, "PI_SDK_QUEUE_FULL");
+          return;
+        }
+        const flushIfIdle = () => {
+          if (queuedInputs.length && !runtime.session.isStreaming) {
+            const pending = runtime.session.clearQueue();
+            queueContinuation = (async () => {
+              for (const text of [...pending.steering, ...pending.followUp]) {
+                if (aborted) break;
+                await runtime.session.sendUserMessage(text);
+              }
+            })();
+          }
+        };
+        const rebuildQueue = async (items) => {
+          runtime.session.clearQueue();
+          queuedInputs = [];
+          for (const item of items) {
+            queueRequest = {
+              id: item.id,
+              messageId: item.id,
+              type: item.mode,
+              message: item.text,
+            };
+            await runtime.session[item.mode === "steer" ? "steer" : "followUp"](
+              item.text,
+            );
+          }
+          flushIfIdle();
+        };
         try {
           let disposition;
           if (request.type === "clear_queue") {
             runtime.session.clearQueue();
             queuedInputs = [];
             disposition = "cleared";
+          } else if (request.type === "remove_queued") {
+            const index = queuedInputs.findIndex(
+              (item) => item.id === request.targetId,
+            );
+            if (index >= 0) {
+              await rebuildQueue(
+                queuedInputs.filter((_, idx) => idx !== index),
+              );
+            }
+            disposition = queuedInputs.length ? "queued" : "cleared";
+          } else if (request.type === "edit_queued") {
+            const index = queuedInputs.findIndex(
+              (item) => item.id === request.targetId,
+            );
+            if (index < 0) {
+              disposition = "handled";
+            } else {
+              await rebuildQueue(
+                queuedInputs.map((item, idx) =>
+                  idx === index ? { ...item, text: request.message } : item,
+                ),
+              );
+              disposition = "queued";
+            }
+          } else if (request.type === "promote_queued") {
+            const index = queuedInputs.findIndex(
+              (item) => item.id === request.targetId,
+            );
+            if (index < 0) {
+              disposition = "handled";
+            } else {
+              const promoted = { ...queuedInputs[index], mode: "steer" };
+              const rest = queuedInputs.filter((_, idx) => idx !== index);
+              await rebuildQueue([
+                ...rest.filter((item) => item.mode === "steer"),
+                promoted,
+                ...rest.filter((item) => item.mode !== "steer"),
+              ]);
+              disposition = "queued";
+            }
           } else {
             queueRequest = request;
             disposition = await runtime.session[
               request.type === "steer" ? "steer" : "followUp"
             ](request.message);
-            if (disposition === "queued" && !runtime.session.isStreaming) {
-              const pending = runtime.session.clearQueue();
-              queueContinuation = (async () => {
-                for (const text of [...pending.steering, ...pending.followUp]) {
-                  if (aborted) break;
-                  await runtime.session.sendUserMessage(text);
-                }
-              })();
-            }
+            if (disposition === "queued") flushIfIdle();
           }
           if (request.deduplicate && typeof request.messageId === "string")
             queueReceipts.set(request.messageId, disposition);

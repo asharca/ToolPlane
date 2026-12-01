@@ -4,7 +4,6 @@ import {
   UnsupportedOperationError,
 } from "@a2a-js/sdk/errors";
 import type { Prisma } from "@prisma/client";
-import { isDeepStrictEqual } from "node:util";
 import { db } from "@/lib/db";
 import type {
   AgentPluginProxyTokenPayload,
@@ -28,7 +27,6 @@ import {
   isExternalSandboxAccess,
   narrowExternalSandboxAccess,
 } from "@/lib/sandboxes/external";
-import { AgentRevisionConfigSchema } from "./revision-types";
 import { enrichLogContext } from "@/lib/observability/context";
 import { recordEvent } from "@/lib/observability/events";
 import { entryConversationIds } from "./entry-kinds";
@@ -119,6 +117,7 @@ async function verifyActiveRuntimeSession(
     },
     select: {
       servers: { select: { deploymentId: true, allowedToolNames: true } },
+      computerSandboxId: true,
       externalSandboxes: {
         where: { sandbox: { workspaceId: token.workspaceId } },
         select: { sandboxId: true, access: true },
@@ -187,6 +186,9 @@ async function verifyActiveRuntimeSession(
       id: token.sandboxId,
       workspaceId: token.workspaceId,
       kind: "docker",
+      deployment: {
+        status: { notIn: ["deleting", "archiving", "reclaiming"] },
+      },
     },
     select: { config: true },
   });
@@ -200,33 +202,14 @@ async function verifyActiveRuntimeSession(
   if (config.readOnly === true) return null;
   const conversationId = token.conversationId ?? contextConversationId;
   if (
-    conversationId &&
-    Array.isArray(config.pendingWorkspaceDeletes) &&
-    config.pendingWorkspaceDeletes.includes(conversationId)
+    config.managedBy !== "agent-conversation" ||
+    config.scope !== "session" ||
+    config.agentId !== token.agentId ||
+    config.agentRevisionId !== token.agentRevisionId ||
+    config.ownerKind !== (conversationId ? "conversation" : "context") ||
+    config.ownerId !== (conversationId ?? token.a2aContextId)
   )
     return null;
-  if (config.scope === "agent") {
-    if (
-      config.managedBy !== "agent-conversation" ||
-      config.agentId !== token.agentId ||
-      typeof config.agentRevisionId !== "string"
-    )
-      return null;
-    const pinned = await tx.agentRevision.findFirst({
-      where: { id: config.agentRevisionId, agentId: token.agentId },
-      select: { config: true },
-    });
-    if (!pinned) return null;
-    const environmentOwner = AgentRevisionConfigSchema.parse(pinned.config);
-    if (
-      environmentOwner.runtimeKind !== revision.config.runtimeKind ||
-      !isDeepStrictEqual(
-        environmentOwner.environment,
-        revision.config.environment,
-      )
-    )
-      return null;
-  }
   return { revision, agent, conversationId };
 }
 
@@ -352,6 +335,7 @@ export async function resolveAgentRuntimeGrant(
       // A detached sandbox loses only its own tools, never the whole session grant.
       const externalTools: Record<string, SandboxMcpTool[]> = {};
       for (const pinned of revision.config.externalSandboxes) {
+        if (pinned.sandboxId === agent.computerSandboxId) continue;
         const live = agent.externalSandboxes.find(
           (entry) => entry.sandboxId === pinned.sandboxId,
         );
@@ -360,6 +344,16 @@ export async function resolveAgentRuntimeGrant(
             narrowExternalSandboxAccess(pinned.access, live.access),
           );
       }
+      // The dedicated computer follows the live switch, not the pinned revision.
+      if (
+        agent.externalSandboxes.some(
+          (entry) =>
+            entry.sandboxId === agent.computerSandboxId &&
+            entry.access === "full",
+        )
+      )
+        externalTools[agent.computerSandboxId as string] =
+          externalSandboxTools("full");
       verifiedConversationId = conversationId;
       return {
         mcpToolPolicy,

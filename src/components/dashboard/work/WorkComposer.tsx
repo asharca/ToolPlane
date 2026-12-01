@@ -619,7 +619,7 @@ export function WorkComposer({
                       !references.length &&
                       draft.trim()
                     )
-                      onRunningSubmit(event.altKey ? "follow_up" : "steer");
+                      onRunningSubmit("follow_up");
                   } else event.currentTarget.form?.requestSubmit();
                 }
               }
@@ -635,46 +635,47 @@ export function WorkComposer({
               if (!resolving) onSubmit();
             }}
             placeholder={
-              onRunningSubmit
-                ? `${queueT("steerHint")} · ${queueT("followUpHint")}`
-                : t("hint")
+              onRunningSubmit ? queueT("runningPlaceholder") : t("hint")
             }
             minRows={1}
             maxRows={12}
             leadingAction={
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                <ComposerToolsButton
-                  open={menu.open}
-                  disabled={disabled || resolving || running}
-                  aria-label={agentsT("openComposerTools")}
-                  title={agentsT("openComposerTools")}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={menu.openFromButton}
-                />
-                {pinnedOptions.map((option) => {
-                  const Icon = option.icon;
-                  return (
-                    <Button
-                      key={option.id}
-                      type="button"
-                      data-composer-shortcut={option.id}
-                      disabled={
-                        disabled || resolving || running || option.disabled
-                      }
-                      aria-label={option.label}
-                      title={option.label}
-                      onClick={() => activateShortcut(option)}
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 rounded-full"
-                    >
-                      <Icon className="size-4" />
-                    </Button>
-                  );
-                })}
-                <span className="flex-1" />
-                {toolbarStart}
-                {toolbarEnd}
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <div className="flex shrink-0 items-center gap-1">
+                  <ComposerToolsButton
+                    open={menu.open}
+                    disabled={disabled || resolving || running}
+                    aria-label={agentsT("openComposerTools")}
+                    title={agentsT("openComposerTools")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={menu.openFromButton}
+                  />
+                  {pinnedOptions.map((option) => {
+                    const Icon = option.icon;
+                    return (
+                      <Button
+                        key={option.id}
+                        type="button"
+                        data-composer-shortcut={option.id}
+                        disabled={
+                          disabled || resolving || running || option.disabled
+                        }
+                        aria-label={option.label}
+                        title={option.label}
+                        onClick={() => activateShortcut(option)}
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 rounded-full"
+                      >
+                        <Icon className="size-4" />
+                      </Button>
+                    );
+                  })}
+                </div>
+                <div className="flex min-w-0 items-center gap-1">
+                  {toolbarStart}
+                  {toolbarEnd}
+                </div>
               </div>
             }
           />

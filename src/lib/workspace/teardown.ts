@@ -6,6 +6,7 @@ import {
   removeDockerSandboxRuntimeStrict,
   removeDockerVolumeStrict,
 } from "@/lib/sandboxes/runtime";
+import { deleteVmResources } from "@/lib/sandboxes/vm/libvirt";
 import { disconnectConnector } from "@/lib/sandboxes/connector-broker";
 import { removeDeploymentConfigVolume } from "@/lib/process/deployment-config-volume";
 import { removeDeploymentWorkspaceVolume } from "@/lib/process/deployment-workspace-volume";
@@ -103,6 +104,7 @@ export async function killWorkspaceProcesses(
       disconnectConnector(sandbox.id, "workspace deleted");
   }
   for (const sandbox of sandboxes) {
+    if (sandbox.kind === "vm") await deleteVmResources(sandbox.id);
     for (const snapshot of sandbox.snapshots) {
       await removeDockerVolumeStrict(snapshot.volumeName);
     }

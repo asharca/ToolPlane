@@ -9,6 +9,7 @@ import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { DialogField } from "@/components/dashboard/dialog";
 import { notify } from "@/components/dashboard/Toaster";
 import { cloneAgentAction } from "@/lib/agents/config-actions";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 
 export function AgentClonePanel({
   slug,
@@ -17,6 +18,7 @@ export function AgentClonePanel({
   mcpCount,
   skillCount,
   piPackageCount,
+  agentQuota,
 }: {
   slug: string;
   agentId: string;
@@ -24,6 +26,7 @@ export function AgentClonePanel({
   mcpCount: number;
   skillCount: number;
   piPackageCount: number;
+  agentQuota: QuotaView;
 }) {
   const t = useTranslations("console.agents");
   const [state, action] = useActionState(cloneAgentAction, {});
@@ -31,6 +34,9 @@ export function AgentClonePanel({
     String(t("agentCopyName", { name: agentName })),
   );
   const nameId = useId();
+  const quotaReasonId = useId();
+  const quotaFull =
+    agentQuota.limit !== null && agentQuota.used >= agentQuota.limit;
   const options = [
     { name: "copyMcp", label: t("mcp"), count: mcpCount },
     { name: "copySkills", label: t("skills"), count: skillCount },
@@ -41,8 +47,11 @@ export function AgentClonePanel({
   );
 
   useEffect(() => {
-    if (state.error) notify(state.error, { severity: "error" });
-  }, [state]);
+    if (state.error)
+      notify(t.has(state.error) ? t(state.error) : state.error, {
+        severity: "error",
+      });
+  }, [state, t]);
 
   return (
     <form action={action} className="min-w-0 space-y-5 px-6 py-5">
@@ -85,10 +94,31 @@ export function AgentClonePanel({
           />
         </div>
       </DialogField>
-      <SubmitButton size="md" pendingLabel={t("cloning")} flash={false}>
-        <CopyPlus className="size-4" />
-        {t("cloneAgent")}
-      </SubmitButton>
+      <div className="flex flex-wrap items-center gap-3">
+        <SubmitButton
+          size="md"
+          pendingLabel={t("cloning")}
+          flash={false}
+          disabled={quotaFull}
+          aria-describedby={quotaFull ? quotaReasonId : undefined}
+        >
+          <CopyPlus className="size-4" />
+          {t("cloneAgent")}
+        </SubmitButton>
+        {agentQuota.limit !== null && (
+          <span className="text-sm tabular-nums text-muted-foreground">
+            {t("agentQuotaUsage", {
+              used: agentQuota.used,
+              limit: agentQuota.limit,
+            })}
+          </span>
+        )}
+      </div>
+      {quotaFull && (
+        <p id={quotaReasonId} className="text-sm text-muted-foreground">
+          {t("agentQuotaReached", { limit: agentQuota.limit ?? 0 })}
+        </p>
+      )}
     </form>
   );
 }

@@ -13,6 +13,7 @@ import {
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
+  Bot,
   Check,
   ChevronRight,
   Loader2,
@@ -70,7 +71,9 @@ type UserWorkspaceAccessProps = {
   userSuspended?: boolean;
   entries: WorkspaceAccessEntry[];
   ownedWorkspaces: number;
-  maxOwnedWorkspaces: number;
+  /** `null` when the user is exempt from count limits. */
+  maxOwnedWorkspaces: number | null;
+  maxAgentsPerWorkspace: number | null;
 };
 
 export function UserWorkspaceAccess({
@@ -79,6 +82,7 @@ export function UserWorkspaceAccess({
   entries,
   ownedWorkspaces,
   maxOwnedWorkspaces,
+  maxAgentsPerWorkspace,
 }: UserWorkspaceAccessProps) {
   const t = useTranslations("adminWorkspaceAccess");
   const [filterQuery, setFilterQuery] = useState("");
@@ -103,7 +107,12 @@ export function UserWorkspaceAccess({
       title={t("title")}
       actions={
         <AdminBadge tone="neutral">
-          {t("ownedQuota", { used: ownedWorkspaces, max: maxOwnedWorkspaces })}
+          {maxOwnedWorkspaces === null
+            ? t("ownedCount", { used: ownedWorkspaces })
+            : t("ownedQuota", {
+                used: ownedWorkspaces,
+                max: maxOwnedWorkspaces,
+              })}
         </AdminBadge>
       }
       padded={false}
@@ -174,6 +183,7 @@ export function UserWorkspaceAccess({
               key={entry.workspace.id}
               userId={userId}
               entry={entry}
+              maxAgents={maxAgentsPerWorkspace}
             />
           ))}
         </ul>
@@ -567,9 +577,11 @@ function applyRowOptimisticAction(
 function WorkspaceAccessRow({
   userId,
   entry,
+  maxAgents,
 }: {
   userId: string;
   entry: WorkspaceAccessEntry;
+  maxAgents: number | null;
 }) {
   const t = useTranslations("adminWorkspaceAccess");
   const isOwner = entry.role === "owner";
@@ -701,6 +713,19 @@ function WorkspaceAccessRow({
         </Link>
 
         <div className="flex items-center gap-2.5 sm:shrink-0">
+          <span
+            className={cn(
+              "inline-flex cursor-default items-center gap-1.5 text-xs tabular-nums text-muted-foreground",
+              maxAgents !== null &&
+                entry.agentCount >= maxAgents &&
+                "font-medium text-foreground",
+            )}
+          >
+            <Bot className="size-3.5" aria-hidden="true" />
+            {maxAgents === null
+              ? t("agentCount", { used: entry.agentCount })
+              : t("agentQuota", { used: entry.agentCount, max: maxAgents })}
+          </span>
           <span className="inline-flex cursor-default items-center gap-1.5 text-xs text-muted-foreground">
             <ShieldCheck className="size-3.5" aria-hidden="true" />
             {t("allPermissions")}

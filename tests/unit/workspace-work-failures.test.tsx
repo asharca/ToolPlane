@@ -162,7 +162,7 @@ describe("conversation workspace selection", () => {
     const view = render(
       <WorkspaceWork {...props} selectedConversation={conversation} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sandbox directory" }));
     expect(screen.getByTestId("selected-workspace")).toHaveTextContent(
       "isolated-deployment-one",
     );
@@ -189,6 +189,9 @@ describe("conversation workspace selection", () => {
         }}
       />,
     );
+    // Panel open state binds to its conversation and closes when switching sessions.
+    expect(screen.queryByTestId("selected-workspace")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sandbox directory" }));
     expect(screen.getByTestId("selected-workspace")).toHaveTextContent(
       "isolated-deployment-two",
     );
@@ -224,9 +227,85 @@ describe("conversation workspace selection", () => {
       />,
     );
     expect(screen.queryByTestId("selected-workspace")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sandbox directory" }));
     expect(
       screen.getByText(/workspace will be created on its first execution/),
     ).toBeInTheDocument();
+  });
+
+  it("shows the sent message and waiting state immediately without flashing back to the previous conversation while navigation settles", async () => {
+    class InertEvents {
+      addEventListener() {}
+      close() {}
+    }
+    vi.stubGlobal("EventSource", InertEvents);
+
+    let resolveCreate: ((res: Response) => void) | undefined;
+    const fetchMock = vi.fn(
+      (url: string) =>
+        new Promise<Response>((resolve) => {
+          if (url === "/api/v1/work-sessions") {
+            resolveCreate = resolve;
+            return;
+          }
+          resolve(Response.json({ ok: true }));
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <WorkspaceWork
+        slug="team"
+        workspaceId="workspace"
+        providers={providers}
+        agents={[agent]}
+        sessions={[
+          {
+            ...session,
+            id: "previous-work",
+            messages: [
+              {
+                id: "old-msg",
+                role: "assistant",
+                parts: [{ type: "text", text: "Previous session transcript" }],
+              },
+            ],
+          },
+        ]}
+        selectedWorkSessionId="previous-work"
+      />,
+    );
+    expect(screen.getByText("Previous session transcript")).toBeInTheDocument();
+
+    // Enter new draft mode via Cmd+Shift+O while server props still point to previous-work.
+    fireEvent.keyDown(window, { key: "o", metaKey: true, shiftKey: true });
+    expect(
+      screen.queryByText("Previous session transcript"),
+    ).not.toBeInTheDocument();
+
+    const input = screen.getByRole("combobox", {
+      name: "What should the Agent accomplish?",
+    });
+    fireEvent.change(input, { target: { value: "Ship new feature" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send prompt" }));
+
+    // Immediately upon clicking send (before POST resolves): user message & waiting state appear, zero flashback.
+    expect(screen.getByText("Ship new feature")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Previous session transcript"),
+    ).not.toBeInTheDocument();
+
+    // After POST resolves (while router.push async RSC navigation has NOT yet updated selectedWorkSessionId prop):
+    await act(async () => {
+      resolveCreate?.(Response.json({ workSessionId: "new-work-id" }));
+    });
+    expect(screen.getByText("Ship new feature")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Previous session transcript"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Historical session messages and files are read-only/),
+    ).not.toBeInTheDocument();
   });
 });
 

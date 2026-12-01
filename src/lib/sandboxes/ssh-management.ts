@@ -15,6 +15,7 @@ import { withLogContext } from "@/lib/observability/context";
 import type { Prisma } from "@prisma/client";
 import { sandboxManagementUser } from "./mcp-management";
 import { privateJson, readSandboxJson, RequestBodyError } from "./http-body";
+import { admitSandboxHostOperation } from "./host-operation-limit";
 import {
   prepareSshServerRecord,
   scanSshHostKeys,
@@ -29,20 +30,6 @@ const Create = SshServerInput.extend({
   acknowledgeHostAccess: z.literal(true),
 }).strict();
 const Scan = z.object({ host: SshHost, port: SshPort.default(22) }).strict();
-
-// Host-key scans and login tests open outbound connections; bound them per user.
-const attempts = new Map<string, { until: number; count: number }>();
-function admit(userId: string) {
-  const now = Date.now();
-  for (const [key, value] of attempts)
-    if (value.until <= now) attempts.delete(key);
-  const entry = attempts.get(userId);
-  if (!entry) {
-    attempts.set(userId, { until: now + 60_000, count: 1 });
-    return true;
-  }
-  return ++entry.count <= 20;
-}
 
 const failure = (code: string, error: string, status: number) =>
   privateJson({ error, code }, status);
@@ -76,7 +63,7 @@ export function handleSshHostKeys(
   return withLogContext({ suppressPayload: true }, async () => {
     const access = await authorize(req, workspaceId);
     if (!access) return failure("SSH_UNAVAILABLE", "Workspace not found.", 404);
-    if (!admit(access.user.id))
+    if (!admitSandboxHostOperation(access.user.id))
       return failure("SSH_RATE_LIMITED", "Too many SSH checks.", 429);
     try {
       const parsed = Scan.safeParse(await readSandboxJson(req, 4_096));
@@ -105,7 +92,7 @@ export function handleSshSandboxes(
     if (!access) return failure("SSH_UNAVAILABLE", "Workspace not found.", 404);
     if (req.method !== "POST")
       return failure("SSH_INVALID_INPUT", "Method not allowed.", 405);
-    if (!admit(access.user.id))
+    if (!admitSandboxHostOperation(access.user.id))
       return failure("SSH_RATE_LIMITED", "Too many SSH checks.", 429);
     const release = beginWorkspaceOperation(workspaceId);
     if (!release)

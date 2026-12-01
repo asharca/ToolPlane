@@ -31,6 +31,7 @@ import { Button } from "@/components/motion/button";
 import { Input } from "@/components/motion/input";
 import {
   previewMcpConfigAction,
+  revealMcpVariableAction,
   saveMcpConfigAction,
   setMcpVariablesAction,
   updateMcpDependenciesAction,
@@ -497,6 +498,8 @@ type VariableRow = {
   required: boolean;
   isNew: boolean;
   value: string;
+  /** Stored value after an explicit reveal; an unchanged value is not resubmitted. */
+  original?: string;
   visible: boolean;
   removed: boolean;
 };
@@ -535,6 +538,8 @@ export function McpConfigVariablesPanel({
   const nextId = useRef(variables.length);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [revealingId, setRevealingId] = useState<number | null>(null);
+  const [revealFailedId, setRevealFailedId] = useState<number | null>(null);
 
   const changes = useMemo(() => {
     const values: Record<string, string> = {};
@@ -546,7 +551,7 @@ export function McpConfigVariablesPanel({
         if (!row.isNew && row.set) remove.push(key);
         continue;
       }
-      if (row.value.length > 0) {
+      if (row.value.length > 0 && row.value !== row.original) {
         values[key] = row.value;
       }
     }
@@ -583,6 +588,46 @@ export function McpConfigVariablesPanel({
     setRows((current) =>
       current.map((row) => (row.id === id ? { ...row, ...patch } : row)),
     );
+  }
+
+  async function toggleVisible(row: VariableRow) {
+    setRevealFailedId(null);
+    if (row.visible) {
+      updateRow(row.id, { visible: false });
+      return;
+    }
+    if (!row.set || row.value) {
+      updateRow(row.id, { visible: true });
+      return;
+    }
+    if (row.original !== undefined) {
+      updateRow(row.id, { value: row.original, visible: true });
+      return;
+    }
+    setRevealingId(row.id);
+    try {
+      const result = await revealMcpVariableAction({
+        workspace,
+        deploymentId,
+        key: row.key,
+      });
+      if (!result.ok) {
+        setRevealFailedId(row.id);
+        return;
+      }
+      const value = result.value;
+      setRows((current) =>
+        current.map((candidate) =>
+          candidate.id === row.id && !candidate.value
+            ? { ...candidate, value, original: value, visible: true }
+            : candidate,
+        ),
+      );
+    } catch {
+      setRevealFailedId(row.id);
+    } finally {
+      setRevealingId(null);
+    }
   }
 
   function addRow() {
@@ -792,24 +837,26 @@ export function McpConfigVariablesPanel({
                           : t("config.variableValuePlaceholder")
                       }
                       disabled={isPending}
+                      error={revealFailedId === row.id || undefined}
                       className="min-w-0 flex-1 font-mono text-xs"
                     />
-                    {row.value.length > 0 ? (
+                    {row.set || row.value.length > 0 ? (
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={isPending}
+                        disabled={isPending || revealingId === row.id}
+                        aria-pressed={row.visible}
                         aria-label={
                           row.visible
                             ? t("config.hideTypedValue")
                             : t("config.showTypedValue")
                         }
-                        onClick={() =>
-                          updateRow(row.id, { visible: !row.visible })
-                        }
+                        onClick={() => void toggleVisible(row)}
                       >
-                        {row.visible ? (
+                        {revealingId === row.id ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : row.visible ? (
                           <EyeOff className="size-3.5" />
                         ) : (
                           <Eye className="size-3.5" />
@@ -817,6 +864,11 @@ export function McpConfigVariablesPanel({
                       </Button>
                     ) : null}
                   </div>
+                ) : null}
+                {revealFailedId === row.id && !row.removed ? (
+                  <p className="text-xs text-destructive" role="alert">
+                    {t("revealSensitiveConfigFailed")}
+                  </p>
                 ) : null}
               </div>
             );

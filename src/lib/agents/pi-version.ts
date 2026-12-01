@@ -1,5 +1,7 @@
 /** Pi SDK installed in every Agent sandbox and written to new revisions, sessions and packages. */
 export const PI_SDK_VERSION = "1.5.2";
+/** Session-sandbox path of the SDK tree; the installer accepts only this target. */
+export const PI_SDK_RUNTIME_DIRECTORY = `/workspace/.toolplane/runtime-packages/pi-sdk-${PI_SDK_VERSION}`;
 /** Earlier pins whose revisions, sessions and package captures continue on PI_SDK_VERSION. */
 export const LEGACY_PI_SDK_VERSIONS = ["0.87.1"] as const;
 export const PI_SDK_VERSIONS = [

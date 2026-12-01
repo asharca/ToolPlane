@@ -1,9 +1,9 @@
-import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { withRequestLogging } from "@/lib/observability/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { resolveRequestUser } from "@/lib/auth/request-user";
-import { db } from "@/lib/db";
+import { sandboxManagementUser } from "@/lib/sandboxes/mcp-management";
+import { privateJson } from "@/lib/sandboxes/http-body";
+import { findScreenSandbox } from "@/lib/sandboxes/vm/screen";
 import { isSameOriginRequest } from "@/lib/http/origin";
 import { setScreenSessionControl } from "@/lib/sandboxes/connector-broker";
 
@@ -24,7 +24,7 @@ export const POST = withRequestLogging(
     { params }: { params: Promise<{ slug: string; sandboxId: string }> },
   ) {
     const { slug, sandboxId } = await params;
-    const user = await resolveRequestUser(req);
+    const user = await sandboxManagementUser(req);
     if (!user)
       return NextResponse.json(
         { error: "unauthorized" },
@@ -41,21 +41,11 @@ export const POST = withRequestLogging(
         { status: 403, headers },
       );
     }
-    const sandbox = await db.sandbox.findFirst({
-      where: {
-        id: sandboxId,
-        kind: { in: ["connector", "docker"] },
-        workspace: {
-          slug,
-          ...workspaceAccessWhere(user.id),
-        },
-      },
-      select: { id: true },
-    });
+    const sandbox = await findScreenSandbox(slug, sandboxId, user.id);
     if (!sandbox)
-      return NextResponse.json(
-        { error: "not found" },
-        { status: 404, headers },
+      return privateJson(
+        { error: "SSH_UNAVAILABLE", code: "SSH_UNAVAILABLE" },
+        404,
       );
     const body = Control.safeParse(await req.json().catch(() => null));
     if (!body.success)
@@ -68,6 +58,7 @@ export const POST = withRequestLogging(
         body.data.sessionId,
         sandbox.id,
         body.data.control,
+        user.id,
       );
       if (!found)
         return NextResponse.json(

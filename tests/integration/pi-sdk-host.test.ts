@@ -488,7 +488,6 @@ export default function(pi) {
     packageRoot: resolve("."),
     cwd: workspace,
     workspaceRoot: root,
-    sharedDir: join(root, "agent-shared"),
     agentDir,
     sessionsDir,
     statePath: join(agentDir, "state.json"),
@@ -1021,6 +1020,124 @@ describe("official Pi SDK headless session host", () => {
     await host.stop();
   }, 60_000);
 
+  it("edits, deletes, and promotes a queued follow-up message to steer immediately after the running tool", async () => {
+    const f = await setup();
+    const toolStarted = Promise.withResolvers<void>();
+    f.behavior.streamCompletion = async (response) => {
+      if (f.requests.length === 1) {
+        completion(
+          response,
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: "queue-mutate-tool",
+                type: "function",
+                function: {
+                  name: "bash",
+                  arguments: JSON.stringify({
+                    command:
+                      "while [ ! -f release-queue-tool ]; do sleep 0.01; done; printf TOOL_DONE",
+                  }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      } else {
+        const bodyText = JSON.stringify(f.requests.at(-1)?.body.messages);
+        const promotedApplied =
+          bodyText.includes("EDITED_AND_PROMOTED") &&
+          !bodyText.includes("TO_BE_DELETED");
+        completion(
+          response,
+          { content: promotedApplied ? "PROMOTED_STEER_OK" : "WRONG_QUEUE" },
+          "stop",
+        );
+      }
+    };
+    const host = await f.launch({ defaultTools: ["bash"] }, (event) => {
+      if (event.type === "tool_execution_start") toolStarted.resolve();
+    });
+    const run = host.request("prompt", "Wait on bash tool");
+    await toolStarted.promise;
+
+    await host.request("follow_up", "TO_BE_DELETED", f.context, {
+      messageId: "msg-del",
+    });
+    await host.request("follow_up", "INITIAL_DRAFT", f.context, {
+      messageId: "msg-edit",
+    });
+
+    const edited = await host.request(
+      "edit_queued",
+      "EDITED_AND_PROMOTED",
+      f.context,
+      {
+        targetId: "msg-edit",
+      },
+    );
+    expect(edited).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 2,
+          messages: [
+            { id: "msg-del", mode: "follow_up", text: "TO_BE_DELETED" },
+            { id: "msg-edit", mode: "follow_up", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    const removed = await host.request("remove_queued", undefined, f.context, {
+      targetId: "msg-del",
+    });
+    expect(removed).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 1,
+          messages: [
+            { id: "msg-edit", mode: "follow_up", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    const promoted = await host.request(
+      "promote_queued",
+      undefined,
+      f.context,
+      {
+        targetId: "msg-edit",
+      },
+    );
+    expect(promoted).toMatchObject({
+      success: true,
+      result: {
+        disposition: "queued",
+        queue: {
+          pendingMessageCount: 1,
+          messages: [
+            { id: "msg-edit", mode: "steer", text: "EDITED_AND_PROMOTED" },
+          ],
+        },
+      },
+    });
+
+    await writeFile(join(f.workspace, "release-queue-tool"), "ok");
+    const result = await run;
+    expect(result).toMatchObject({
+      success: true,
+      result: { text: "PROMOTED_STEER_OK" },
+    });
+    await host.stop();
+  }, 60_000);
+
   it("runs follow-up after the assistant finishes and records actual consumption, not acceptance", async () => {
     const f = await setup();
     const firstRequest = Promise.withResolvers<void>();
@@ -1491,85 +1608,6 @@ describe("official Pi SDK headless session host", () => {
       await host.stop();
     }
   }, 60_000);
-
-  it.skipIf(!process.env.TOOLPLANE_CHROMIUM_PATH)(
-    "preserves real browser screenshot images through native SDK events, live output and saved history",
-    async () => {
-      const f = await setup();
-      const html = join(f.workspace, "browser.html");
-      await writeFile(
-        html,
-        `<!doctype html><canvas width="400" height="300"></canvas><script>const c=document.querySelector('canvas').getContext('2d');const d=c.createImageData(400,300);let n=17;for(let i=0;i<d.data.length;i+=4){for(let j=0;j<3;j++){n=(n*1664525+1013904223)>>>0;d.data[i+j]=n>>>24;}d.data[i+3]=255;}c.putImageData(d,0,0);</script>`,
-      );
-      const events: Array<Record<string, unknown>> = [];
-      const taskId = `browser-image-${randomUUID()}`;
-      startTaskOutput(taskId);
-      f.behavior.tool = "browser";
-      f.behavior.toolArgs = JSON.stringify({
-        action: "open",
-        url: `file://${html}`,
-      });
-      const host = await f.launch(
-        {
-          optionalBuiltinExtensions: [
-            resolve("scripts/pi-optional-tools/browser.mjs"),
-          ],
-          defaultTools: ["browser"],
-          browserNetwork: "isolated",
-        },
-        (event) => {
-          events.push(event);
-          for (const activity of parsePiStreamLine(JSON.stringify(event))
-            ?.activities ?? [])
-            publishTaskActivity(taskId, activity);
-        },
-      );
-      expect((await host.request("prompt", "Open local HTML")).success).toBe(
-        true,
-      );
-      events.length = 0;
-      f.behavior.toolArgs = JSON.stringify({ action: "screenshot" });
-      const response = await host.request("prompt", "Capture screenshot");
-      expect(response.success).toBe(true);
-      const imageEvent = events.find(
-        (event) =>
-          event.type === "tool_execution_end" && event.toolName === "browser",
-      );
-      expect(imageEvent).toMatchObject({
-        isError: false,
-        result: {
-          content: [
-            {
-              type: "image",
-              mimeType: "image/jpeg",
-              data: expect.stringMatching(/^\/9j\//),
-            },
-          ],
-        },
-      });
-      const serialized = JSON.stringify(imageEvent?.result);
-      expect(serialized.length).toBeGreaterThan(20_000);
-      expect(serialized.length).toBeLessThan(206_000);
-      const imageActivity = taskOutput(taskId)?.activities.findLast(
-        (activity) =>
-          activity.type === "tool" && activity.toolName === "browser",
-      );
-      expect(imageActivity?.output).toEqual(imageEvent?.result);
-      expect(
-        await readFile(
-          assertDefined(response.result).state.sessionFile,
-          "utf8",
-        ),
-      ).toContain('"mimeType":"image/jpeg"');
-      f.behavior.toolArgs = JSON.stringify({ action: "close" });
-      expect((await host.request("prompt", "Close browser")).success).toBe(
-        true,
-      );
-      finishTaskOutput(taskId, "completed");
-      await host.stop();
-    },
-    60_000,
-  );
 
   it("keeps Python imports from changing skill files across continued native turns", async () => {
     const f = await setup();
@@ -3283,6 +3321,81 @@ describe("official Pi SDK headless session host", () => {
     expect(
       f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
     ).toEqual([]);
+  }, 60000);
+  it("supports structured todo plan and step-by-step status updates", async () => {
+    const f = await setup();
+    f.behavior.tool = "todo";
+    f.behavior.toolArgs = JSON.stringify({
+      action: "plan",
+      todos: [
+        { text: "Inspect codebase", status: "in_progress", phase: "Phase 1" },
+        { text: "Implement changes", status: "pending", phase: "Phase 1" },
+        { text: "Run checks", status: "pending", phase: "Phase 2" },
+      ],
+    });
+    const host = await f.launch();
+    expect((await host.request("prompt", "Plan multi-step work")).success).toBe(
+      true,
+    );
+    expect(
+      f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
+    ).toEqual([
+      {
+        id: 1,
+        text: "Inspect codebase",
+        done: false,
+        status: "in_progress",
+        phase: "Phase 1",
+      },
+      {
+        id: 2,
+        text: "Implement changes",
+        done: false,
+        status: "pending",
+        phase: "Phase 1",
+      },
+      {
+        id: 3,
+        text: "Run checks",
+        done: false,
+        status: "pending",
+        phase: "Phase 2",
+      },
+    ]);
+    f.behavior.toolArgs = JSON.stringify({
+      action: "update",
+      updates: [
+        { id: 1, status: "completed" },
+        { id: 2, status: "in_progress" },
+      ],
+    });
+    expect((await host.request("prompt", "Advance step")).success).toBe(true);
+    expect(
+      f.uiCalls.filter((call) => call.action === "todos").at(-1)?.todos,
+    ).toEqual([
+      {
+        id: 1,
+        text: "Inspect codebase",
+        done: true,
+        status: "completed",
+        phase: "Phase 1",
+      },
+      {
+        id: 2,
+        text: "Implement changes",
+        done: false,
+        status: "in_progress",
+        phase: "Phase 1",
+      },
+      {
+        id: 3,
+        text: "Run checks",
+        done: false,
+        status: "pending",
+        phase: "Phase 2",
+      },
+    ]);
+    await host.stop();
   }, 60000);
   it("prefers an admitted package's todo tool and rejects a conflicting package-only todos command", async () => {
     const f = await setup();

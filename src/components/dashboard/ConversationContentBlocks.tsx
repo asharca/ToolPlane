@@ -3,6 +3,7 @@
 import { useAgentUiLabels } from "./agent-ui-labels";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
+  AlertCircle,
   Bot,
   Brain,
   ChevronDown,
@@ -15,11 +16,12 @@ import { useFormatter, useTranslations } from "next-intl";
 import { AgentDisclosure } from "@/components/agents/agent-disclosure";
 import { ThinkingShimmer } from "@/components/agents/loading-states/thinking-shimmer";
 import { MessageTyping } from "@/components/agents/message";
+import { TodoList } from "@/components/agents/todo-list";
 import { ToolResult } from "@/components/agents/tool-result";
 import { ConversationFilePreview } from "@/components/dashboard/ConversationComposer";
 import {
   AssistantMarkdown,
-  assistantCodeRenderers,
+  assistantMarkdownComponents,
   StreamRuleNotice,
   ToolPayload,
   toolResultUnboundedHeight,
@@ -28,7 +30,11 @@ import { CopyButton } from "@/components/dashboard/CopyButton";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { ConversationToolDiff } from "./ConversationToolDiff";
 import { ConversationToolOutput } from "@/components/dashboard/ConversationToolOutput";
-import { SubagentActivity } from "./agents/SubagentActivity";
+import {
+  SubagentActivity,
+  SubagentSourceLabel,
+  subagentSourceKey,
+} from "./agents/SubagentActivity";
 import { HookActivity, HookActivitySchema } from "./agents/HookActivity";
 import { AdvisorSuggestionsCard } from "./agents/AdvisorSuggestionsCard";
 import {
@@ -41,6 +47,7 @@ import {
   displayToolName,
   splitReasoning,
   formatContentDuration,
+  toolInputSummary,
   type ContentBlock,
   type ContentStep,
   type ReasoningOutline,
@@ -64,6 +71,7 @@ type Props = {
   activeLabel?: string;
   toolOverride?: (toolCallId: string) => ContentToolOverride | undefined;
   extraSteps?: ContentStep[];
+  suppressEmptyProcessFailure?: boolean;
 };
 
 type ProcessBlock = Extract<ContentBlock, { kind: "process" }>;
@@ -104,13 +112,19 @@ function dataStepContent(
               : data.runtimeKind === "dsh"
                 ? "DeepSeek Harness"
                 : "—";
-      return (
-        <p className="text-xs text-muted-foreground">
-          {data.status === "cancelled"
-            ? t("runtimeCancelled", { runtime })
-            : (data.text ?? runtime)}
-        </p>
-      );
+      if (data.status === "cancelled") {
+        return (
+          <p className="text-xs text-muted-foreground">
+            {t("runtimeCancelled", { runtime })}
+          </p>
+        );
+      }
+      if (typeof data.text === "string" && data.text.trim()) {
+        return (
+          <p className="text-xs text-muted-foreground">{data.text.trim()}</p>
+        );
+      }
+      return null;
     }
     default:
       return assertNever(step.type);
@@ -130,66 +144,7 @@ function formatPayload(value: unknown): string {
   }
 }
 
-const SUMMARY_KEYS = [
-  "command",
-  "cmd",
-  "query",
-  "q",
-  "path",
-  "file_path",
-  "filePath",
-  "url",
-  "pattern",
-  "name",
-] as const;
-
-const PATH_KEYS: ReadonlySet<string> = new Set([
-  "path",
-  "file_path",
-  "filePath",
-]);
-const SUMMARY_LENGTH = 120;
-const PATH_SUMMARY_LENGTH = 72;
-// A session's working directory and the pinned runtime directory beneath it are
-// platform plumbing: over 100 characters ahead of the part that tells calls apart.
-const SESSION_ROOT =
-  /\/workspace\/conversations\/(?:conversation|context)-[0-9a-f]{64}(?:\/(?=\S))?/g;
-const RUNTIME_ROOT =
-  /\.toolplane\/runtimes\/[^/\s]+\/agents\/[^/\s]+\/(?:revisions\/[^/\s]+\/)?/g;
-
-function summaryText(value: string, path: boolean): string | undefined {
-  const text = value
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(SESSION_ROOT, (root) => (root.endsWith("/") ? "" : "."))
-    .replace(RUNTIME_ROOT, "…/");
-  if (!path || text.length <= PATH_SUMMARY_LENGTH)
-    return text.slice(0, SUMMARY_LENGTH) || undefined;
-  // The file name is what distinguishes one path from the next.
-  return `${text.slice(0, 20)}…${text.slice(21 - PATH_SUMMARY_LENGTH)}`;
-}
-
-/** One-line argument hint so consecutive calls of the same tool stay distinguishable. */
-export function toolInputSummary(value: unknown): string | undefined {
-  let input = value;
-  if (typeof value === "string") {
-    try {
-      input = JSON.parse(value);
-    } catch {
-      return summaryText(value, false);
-    }
-  }
-  if (!input || typeof input !== "object" || Array.isArray(input)) return;
-  const record = input as Record<string, unknown>;
-  const key = SUMMARY_KEYS.find((name) => typeof record[name] === "string");
-  const text =
-    key !== undefined
-      ? record[key]
-      : Object.values(record).find((item) => typeof item === "string");
-  return typeof text === "string"
-    ? summaryText(text, key !== undefined && PATH_KEYS.has(key))
-    : undefined;
-}
+export { toolInputSummary };
 
 type ThinkingStep = Extract<ContentStep, { kind: "thinking" }>;
 type TimelineStep =
@@ -239,10 +194,6 @@ function ConversationThinkingStep({
 }) {
   const t = useTranslations("console.work");
   const [expanded, setExpanded] = useState(false);
-  const renderers = useMemo(
-    () => (expanded ? assistantCodeRenderers(body) : undefined),
-    [expanded, body],
-  );
   const duration = formatContentDuration(durationMs);
   const durationLabel = duration ? (
     <span className="shrink-0 font-normal tabular-nums opacity-70">
@@ -297,7 +248,7 @@ function ConversationThinkingStep({
           <SafeStreamdown
             assistant
             mode="static"
-            plugins={{ renderers }}
+            components={assistantMarkdownComponents}
             preserveSoftBreaks
             linkSafety={{ enabled: true }}
           >
@@ -404,15 +355,25 @@ function ConversationToolStep({ step }: { step: ToolStep }) {
 function ConversationProcessBlock({
   block,
   activeLabel,
+  suppressEmptyProcessFailure = false,
 }: {
   block: ProcessBlock;
   activeLabel?: string;
+  suppressEmptyProcessFailure?: boolean;
 }) {
   const t = useTranslations("console.work");
   const id = useId();
   const working = block.status === "working";
+  const visibleTimeline = useMemo(
+    () =>
+      timelineSteps(block.steps).filter(
+        ({ step }) => step.kind !== "data" || dataStepContent(step, t) != null,
+      ),
+    [block.steps, t],
+  );
   const [open, setOpen] = useState(
-    block.status === "failed" || block.status === "cancelled",
+    (block.status === "failed" || block.status === "cancelled") &&
+      visibleTimeline.length > 0,
   );
   // Steps mount on first open and then keep their own disclosure state.
   const [visited, setVisited] = useState(open);
@@ -458,6 +419,32 @@ function ConversationProcessBlock({
       </div>
     );
   }
+  if (!working && visibleTimeline.length === 0) {
+    if (block.status === "failed" && suppressEmptyProcessFailure) {
+      return null;
+    }
+    if (block.status === "failed") {
+      return (
+        <div
+          data-ui="conversation-process"
+          data-state={block.status}
+          className="inline-flex items-center gap-1.5 rounded-md bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive"
+        >
+          <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>{summary}</span>
+        </div>
+      );
+    }
+    return (
+      <div
+        data-ui="conversation-process"
+        data-state={block.status}
+        className="text-xs text-muted-foreground"
+      >
+        {summary}
+      </div>
+    );
+  }
   return (
     <div
       data-ui="conversation-process"
@@ -474,14 +461,22 @@ function ConversationProcessBlock({
           setOpen((value) => !value);
           setVisited(true);
         }}
-        className="group flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg text-left text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        className={cn(
+          "group flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg text-left text-sm font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-border",
+          block.status === "failed"
+            ? "text-destructive/90 hover:text-destructive"
+            : "text-muted-foreground hover:text-foreground",
+        )}
       >
+        {block.status === "failed" && !working ? (
+          <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+        ) : null}
         <span className="min-w-0 truncate">
           {working ? <ThinkingShimmer>{label}</ThinkingShimmer> : summary}
         </span>
-        {block.steps.length > 1 && (working || !toolCount) ? (
+        {visibleTimeline.length > 1 && (working || !toolCount) ? (
           <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground/70">
-            ({block.steps.length})
+            ({visibleTimeline.length})
           </span>
         ) : null}
         <ChevronDown
@@ -500,7 +495,7 @@ function ConversationProcessBlock({
       >
         {visited ? (
           <ul className="m-0! list-none! space-y-1 p-0! py-2!">
-            {timelineSteps(block.steps).map((item) => {
+            {visibleTimeline.map((item) => {
               const { step } = item;
               const content =
                 step.kind === "data" ? dataStepContent(step, t) : undefined;
@@ -617,6 +612,76 @@ function ContextMaintenanceBlock({
   );
 }
 
+function ConversationTodoBlock({
+  block,
+}: {
+  block: Extract<ContentBlock, { kind: "todo-list" }>;
+}) {
+  const t = useTranslations("console.work.nativeUi");
+  const agentUi = useAgentUiLabels();
+  const groups = [
+    ...new Map(
+      block.todos.map((todo) => {
+        const phase = todo.phase ?? "";
+        return [
+          JSON.stringify([subagentSourceKey(todo.source), phase]),
+          { phase, source: todo.source },
+        ] as const;
+      }),
+    ).entries(),
+  ];
+  return (
+    <div data-ui="conversation-todo-list" className="space-y-2">
+      {groups.map(([key, { phase, source }]) => (
+        <TodoList
+          key={key}
+          defaultOpen
+          collapseOnComplete={false}
+          labels={agentUi.todoList}
+          title={
+            source ? (
+              <>
+                <SubagentSourceLabel source={source} /> · {phase || t("todos")}
+              </>
+            ) : (
+              phase || t("todos")
+            )
+          }
+          items={block.todos
+            .filter(
+              (todo) =>
+                subagentSourceKey(todo.source) === subagentSourceKey(source) &&
+                (todo.phase ?? "") === phase,
+            )
+            .map((todo) => ({
+              id: String(todo.id),
+              title: <span title={todo.text}>{todo.text}</span>,
+              status:
+                todo.status === "in_progress"
+                  ? "in-progress"
+                  : todo.status === "abandoned"
+                    ? "cancelled"
+                    : todo.status === "completed" || (!todo.status && todo.done)
+                      ? "completed"
+                      : "pending",
+              detail:
+                todo.status || todo.blocker ? (
+                  <span className="whitespace-pre-wrap break-words">
+                    {todo.status ? t(`todoStatus.${todo.status}`) : null}
+                    {todo.blocker ? (
+                      <span className="block text-amber-700 dark:text-amber-400">
+                        {t("blocker", { reason: todo.blocker })}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : undefined,
+            }))}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** One ordered display path for Assistant, Agent and Work UI-message parts. */
 export function ConversationContentBlocks({
   messageId,
@@ -625,6 +690,7 @@ export function ConversationContentBlocks({
   activeLabel,
   toolOverride,
   extraSteps,
+  suppressEmptyProcessFailure = false,
 }: Props): ReactNode {
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
@@ -673,10 +739,25 @@ export function ConversationContentBlocks({
         )}
       </div>
     );
+  const nonFileBlocks = blocks.filter((block) => block.kind !== "file");
+  const fileBlocks = blocks.filter(
+    (block): block is Extract<ContentBlock, { kind: "file" }> =>
+      block.kind === "file",
+  );
+  const maintenanceBlocks = nonFileBlocks.filter(
+    (block): block is Extract<ContentBlock, { kind: "context-maintenance" }> =>
+      block.kind === "context-maintenance",
+  );
+  const mainBlocks = nonFileBlocks.filter(
+    (block) => block.kind !== "context-maintenance",
+  );
+
   return (
     <div className="w-full min-w-0 space-y-3">
-      {blocks.map((block) => {
+      {mainBlocks.map((block) => {
         switch (block.kind) {
+          case "todo-list":
+            return <ConversationTodoBlock key={block.id} block={block} />;
           case "stream-rule":
             return <StreamRuleNotice key={block.id} trigger={block.trigger} />;
           case "text":
@@ -687,32 +768,51 @@ export function ConversationContentBlocks({
                 streaming={block.streaming}
               />
             ) : null;
-          case "context-maintenance":
-            return <ContextMaintenanceBlock key={block.id} block={block} />;
-          case "file":
-            return (
-              <ConversationFilePreview
-                key={block.id}
-                name={block.filename ?? t("attachment")}
-                url={block.url}
-                mimeType={block.mediaType}
-                producer={block.producer}
-                size={block.size}
-                display="inline"
-              />
-            );
           case "process":
             return (
               <ConversationProcessBlock
                 key={block.id}
                 block={block}
                 activeLabel={streaming ? activeLabel : undefined}
+                suppressEmptyProcessFailure={
+                  suppressEmptyProcessFailure &&
+                  mainBlocks.filter((item) => item.kind === "process").at(-1)
+                    ?.id === block.id
+                }
               />
             );
           default:
             return assertNever(block);
         }
       })}
+      {fileBlocks.length > 0 ? (
+        <div
+          data-ui="conversation-deliverables"
+          className={cn(
+            "grid gap-2 pt-1",
+            fileBlocks.length > 1
+              ? "grid-cols-1 sm:grid-cols-2"
+              : "max-w-sm grid-cols-1",
+          )}
+        >
+          {fileBlocks.map((block) => (
+            <ConversationFilePreview
+              key={block.id}
+              artifactId={block.id}
+              name={block.filename ?? t("attachment")}
+              url={block.url || undefined}
+              textContent={block.textContent}
+              mimeType={block.mediaType}
+              producer={block.producer}
+              size={block.size}
+              display="inline"
+            />
+          ))}
+        </div>
+      ) : null}
+      {maintenanceBlocks.map((block) => (
+        <ContextMaintenanceBlock key={block.id} block={block} />
+      ))}
     </div>
   );
 }

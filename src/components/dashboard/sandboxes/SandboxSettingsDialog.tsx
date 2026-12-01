@@ -18,6 +18,11 @@ import {
   DialogHeader,
   useDirtyFields,
 } from "@/components/dashboard/dialog";
+import {
+  useSandboxMutation,
+  type SandboxMutationAction,
+} from "./SandboxLifecycleForm";
+import { restoreSandboxConsoles } from "./console-release";
 
 export function SandboxSettingsDialog({
   title,
@@ -56,17 +61,31 @@ export function SandboxSettingsDialog({
 /** Section form that highlights edited native fields until the saved values return. */
 export function SandboxSettingsForm({
   action,
+  releaseDeploymentId,
   className,
   children,
 }: {
-  action: (formData: FormData) => void | Promise<void>;
+  action: SandboxMutationAction;
+  /** Close this deployment's console terminal first and report the result. */
+  releaseDeploymentId?: string;
   className?: string;
   children: ReactNode;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   useDirtyFields(formRef);
+  const mutate = useSandboxMutation(releaseDeploymentId ?? "");
+  async function submit(formData: FormData) {
+    if (!releaseDeploymentId) {
+      await action(formData);
+      return;
+    }
+    await mutate(action, formData, {
+      release: true,
+      onSuccess: () => restoreSandboxConsoles(releaseDeploymentId),
+    });
+  }
   return (
-    <form ref={formRef} action={action} className={className}>
+    <form ref={formRef} action={submit} className={className}>
       {children}
     </form>
   );

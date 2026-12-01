@@ -1,9 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
 import { mermaid } from "@streamdown/mermaid";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
-import { assistantCodeRenderers } from "@/components/dashboard/ConversationMessage";
+import { mermaidAssistantMarkdownComponents } from "@/components/dashboard/ConversationMessage";
 
 export default function MermaidAssistantMarkdown({
   text,
@@ -12,14 +11,14 @@ export default function MermaidAssistantMarkdown({
   text: string;
   streaming?: boolean;
 }) {
-  const renderers = useMemo(() => assistantCodeRenderers(text), [text]);
   return (
     <SafeStreamdown
       assistant
       mode={streaming ? "streaming" : "static"}
       parseIncompleteMarkdown={streaming}
       isAnimating={streaming}
-      plugins={{ mermaid, renderers }}
+      plugins={{ mermaid }}
+      components={mermaidAssistantMarkdownComponents}
       mermaid={{ config: { securityLevel: "strict" } }}
       preserveSoftBreaks
       linkSafety={{ enabled: true }}

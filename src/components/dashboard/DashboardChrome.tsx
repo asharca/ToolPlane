@@ -6,9 +6,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { Menu } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { DashboardSidebar } from "./DashboardSidebar";
-import type { WorkspaceCreationQuota } from "./WorkspaceForms";
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { DashboardLogo } from "./DashboardLogo";
 import { DashboardRuntimeConfigProvider } from "./DashboardRuntimeConfig";
+import { FeedbackCaptureProvider } from "./FeedbackScreenshotCapture";
 import { Toaster } from "./Toaster";
 import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
 import { dashboardSidebarCookieName } from "@/lib/sidebar-preferences";
@@ -48,7 +49,7 @@ export function DashboardChrome({
   workspaceName: string;
   userLabel: string;
   workspaces: Workspace[];
-  quota: WorkspaceCreationQuota;
+  quota: QuotaView;
   supportEmail: string;
   isAdmin?: boolean;
   initialSidebarCollapsed?: boolean;
@@ -226,52 +227,54 @@ export function DashboardChrome({
 
   return (
     <DashboardRuntimeConfigProvider supportEmail={supportEmail}>
-      <WorkspaceShell
-        className="h-dvh [--dashboard-page-header-height:2.75rem]"
-        open={effectiveOpen}
-        onOpenChange={(expanded) => setEffectiveCollapsed(!expanded)}
-        openMobile={open}
-        onOpenMobileChange={setOpen}
-        scroll="none"
-        sidebar={
-          <DashboardSidebar
-            slug={slug}
-            workspaceName={workspaceName}
-            userLabel={userLabel}
-            workspaces={workspaces}
-            quota={quota}
-            isAdmin={isAdmin}
-          />
-        }
-        mobileHeader={
-          <>
-            <AnimatedSidebarTrigger aria-label={t("openMenu")}>
-              <Menu aria-hidden="true" className="size-5" />
-            </AnimatedSidebarTrigger>
-            <DashboardLogo />
-            <span aria-hidden="true" className="text-border">
-              /
-            </span>
-            <span className="max-w-28 truncate text-xs font-medium text-muted-foreground">
-              {workspaceName}
-            </span>
-            {mobilePageTitle ? (
-              <>
-                <span aria-hidden="true" className="text-border">
-                  /
-                </span>
-                <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                  {mobilePageTitle}
-                </span>
-              </>
-            ) : null}
-          </>
-        }
-      >
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:color-mix(in_srgb,var(--foreground)_18%,transparent)_transparent] [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-foreground/20">
-          {children}
-        </main>
-      </WorkspaceShell>
+      <FeedbackCaptureProvider>
+        <WorkspaceShell
+          className="h-dvh [--dashboard-page-header-height:2.75rem]"
+          open={effectiveOpen}
+          onOpenChange={(expanded) => setEffectiveCollapsed(!expanded)}
+          openMobile={open}
+          onOpenMobileChange={setOpen}
+          scroll="none"
+          sidebar={
+            <DashboardSidebar
+              slug={slug}
+              workspaceName={workspaceName}
+              userLabel={userLabel}
+              workspaces={workspaces}
+              quota={quota}
+              isAdmin={isAdmin}
+            />
+          }
+          mobileHeader={
+            <>
+              <AnimatedSidebarTrigger aria-label={t("openMenu")}>
+                <Menu aria-hidden="true" className="size-5" />
+              </AnimatedSidebarTrigger>
+              <DashboardLogo />
+              <span aria-hidden="true" className="text-border">
+                /
+              </span>
+              <span className="max-w-28 truncate text-xs font-medium text-muted-foreground">
+                {workspaceName}
+              </span>
+              {mobilePageTitle ? (
+                <>
+                  <span aria-hidden="true" className="text-border">
+                    /
+                  </span>
+                  <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                    {mobilePageTitle}
+                  </span>
+                </>
+              ) : null}
+            </>
+          }
+        >
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:color-mix(in_srgb,var(--foreground)_18%,transparent)_transparent] [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-foreground/20">
+            {children}
+          </main>
+        </WorkspaceShell>
+      </FeedbackCaptureProvider>
       <ConfirmActionDialog
         open={pendingNav !== null}
         title={commonT("unsavedChanges")}

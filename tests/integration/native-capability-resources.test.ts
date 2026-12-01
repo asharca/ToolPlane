@@ -41,6 +41,7 @@ beforeAll(async () => {
       data: {
         email: `native-capability-${stamp}-${name}@example.invalid`,
         passwordHash: "fixture",
+        maxAgentsPerWorkspace: 100,
       },
     });
     users.push(user.id);

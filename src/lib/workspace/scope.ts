@@ -79,6 +79,36 @@ export function workspaceAccessWhere(
   };
 }
 
+/**
+ * Owner, or a manager-role member who still holds the permission. Unlike
+ * workspaceAccessWhere, a permission granted to an ordinary member is not
+ * enough; use it for host-level resources such as KVM computers.
+ */
+export function workspaceManagerAccessWhere(
+  actorUserId: string,
+  permission: WorkspacePermission,
+): Prisma.WorkspaceWhereInput {
+  return {
+    AND: [
+      workspaceAccessWhere(actorUserId, permission),
+      {
+        OR: [
+          { ownerId: actorUserId },
+          {
+            members: {
+              some: {
+                userId: actorUserId,
+                role: { in: [...MANAGER_ROLES] },
+                NOT: { revokedPermissions: { has: permission } },
+              },
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
 export function workspaceScopeWhere(
   scope: WorkspaceScope,
 ): Prisma.WorkspaceWhereInput {

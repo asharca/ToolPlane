@@ -1,15 +1,16 @@
 "use client";
 
 import {
+  cloneElement,
+  isValidElement,
   lazy,
   Suspense,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import type { CustomRendererProps, CustomRenderer } from "streamdown";
+import { useIsCodeFenceIncomplete } from "streamdown";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { StreamingResponse } from "@/components/agents/streaming-response";
 import { CodeBlock } from "@/components/agents/code-block";
@@ -376,39 +377,91 @@ const codeLanguages: Record<string, AgentCodeLanguage> = {
   gql: "graphql",
 };
 
+function extractCodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractCodeText).join("");
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractCodeText(node.props.children);
+  }
+  return "";
+}
+
 function AssistantCodeBlock({
   code,
   language,
   isIncomplete,
-}: CustomRendererProps) {
+}: {
+  code: string;
+  language: string;
+  isIncomplete: boolean;
+}) {
   const agentUi = useAgentUiLabels();
-  const normalized = language?.trim().toLowerCase() ?? "";
+  const normalized = language.trim().toLowerCase();
   const mappedLanguage = codeLanguages[normalized];
+  const copyableCode = code.replace(/\r\n?/g, "\n").replace(/\n$/, "");
   return (
     <CodeBlock
       code={code}
       language={mappedLanguage ?? "text"}
-      displayLanguage={normalized || undefined}
-      status={isIncomplete ? "streaming" : undefined}
+      displayLanguage={normalized || "text"}
+      status={isIncomplete ? "streaming" : "complete"}
+      showLineNumbers={false}
       maxHeight={560}
       labels={agentUi.codeBlock}
       onCopy={async () => {
-        await copyText(code);
+        await copyText(copyableCode);
       }}
     />
   );
 }
 
-/** Route every actual code-fence language to beUI without changing its contents. */
-export function assistantCodeRenderers(text: string): CustomRenderer[] {
-  const languages = new Set(["", "text", "plaintext"]);
-  for (const match of text.matchAll(
-    /^[ \t]*(?:`{3,}|~{3,})[ \t]*([^\s`~]+)/gm,
-  )) {
-    if (match[1].toLowerCase() !== "mermaid") languages.add(match[1]);
-  }
-  return [{ language: [...languages], component: AssistantCodeBlock }];
+/** Route every non-mermaid fenced/indented block (including untagged fences) to CodeBlock. */
+function createAssistantPre(allowMermaid: boolean) {
+  return function AssistantMarkdownPre({ children }: { children?: ReactNode }) {
+    const isIncomplete = useIsCodeFenceIncomplete();
+    if (
+      !isValidElement<{
+        className?: string;
+        children?: ReactNode;
+      }>(children)
+    ) {
+      const text = extractCodeText(children);
+      return text ? (
+        <AssistantCodeBlock
+          code={text}
+          language=""
+          isIncomplete={isIncomplete}
+        />
+      ) : null;
+    }
+    const match = /\blanguage-([^\s]+)/.exec(children.props.className ?? "");
+    const language = match?.[1] ?? "";
+    if (allowMermaid && language.toLowerCase() === "mermaid") {
+      return cloneElement(children, {
+        "data-block": "true",
+      } as Record<string, unknown>);
+    }
+    return (
+      <AssistantCodeBlock
+        code={extractCodeText(children.props.children)}
+        language={language}
+        isIncomplete={isIncomplete}
+      />
+    );
+  };
 }
+
+export const assistantMarkdownComponents = {
+  pre: createAssistantPre(false),
+};
+
+export const mermaidAssistantMarkdownComponents = {
+  pre: createAssistantPre(true),
+};
 
 export function AssistantMarkdown({
   text,
@@ -417,14 +470,13 @@ export function AssistantMarkdown({
   text: string;
   streaming?: boolean;
 }) {
-  const renderers = useMemo(() => assistantCodeRenderers(text), [text]);
   const markdown = (
     <SafeStreamdown
       assistant
       mode={streaming ? "streaming" : "static"}
       parseIncompleteMarkdown={streaming}
       isAnimating={streaming}
-      plugins={{ renderers }}
+      components={assistantMarkdownComponents}
       preserveSoftBreaks
       linkSafety={{ enabled: true }}
     >

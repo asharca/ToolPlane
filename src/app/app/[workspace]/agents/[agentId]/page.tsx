@@ -3,6 +3,8 @@ import { redirect, notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { listSandboxes } from "@/lib/sandboxes/queries";
+import { agentComputerView } from "@/lib/agents/computer";
+import { getAgentDesktopState } from "@/lib/agents/desktop";
 import {
   isExternalSandboxAccess,
   isExternalSandboxCandidate,
@@ -34,6 +36,8 @@ import { listPluginBindingDeployments } from "@/lib/plugins/binding-deployments"
 import { reasoningModelIds } from "@/lib/agents/model";
 import { normalizeReasoningLevel } from "@/lib/agents/constants";
 import { A2A_LIMITS } from "@/lib/a2a/model";
+import { getAgentQuota } from "@/lib/workspace/quotas";
+import { sandboxDisplayStatus } from "@/components/dashboard/sandboxes/vm";
 
 export const dynamic = "force-dynamic";
 
@@ -90,6 +94,9 @@ export default async function AgentDetailPage({
     pluginDeployments,
     current,
     externalLinks,
+    agentQuota,
+    computer,
+    desktop,
   ] = await Promise.all([
     listAgentChannelConnections(ws.id, agentId),
     listProviders(ws.id),
@@ -101,12 +108,19 @@ export default async function AgentDetailPage({
     listPluginBindingDeployments(ws.id),
     db.agent.findFirst({
       where: { id: agentId, workspaceId: ws.id },
-      select: { currentRevisionVersion: true, advisor: true },
+      select: {
+        currentRevisionVersion: true,
+        advisor: true,
+        computerSandboxId: true,
+      },
     }),
     db.agentExternalSandbox.findMany({
       where: { agentId, agent: { workspaceId: ws.id } },
       select: { sandboxId: true, access: true },
     }),
+    getAgentQuota(ws.id),
+    agentComputerView(ws.id, agentId),
+    getAgentDesktopState(ws, agentId),
   ]);
   const ownSandboxId = agent.sandboxes.find(
     (link) => link.isDefault,
@@ -224,10 +238,14 @@ export default async function AgentDetailPage({
                 ),
               }
             : null,
+          computer,
+          desktop: { available: desktop.available, enabled: desktop.enabled },
+          agentQuota,
           // Attached rows stay listed in any state so saving never detaches them silently.
           externalSandboxes: sandboxes
             .filter(
               (sandbox) =>
+                sandbox.id !== current?.computerSandboxId &&
                 isExternalSandboxCandidate({
                   kind: sandbox.kind,
                   config: sandbox.config,
@@ -258,9 +276,10 @@ export default async function AgentDetailPage({
                 name: sandbox.name,
                 kind: sandbox.kind,
                 access: isExternalSandboxAccess(access) ? access : null,
-                status: effectiveStatus(
-                  sandbox.deploymentId,
+                status: sandboxDisplayStatus(
+                  sandbox.kind,
                   sandbox.deployment.status,
+                  (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
                 ),
               };
             }),

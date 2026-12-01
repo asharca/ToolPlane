@@ -119,3 +119,232 @@ export function a2aWireContentParts(
 
   return result;
 }
+
+function isPlainTextWirePart(part: unknown): part is { text: string } {
+  if (!part || typeof part !== "object" || Array.isArray(part)) return false;
+  const record = part as Record<string, unknown>;
+  const metadata =
+    record.metadata && typeof record.metadata === "object"
+      ? (record.metadata as Record<string, unknown>)
+      : undefined;
+  return (
+    typeof record.text === "string" &&
+    metadata?.toolplaneFileId === undefined &&
+    record.raw === undefined &&
+    record.data === undefined
+  );
+}
+
+/** True when an A2A artifact is the turn's primary `result` text reply rather than a deliverable. */
+export function isA2AReplyArtifact(artifact: {
+  name?: string | null;
+  parts?: readonly unknown[];
+}): boolean {
+  const normalizedName = (artifact.name ?? "").trim().toLowerCase();
+  if (normalizedName !== "result") return false;
+  return (
+    Array.isArray(artifact.parts) &&
+    artifact.parts.length > 0 &&
+    artifact.parts.every(isPlainTextWirePart)
+  );
+}
+
+export function extractA2AReplyText(
+  artifacts: readonly {
+    name?: string | null;
+    parts?: readonly unknown[];
+  }[],
+): string {
+  return artifacts
+    .filter(isA2AReplyArtifact)
+    .flatMap((artifact) =>
+      (artifact.parts ?? []).flatMap((part) =>
+        isPlainTextWirePart(part) && part.text.trim() ? [part.text.trim()] : [],
+      ),
+    )
+    .join("\n\n");
+}
+
+function normalizeText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Promotes `result` text-only A2A artifacts into the message stream when no agent
+ * message already carries that reply, keeping deliverable artifacts strictly last.
+ */
+export function partitionA2ATaskConversation<
+  M extends {
+    id: string;
+    taskId: string;
+    role: string;
+    parts: unknown[];
+    time: string | null;
+  },
+  A extends {
+    id: string;
+    taskId: string;
+    name: string | null;
+    parts: unknown[];
+  },
+>(
+  messages: readonly M[],
+  artifacts: readonly A[],
+): { messages: M[]; artifacts: A[] } {
+  const nextMessages = [...messages];
+  const deliverables: A[] = [];
+
+  for (const artifact of artifacts) {
+    if (!isA2AReplyArtifact(artifact)) {
+      deliverables.push(artifact);
+      continue;
+    }
+    const replyText = normalizeText(
+      artifact.parts
+        .flatMap((part) => (isPlainTextWirePart(part) ? [part.text] : []))
+        .join("\n"),
+    );
+    if (!replyText) continue;
+    const alreadyInMessages = nextMessages.some((message) => {
+      if (message.taskId !== artifact.taskId || message.role === "user")
+        return false;
+      const existing = normalizeText(
+        message.parts
+          .flatMap((part) =>
+            part &&
+            typeof part === "object" &&
+            typeof (part as { text?: unknown }).text === "string"
+              ? [(part as { text: string }).text]
+              : [],
+          )
+          .join("\n"),
+      );
+      return existing === replyText || existing.includes(replyText);
+    });
+    if (alreadyInMessages) continue;
+    const synthetic = {
+      id: `${artifact.id}:reply`,
+      taskId: artifact.taskId,
+      role: "agent",
+      parts: artifact.parts,
+      time: null,
+    } as M;
+    const lastForTask = nextMessages.findLastIndex(
+      (message) => message.taskId === artifact.taskId,
+    );
+    if (lastForTask >= 0) {
+      nextMessages.splice(lastForTask + 1, 0, synthetic);
+    } else {
+      nextMessages.push(synthetic);
+    }
+  }
+
+  return { messages: nextMessages, artifacts: deliverables };
+}
+
+/**
+ * Converts non-reply A2A artifacts (`outputs`, files, structured JSON, named docs)
+ * into trailing deliverable `file` parts for unified conversation rendering & side-panel inspection.
+ */
+export function a2aDeliverableParts(
+  artifacts: readonly {
+    artifactId: string;
+    name?: string | null;
+    parts?: readonly A2AWirePart[];
+  }[],
+  options: { taskId: string; producer?: string },
+): A2AContentPart[] {
+  const result: A2AContentPart[] = [];
+  const producer = options.producer?.trim() || undefined;
+
+  for (const artifact of artifacts) {
+    if (isA2AReplyArtifact(artifact)) continue;
+    const rawName = artifact.name?.trim() || undefined;
+    const genericName =
+      !rawName ||
+      rawName.toLowerCase() === "outputs" ||
+      rawName.toLowerCase() === "result";
+    const parts = artifact.parts ?? [];
+
+    parts.forEach((part, index) => {
+      if (!part || typeof part !== "object") return;
+      const suffix = parts.length > 1 ? `-${index + 1}` : "";
+      if (typeof part.text === "string") {
+        if (!part.text.trim()) return;
+        const baseName =
+          part.filename?.trim() ||
+          (!genericName && rawName
+            ? `${rawName}${suffix}`
+            : `deliverable${suffix}`);
+        const filename = /\.[a-z0-9]{1,8}$/i.test(baseName)
+          ? baseName
+          : `${baseName}.md`;
+        result.push({
+          type: "file",
+          url: "",
+          textContent: part.text,
+          filename,
+          mediaType:
+            typeof part.mediaType === "string" &&
+            SAFE_MEDIA_TYPE.test(part.mediaType)
+              ? part.mediaType
+              : "text/markdown",
+          providerMetadata: {
+            toolplane: {
+              origin: "artifact",
+              filename,
+              size: new TextEncoder().encode(part.text).byteLength,
+              ...(producer
+                ? { producer: { agentId: null, name: producer } }
+                : {}),
+            },
+          },
+        });
+        return;
+      }
+      if (part.data && typeof part.data === "object") {
+        const serialized = JSON.stringify(part.data, null, 2);
+        const baseName =
+          part.filename?.trim() ||
+          (!genericName && rawName ? `${rawName}${suffix}` : `data${suffix}`);
+        const filename = /\.json$/i.test(baseName)
+          ? baseName
+          : `${baseName}.json`;
+        result.push({
+          type: "file",
+          url: "",
+          textContent: serialized,
+          filename,
+          mediaType: "application/json",
+          providerMetadata: {
+            toolplane: {
+              origin: "artifact",
+              filename,
+              size: new TextEncoder().encode(serialized).byteLength,
+              ...(producer
+                ? { producer: { agentId: null, name: producer } }
+                : {}),
+            },
+          },
+        });
+        return;
+      }
+      for (const wirePart of a2aWireContentParts([part], options)) {
+        if (wirePart.type === "file") {
+          const fallbackName =
+            typeof wirePart.filename === "string" && wirePart.filename
+              ? wirePart.filename
+              : !genericName && rawName
+                ? `${rawName}${suffix}`
+                : undefined;
+          result.push({
+            ...wirePart,
+            ...(fallbackName ? { filename: fallbackName } : {}),
+          });
+        }
+      }
+    });
+  }
+
+  return result;
+}

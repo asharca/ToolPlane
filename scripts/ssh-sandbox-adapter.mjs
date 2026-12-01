@@ -2,13 +2,9 @@ import { spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-// Read lazily so server code can import the argument builder without the worker.
+// Read from the deployed application root. Server-action bundlers turn a
+// module-relative asset URL into a browser URL that fs cannot open.
 let worker;
-const workerSource = () =>
-  (worker ??= readFileSync(
-    new URL("./ssh-sandbox-worker.py", import.meta.url),
-    "utf8",
-  ));
 const MAX_RESPONSE = 7_500_000;
 const TOOLS = new Set([
   "sandbox_info",
@@ -183,7 +179,9 @@ export function sshTerminalSpec(raw, cwd = ".") {
   };
 }
 
-export function createSshSandbox(raw, identity = {}) {
+/** `computer` exposes the guest X display; only ToolPlane KVM computers enable it. */
+export function createSshSandbox(raw, identity = {}, options = {}) {
+  const tools = options.computer ? new Set([...TOOLS, "computer"]) : TOOLS;
   const target = validateSshTarget(raw);
   const active = new Set();
   for (const [filename, secret] of [
@@ -197,13 +195,20 @@ export function createSshSandbox(raw, identity = {}) {
       throw new Error("SSH credential files have unsafe permissions.");
   }
   const localEnv = sshEnvironment(target);
+  worker ??= readFileSync(
+    path.join(process.cwd(), "scripts", "ssh-sandbox-worker.py"),
+    "utf8",
+  );
+  const remoteWorker = `/usr/bin/python3 -u -c ${quote(worker)}`;
 
   async function request(tool, args = {}, env = {}) {
-    if (!TOOLS.has(tool)) throw new Error("Unknown SSH sandbox tool.");
+    if (!tools.has(tool)) throw new Error("Unknown SSH sandbox tool.");
     const timeout =
       tool === "shell_exec" || tool === "process_exec"
         ? (args.timeoutMs ?? 30000)
-        : 30000;
+        : tool === "computer"
+          ? 120000
+          : 30000;
     if (
       typeof timeout !== "number" ||
       !Number.isFinite(timeout) ||
@@ -216,15 +221,11 @@ export function createSshSandbox(raw, identity = {}) {
       throw new Error("SSH request exceeds limit.");
     if (active.size >= 4) throw new Error("SSH sandbox is busy.");
     return new Promise((resolve, reject) => {
-      const child = spawn(
-        "/usr/bin/ssh",
-        sshArguments(target, `/usr/bin/python3 -u -c ${quote(workerSource())}`),
-        {
-          shell: false,
-          env: localEnv,
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      );
+      const child = spawn("/usr/bin/ssh", sshArguments(target, remoteWorker), {
+        shell: false,
+        env: localEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       active.add(child);
       let settled = false;
       let size = 0;
@@ -279,9 +280,10 @@ export function createSshSandbox(raw, identity = {}) {
       await request("sandbox_info");
     },
     async callTool(tool, args, env) {
-      if (!TOOLS.has(tool)) return null;
+      if (!tools.has(tool)) return null;
       try {
         const response = await request(tool, args, env);
+        if (tool === "computer") return computerResult(response.result);
         const result =
           tool === "sandbox_info"
             ? { ...response.result, ...identity }
@@ -307,5 +309,19 @@ export function createSshSandbox(raw, identity = {}) {
       }
       active.clear();
     },
+  };
+}
+
+/** A fresh screenshot stands alone as one image block, as the session UI renders it. */
+function computerResult(result) {
+  if (typeof result.error === "string")
+    return { content: [{ type: "text", text: result.error }], isError: true };
+  return {
+    content: [
+      typeof result.image === "string"
+        ? { type: "image", data: result.image, mimeType: "image/jpeg" }
+        : { type: "text", text: String(result.text ?? "done") },
+    ],
+    isError: false,
   };
 }

@@ -3,12 +3,10 @@
 import { useAgentUiLabels } from "../agent-ui-labels";
 import { Button } from "@/components/motion/button";
 import {
-  Alert,
-  AlertAction,
-  AlertContent,
-  AlertDescription,
-  AlertIcon,
-} from "@/components/motion/alert";
+  ConversationErrorCard,
+  conversationErrorActionClassName,
+  conversationErrorSubtleActionClassName,
+} from "@/components/dashboard/ConversationErrorCard";
 import { useRuntimeErrorText } from "@/components/dashboard/useRuntimeErrorText";
 import {
   ManageFilesButton,
@@ -59,10 +57,7 @@ import {
   AGENT_TURN_TIMELINE_PART,
   parseAgentTurnTimeline,
 } from "@/lib/agents/turn-timeline";
-import {
-  buildErrorFeedbackHref,
-  captureAndStoreErrorFeedback,
-} from "@/lib/feedback/error-capture";
+import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import { apiRequest } from "@/lib/client/api";
 import {
   DisplayError,
@@ -91,9 +86,11 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  Flag,
   GitBranch,
   Pencil,
   RotateCcw,
+  Settings2,
 } from "lucide-react";
 
 import { ConversationContextUsage } from "@/components/dashboard/ConversationComposer";
@@ -250,6 +247,8 @@ export function AgentConversation({
   const [followingOutput, setFollowingOutput] = useState(true);
   const [composerText, setComposerText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingUserMessage, setPendingUserMessage] =
+    useState<AgentUIMessage | null>(null);
   const submissionInFlight = useRef(false);
   const submittedHistoryLength = useRef(initialMessages.length);
   const {
@@ -339,6 +338,8 @@ export function AgentConversation({
   }, [apiPath, getServerResponse, serverManaged, stopLocalChat, work]);
   const chatBusy = chat.status === "submitted" || chat.status === "streaming";
   const describeRuntimeError = useRuntimeErrorText();
+  const { startFeedbackCapture, capturing: capturingFeedback } =
+    useFeedbackCapture();
   // The SDK error's text is matched against known failure codes, never shown raw.
   const chatErrorCode = chat.error?.message;
   const runtimeError = describeRuntimeError(submitError || chatErrorCode);
@@ -397,17 +398,35 @@ export function AgentConversation({
         }),
       ),
   );
+  const activeNativeOutput =
+    nativeOutput && !nativeOutputPersisted ? nativeOutput : null;
   const transcriptMessages = useMemo(() => {
-    if (!nativeOutput) return chat.messages;
-    const optimisticUser =
-      chatBusy && initialMessages.length <= submittedHistoryLength.current
-        ? chat.messages.findLast((message) => message.role === "user")
-        : undefined;
-    return optimisticUser &&
-      !initialMessages.some((message) => message.id === optimisticUser.id)
-      ? [...initialMessages, optimisticUser]
-      : initialMessages;
-  }, [nativeOutput, chat.messages, chatBusy, initialMessages]);
+    const base = (() => {
+      if (!activeNativeOutput) return chat.messages;
+      const optimisticUser =
+        chatBusy && initialMessages.length <= submittedHistoryLength.current
+          ? chat.messages.findLast((message) => message.role === "user")
+          : undefined;
+      return optimisticUser &&
+        !initialMessages.some((message) => message.id === optimisticUser.id)
+        ? [...initialMessages, optimisticUser]
+        : initialMessages;
+    })();
+    if (
+      pendingUserMessage &&
+      !chatBusy &&
+      base.length <= submittedHistoryLength.current
+    ) {
+      return [...base, pendingUserMessage];
+    }
+    return base;
+  }, [
+    activeNativeOutput,
+    chat.messages,
+    chatBusy,
+    initialMessages,
+    pendingUserMessage,
+  ]);
   useEffect(() => {
     onBusyChange?.(busy || nativeRunning);
     return () => onBusyChange?.(false);
@@ -729,6 +748,21 @@ export function AgentConversation({
     setSubmitting(true);
     setSubmitError(null);
     setComposerText("");
+    setPendingUserMessage({
+      id: `pending-user-${Date.now()}`,
+      role: "user",
+      parts: [
+        ...(snapshot.text.trim()
+          ? [{ type: "text" as const, text: snapshot.text }]
+          : []),
+        ...snapshot.attachments.map((item) => ({
+          type: "file" as const,
+          url: "",
+          filename: item.file.name,
+          mediaType: item.file.type || "application/octet-stream",
+        })),
+      ],
+    });
     try {
       if (
         snapshot.attachments.length &&
@@ -751,6 +785,7 @@ export function AgentConversation({
       restoreAttachments(snapshot.attachments);
       setSubmitError(displayErrorText(cause, work("processFailed")));
     } finally {
+      setPendingUserMessage(null);
       submissionInFlight.current = false;
       setSubmitting(false);
     }
@@ -910,34 +945,46 @@ export function AgentConversation({
                     </Button>
                   </fieldset>
                 ) : null;
+              const showIdentity =
+                messageIndex === 0 ||
+                displayMessages[messageIndex - 1]?.role !== "assistant";
+              const replyMetadata =
+                from === "assistant" && (turnModel || timeline) ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
+                    {turnModel ? (
+                      <span
+                        data-ui="assistant-reply-model"
+                        title={turnModel}
+                        className="truncate"
+                      >
+                        {turnModel}
+                      </span>
+                    ) : null}
+                    {timeline ? (
+                      <WorkTurnTrace
+                        messageId={sourceMessage.id}
+                        timing={timeline}
+                        durationMs={timeline.completedAt - timeline.startedAt}
+                        parts={[
+                          ...(sourceMessage.parts as readonly {
+                            type: string;
+                          }[]),
+                          ...timeline.steps,
+                        ]}
+                        modelName={turnModel ?? timeline.modelName}
+                        status="completed"
+                      >
+                        <span data-ui="agent-message-duration">
+                          {formatContentDuration(
+                            timeline.completedAt - timeline.startedAt,
+                          )}
+                        </span>
+                      </WorkTurnTrace>
+                    ) : null}
+                  </div>
+                ) : null;
               const messageBody = (
                 <>
-                  {from === "assistant" && (turnModel || timeline) ? (
-                    <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                      {turnModel ? <span>{turnModel}</span> : null}
-                      {timeline ? (
-                        <WorkTurnTrace
-                          messageId={sourceMessage.id}
-                          timing={timeline}
-                          durationMs={timeline.completedAt - timeline.startedAt}
-                          parts={[
-                            ...(sourceMessage.parts as readonly {
-                              type: string;
-                            }[]),
-                            ...timeline.steps,
-                          ]}
-                          modelName={turnModel ?? timeline.modelName}
-                          status="completed"
-                        >
-                          <span data-ui="agent-message-duration">
-                            {formatContentDuration(
-                              timeline.completedAt - timeline.startedAt,
-                            )}
-                          </span>
-                        </WorkTurnTrace>
-                      ) : null}
-                    </div>
-                  ) : null}
                   {from === "user" ? (
                     <>
                       <AgentPromptProvenance parts={sourceMessage.parts} />
@@ -978,12 +1025,11 @@ export function AgentConversation({
                   id={`chat-message-${message.id}`}
                   from={from}
                   name={agentName}
-                  showIdentity={
-                    messageIndex === 0 ||
-                    displayMessages[messageIndex - 1]?.role !== "assistant"
-                  }
+                  showIdentity={showIdentity}
+                  metadata={replyMetadata}
                   aria-busy={streaming || undefined}
                 >
+                  {showIdentity ? null : replyMetadata}
                   {editingId === message.id ? (
                     <div className="w-full">
                       <PromptInput
@@ -1140,11 +1186,31 @@ export function AgentConversation({
             </div>
           </div>
         )}
-        {chat.status === "submitted" ? (
-          <MessageTyping label={work("preparingReply")} />
+        {(submitting || chatBusy) &&
+        !activeNativeOutput &&
+        displayMessages.at(-1)?.role !== "assistant" ? (
+          <div className={displayMessages.length ? "mt-6" : undefined}>
+            <ConversationMessageShell
+              from="assistant"
+              name={agentName}
+              showIdentity
+              aria-busy
+            >
+              <MessageTyping label={work("preparingReply")} />
+            </ConversationMessageShell>
+          </div>
         ) : null}
-        {nativeOutput && !nativeOutputPersisted ? (
-          <LiveOutputView output={nativeOutput} showQueue={false} />
+        {activeNativeOutput ? (
+          <div className={displayMessages.length ? "mt-6" : undefined}>
+            <ConversationMessageShell
+              from="assistant"
+              name={agentName}
+              showIdentity={displayMessages.at(-1)?.role !== "assistant"}
+              aria-busy={activeNativeOutput.active || undefined}
+            >
+              <LiveOutputView output={activeNativeOutput} showQueue={false} />
+            </ConversationMessageShell>
+          </div>
         ) : null}
       </MessageScroller>
       <div
@@ -1178,59 +1244,82 @@ export function AgentConversation({
                     runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE") &&
                   Boolean(settingsHref);
                 const showQuotaManage = submitError === STORAGE_QUOTA_EXCEEDED;
-                const reportHref =
-                  workspaceSlug && !configurationError && !showQuotaManage
-                    ? buildErrorFeedbackHref({
-                        workspaceSlug,
-                        failureCode: runtimeError?.code,
-                        workSessionId,
-                        conversationId: activeConversationId ?? undefined,
-                        agentId,
-                        captured: true,
-                      })
-                    : null;
+                const canReportIssue = Boolean(
+                  workspaceSlug && !configurationError && !showQuotaManage,
+                );
                 return (
-                  <Alert variant="destructive" className="mb-3">
-                    <AlertIcon />
-                    <AlertContent>
-                      <AlertDescription>{displayedError}</AlertDescription>
-                    </AlertContent>
-                    {showConfigure || showQuotaManage || reportHref ? (
-                      <AlertAction>
-                        {showConfigure && settingsHref ? (
-                          <Link
-                            href={settingsHref}
-                            className="rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                          >
-                            {t("configureAgent")}
-                          </Link>
-                        ) : null}
-                        {showQuotaManage ? <ManageFilesButton /> : null}
-                        {reportHref && workspaceSlug ? (
-                          <Link
-                            href={reportHref}
-                            onClick={() =>
-                              captureAndStoreErrorFeedback({
-                                workspaceSlug,
-                                errorText: displayedError,
-                                failureCode: runtimeError?.code,
-                                agentName,
-                              })
-                            }
-                            className="rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                          >
-                            {work("reportThisIssue")}
-                          </Link>
-                        ) : null}
-                      </AlertAction>
-                    ) : null}
-                  </Alert>
+                  <ConversationErrorCard
+                    className="mb-3"
+                    actions={
+                      showConfigure || showQuotaManage || canReportIssue ? (
+                        <>
+                          {showConfigure && settingsHref ? (
+                            <Link
+                              href={settingsHref}
+                              className={conversationErrorActionClassName}
+                            >
+                              <Settings2
+                                aria-hidden="true"
+                                className="size-3.5"
+                              />
+                              <span>{t("configureAgent")}</span>
+                            </Link>
+                          ) : null}
+                          {showQuotaManage ? <ManageFilesButton /> : null}
+                          {canReportIssue && workspaceSlug ? (
+                            <button
+                              type="button"
+                              disabled={capturingFeedback}
+                              onClick={() => {
+                                void startFeedbackCapture({
+                                  workspaceSlug,
+                                  category: "failure",
+                                  errorText: displayedError,
+                                  failureCode: runtimeError?.code,
+                                  workSessionId,
+                                  conversationId:
+                                    activeConversationId ?? undefined,
+                                  agentId,
+                                  agentName,
+                                });
+                              }}
+                              className={conversationErrorSubtleActionClassName}
+                            >
+                              <Flag aria-hidden="true" className="size-3" />
+                              <span>{work("reportThisIssue")}</span>
+                            </button>
+                          ) : null}
+                        </>
+                      ) : undefined
+                    }
+                  >
+                    {displayedError}
+                  </ConversationErrorCard>
                 );
               })()
             : null}
           <AgentMessageQueueView
             queue={messageQueue.queue}
             onClear={() => void messageQueue.clear()}
+            onSendNow={(id) => void messageQueue.sendNow(id)}
+            onEditToPrompt={(item) => {
+              void messageQueue.remove(item.id);
+              setComposerText((current) =>
+                current.trim() ? `${current}\n${item.text}` : item.text,
+              );
+              window.requestAnimationFrame(() => {
+                const textarea = document.querySelector<HTMLTextAreaElement>(
+                  '[data-ui="chat.composer"] textarea',
+                );
+                if (!textarea) return;
+                textarea.focus();
+                textarea.setSelectionRange(
+                  textarea.value.length,
+                  textarea.value.length,
+                );
+              });
+            }}
+            onRemove={(id) => void messageQueue.remove(id)}
             disabled={!ready || messageQueue.pending || messageQueue.forbidden}
           />
         </div>
@@ -1270,7 +1359,7 @@ export function AgentConversation({
             onPaste={handlePaste}
             onSubmit={() =>
               nativeRunning && !messageQueue.fallback
-                ? void submitQueuedDraft("steer")
+                ? void submitQueuedDraft("follow_up")
                 : void submitDraft()
             }
             onRunningSubmit={
@@ -1285,39 +1374,42 @@ export function AgentConversation({
             aria-label={t("messageThisAgent")}
             placeholder={
               nativeRunning && !messageQueue.fallback
-                ? `${queueT("steerHint")} · ${queueT("followUpHint")}`
+                ? queueT("runningPlaceholder")
                 : t("messageThisAgent")
             }
             minRows={1}
             maxRows={12}
             leadingAction={
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                <ConversationTools
-                  attachmentsEnabled={attachmentsEnabled}
-                  composerText={composerText}
-                  disabled={blocked}
-                  mcpPromptApiPath={scopeApiPath(mcpPromptApiPath)}
-                  mcpResourceApiPath={scopeApiPath(mcpResourceApiPath)}
-                  onAddAttachment={addAttachment}
-                  onError={setSubmitError}
-                  onNewConversation={onNewConversation}
-                  runtimeCommands={runtimeCommands}
-                  onTextChange={setComposerText}
-                  webSearchAvailable={Boolean(webSearchAvailable)}
-                  webSearchEnabled={webSearchEnabled}
-                  onWebSearchChange={setWebSearchEnabled}
-                />
-                <span className="flex-1" />
-                <ConversationContextUsage busy={busy} usage={contextUsage} />
-                {reasoningAvailable ? (
-                  <ReasoningEffortControl
-                    value={reasoningEffort}
-                    inherited={inheritedReasoningEffort}
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <div className="flex shrink-0 items-center gap-1">
+                  <ConversationTools
+                    attachmentsEnabled={attachmentsEnabled}
+                    composerText={composerText}
                     disabled={blocked}
-                    onChange={setReasoningEffort}
+                    mcpPromptApiPath={scopeApiPath(mcpPromptApiPath)}
+                    mcpResourceApiPath={scopeApiPath(mcpResourceApiPath)}
+                    onAddAttachment={addAttachment}
+                    onError={setSubmitError}
+                    onNewConversation={onNewConversation}
+                    runtimeCommands={runtimeCommands}
+                    onTextChange={setComposerText}
+                    webSearchAvailable={Boolean(webSearchAvailable)}
+                    webSearchEnabled={webSearchEnabled}
+                    onWebSearchChange={setWebSearchEnabled}
                   />
-                ) : null}
-                {modelPicker}
+                </div>
+                <div className="flex min-w-0 items-center gap-1">
+                  <ConversationContextUsage busy={busy} usage={contextUsage} />
+                  {reasoningAvailable ? (
+                    <ReasoningEffortControl
+                      value={reasoningEffort}
+                      inherited={inheritedReasoningEffort}
+                      disabled={blocked}
+                      onChange={setReasoningEffort}
+                    />
+                  ) : null}
+                  {modelPicker}
+                </div>
               </div>
             }
           />

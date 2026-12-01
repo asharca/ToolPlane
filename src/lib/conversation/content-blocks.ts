@@ -2,6 +2,241 @@ import type { StreamRuleTrigger } from "@/lib/agents/stream-rules";
 import type { ContextMaintenance } from "@/lib/agents/context-maintenance";
 import { ADVISOR_SUGGESTIONS_PART } from "@/lib/agents/advisor";
 
+export const TODO_LIST_PART = "data-todo-list" as const;
+
+export type TodoBlockStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "abandoned"
+  | "blocked";
+
+export type TodoBlockSource = {
+  subagentId: string;
+  subagentVersionId?: string;
+  subagentName?: string;
+  parentToolCallId?: string;
+  depth?: number;
+};
+
+export type TodoBlockItem = {
+  id: number;
+  text: string;
+  done: boolean;
+  status?: TodoBlockStatus;
+  phase?: string;
+  blocker?: string;
+  source?: TodoBlockSource;
+};
+
+const VALID_TODO_BLOCK_STATUSES: ReadonlySet<string> = new Set<TodoBlockStatus>(
+  ["pending", "in_progress", "completed", "abandoned", "blocked"],
+);
+
+function parseTodoSource(value: unknown): TodoBlockSource | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.subagentId !== "string" || !record.subagentId)
+    return undefined;
+  return {
+    subagentId: record.subagentId,
+    ...(typeof record.subagentVersionId === "string" && record.subagentVersionId
+      ? { subagentVersionId: record.subagentVersionId }
+      : {}),
+    ...(typeof record.subagentName === "string" && record.subagentName
+      ? { subagentName: record.subagentName }
+      : {}),
+    ...(typeof record.parentToolCallId === "string" && record.parentToolCallId
+      ? { parentToolCallId: record.parentToolCallId }
+      : {}),
+    ...(typeof record.depth === "number" && Number.isInteger(record.depth)
+      ? { depth: record.depth }
+      : {}),
+  };
+}
+
+export function parseTodoBlockItems(value: unknown): TodoBlockItem[] | null {
+  const rawList = Array.isArray(value)
+    ? value
+    : value &&
+        typeof value === "object" &&
+        Array.isArray((value as { todos?: unknown }).todos)
+      ? (value as { todos: unknown[] }).todos
+      : null;
+  if (!rawList) return null;
+  const items: TodoBlockItem[] = [];
+  for (const [index, entry] of rawList.entries()) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const text = typeof item.text === "string" ? item.text.trim() : "";
+    if (!text) continue;
+    const id =
+      typeof item.id === "number" && Number.isInteger(item.id)
+        ? item.id
+        : index + 1;
+    const status =
+      typeof item.status === "string" &&
+      VALID_TODO_BLOCK_STATUSES.has(item.status)
+        ? (item.status as TodoBlockStatus)
+        : undefined;
+    const done =
+      typeof item.done === "boolean" ? item.done : status === "completed";
+    const phase =
+      typeof item.phase === "string" && item.phase.trim()
+        ? item.phase.trim()
+        : undefined;
+    const blocker =
+      typeof item.blocker === "string" && item.blocker.trim()
+        ? item.blocker.trim()
+        : undefined;
+    const source = parseTodoSource(item.source);
+    items.push({
+      id,
+      text,
+      done,
+      ...(status ? { status } : {}),
+      ...(phase ? { phase } : {}),
+      ...(blocker ? { blocker } : {}),
+      ...(source ? { source } : {}),
+    });
+  }
+  return items;
+}
+
+/**
+ * Fallback reconstruction from in-turn `todo` tool calls when an execution ran
+ * without a separate `data-todo-list` snapshot (e.g. JSON mode or in-flight `plan`).
+ */
+export function extractTodoItemsFromSteps(
+  steps: readonly ContentStep[],
+): TodoBlockItem[] {
+  let current: TodoBlockItem[] = [];
+  let nextId = 1;
+  const parseObj = (raw: unknown): Record<string, unknown> | null => {
+    if (typeof raw === "string") {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    return raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+  };
+  for (const step of steps) {
+    if (step.kind !== "tool" || displayToolName(step.toolName) !== "todo")
+      continue;
+    const outputObj = parseObj(step.output);
+    const details =
+      outputObj && typeof outputObj.details === "object" && outputObj.details
+        ? (outputObj.details as Record<string, unknown>)
+        : null;
+    const fromDetails = details ? parseTodoBlockItems(details.todos) : null;
+    if (fromDetails !== null) {
+      current = fromDetails;
+      nextId = current.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+      continue;
+    }
+    const inputObj = parseObj(step.input);
+    if (!inputObj) continue;
+    const action = inputObj.action;
+    if (action === "clear") {
+      current = [];
+      nextId = 1;
+    } else if (action === "plan") {
+      const planned = parseTodoBlockItems(inputObj.steps ?? inputObj.todos);
+      if (planned?.length) {
+        current = planned;
+        nextId = current.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+      }
+    } else if (
+      action === "add" &&
+      typeof inputObj.text === "string" &&
+      inputObj.text.trim()
+    ) {
+      const status =
+        typeof inputObj.status === "string" &&
+        VALID_TODO_BLOCK_STATUSES.has(inputObj.status)
+          ? (inputObj.status as TodoBlockStatus)
+          : undefined;
+      current = [
+        ...current,
+        {
+          id: nextId++,
+          text: inputObj.text.trim(),
+          done: status === "completed",
+          ...(status ? { status } : {}),
+        },
+      ];
+    } else if (action === "toggle" && typeof inputObj.id === "number") {
+      current = current.map((item) =>
+        item.id === inputObj.id
+          ? {
+              ...item,
+              done: !item.done,
+              ...(item.status
+                ? { status: !item.done ? "completed" : "pending" }
+                : {}),
+            }
+          : item,
+      );
+    } else if (action === "update") {
+      const patches = Array.isArray(inputObj.updates)
+        ? inputObj.updates
+        : typeof inputObj.id === "number"
+          ? [inputObj]
+          : [];
+      const patchById = new Map<number, Record<string, unknown>>();
+      for (const patch of patches) {
+        if (
+          patch &&
+          typeof patch === "object" &&
+          typeof (patch as { id?: unknown }).id === "number"
+        ) {
+          patchById.set(
+            (patch as { id: number }).id,
+            patch as Record<string, unknown>,
+          );
+        }
+      }
+      if (patchById.size) {
+        current = current.map((item) => {
+          const patch = patchById.get(item.id);
+          if (!patch) return item;
+          const status =
+            typeof patch.status === "string" &&
+            VALID_TODO_BLOCK_STATUSES.has(patch.status)
+              ? (patch.status as TodoBlockStatus)
+              : item.status;
+          const text =
+            typeof patch.text === "string" && patch.text.trim()
+              ? patch.text.trim()
+              : item.text;
+          const blocker =
+            typeof patch.blocker === "string"
+              ? patch.blocker.trim() || undefined
+              : status && status !== "blocked"
+                ? undefined
+                : item.blocker;
+          return {
+            ...item,
+            text,
+            done: status ? status === "completed" : item.done,
+            ...(status ? { status } : {}),
+            ...(blocker ? { blocker } : {}),
+          };
+        });
+      }
+    }
+  }
+  return current;
+}
+
 /**
  * The conversation content model. `projectContent` in `./content-projection`
  * is its only producer; every consumer (console renderer, Markdown export)
@@ -65,6 +300,7 @@ export type ContentStep =
     };
 
 export type ContentBlock =
+  | { kind: "todo-list"; id: string; todos: TodoBlockItem[] }
   | { kind: "text"; id: string; text: string; streaming: boolean }
   | { kind: "stream-rule"; id: string; trigger: StreamRuleTrigger }
   | { kind: "context-maintenance"; id: string; data: ContextMaintenance }
@@ -79,6 +315,7 @@ export type ContentBlock =
       id: string;
       partIndex: number;
       url: string;
+      textContent?: string;
       filename?: string;
       mediaType: string;
       producer?: string;
@@ -250,4 +487,62 @@ export function formatContentDuration(
   if (durationMs < 1_000) return `${Math.round(durationMs)} ms`;
   const seconds = durationMs / 1_000;
   return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`;
+}
+
+const SUMMARY_KEYS = [
+  "command",
+  "cmd",
+  "query",
+  "q",
+  "path",
+  "file_path",
+  "filePath",
+  "url",
+  "pattern",
+  "name",
+] as const;
+
+const PATH_KEYS: ReadonlySet<string> = new Set([
+  "path",
+  "file_path",
+  "filePath",
+]);
+const SUMMARY_LENGTH = 120;
+const PATH_SUMMARY_LENGTH = 72;
+const SESSION_ROOT =
+  /\/workspace\/conversations\/(?:conversation|context)-[0-9a-f]{64}(?:\/(?=\S))?/g;
+const RUNTIME_ROOT =
+  /\.toolplane\/runtimes\/[^/\s]+\/agents\/[^/\s]+\/(?:revisions\/[^/\s]+\/)?/g;
+
+function summaryText(value: string, path: boolean): string | undefined {
+  const text = value
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(SESSION_ROOT, (root) => (root.endsWith("/") ? "" : "."))
+    .replace(RUNTIME_ROOT, "…/");
+  if (!path || text.length <= PATH_SUMMARY_LENGTH)
+    return text.slice(0, SUMMARY_LENGTH) || undefined;
+  return `${text.slice(0, 20)}…${text.slice(21 - PATH_SUMMARY_LENGTH)}`;
+}
+
+/** One-line argument hint so consecutive calls of the same tool stay distinguishable. */
+export function toolInputSummary(value: unknown): string | undefined {
+  let input = value;
+  if (typeof value === "string") {
+    try {
+      input = JSON.parse(value);
+    } catch {
+      return summaryText(value, false);
+    }
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const record = input as Record<string, unknown>;
+  const key = SUMMARY_KEYS.find((name) => typeof record[name] === "string");
+  const text =
+    key !== undefined
+      ? record[key]
+      : Object.values(record).find((item) => typeof item === "string");
+  return typeof text === "string"
+    ? summaryText(text, key !== undefined && PATH_KEYS.has(key))
+    : undefined;
 }

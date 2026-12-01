@@ -23,6 +23,8 @@ import {
 } from "./native-ui";
 import type { z } from "zod";
 import { recordTaskToolActivity } from "@/lib/agents/evolution/tool-activity";
+import { publishTaskTodos } from "./live-output";
+import { publishWorkTodos } from "@/lib/work/run-control";
 
 async function live(tx: Prisma.TransactionClient, id: string, lease: string) {
   const row = await lockTask(tx, id);
@@ -47,7 +49,7 @@ export async function updateTaskUi(
   if (!token.a2aTaskId || !token.a2aLeaseToken) throw new TaskNotFoundError();
   const taskId = token.a2aTaskId,
     lease = token.a2aLeaseToken;
-  return db.$transaction(async (tx) => {
+  const committed = await db.$transaction(async (tx) => {
     const { row, grant } = await live(tx, taskId, lease);
     const work =
       grant.entryPolicy?.kind === "work" && !grant.ancestorTaskIds.length
@@ -109,8 +111,13 @@ export async function updateTaskUi(
         throw error;
       }
     }
-    return result;
+    return { result, todos: projection.todos, workId: work?.id };
   });
+  if (input.action === "todos") {
+    publishTaskTodos(taskId, committed.todos);
+    if (committed.workId) publishWorkTodos(committed.workId, committed.todos);
+  }
+  return committed.result;
 }
 export async function readTaskUi(
   ctx: ConsoleActor,
@@ -134,7 +141,7 @@ export async function readTaskUi(
     !row.cancelRequestedAt &&
     row.deadlineAt > new Date()
   )
-    await db.$transaction((tx) => live(tx, row.id, row.leaseToken as string));
+    await assertLocalGrant(grant, db);
   return {
     row,
     toolApprovals: await pendingToolApprovals(row.id, row.leaseToken),

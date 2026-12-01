@@ -68,7 +68,10 @@ function serializeMessages(
   }));
 }
 
-function serializeWorkSession(session: WorkSummary | WorkDetail) {
+function serializeWorkSession(
+  session: WorkSummary | WorkDetail,
+  sandboxReadOnly = false,
+) {
   const detail = "conversation" in session ? session : null;
   return {
     id: session.id,
@@ -112,6 +115,7 @@ function serializeWorkSession(session: WorkSummary | WorkDetail) {
               session.sandbox.deploymentId,
               session.sandbox.deployment.status,
             ) === "running",
+          readOnly: sandboxReadOnly,
         }
       : null,
     messages: serializeMessages(detail?.conversation.messages ?? []),
@@ -237,10 +241,16 @@ export default async function WorkspaceWorkPage({
         selectedSession={
           selectedSession
             ? {
-                ...serializeWorkSession({
-                  ...selectedSession,
-                  sandbox: workSandbox,
-                }),
+                ...serializeWorkSession(
+                  { ...selectedSession, sandbox: workSandbox },
+                  // Archived files or a frozen session expose the sandbox for reading only.
+                  Boolean(
+                    workSandbox &&
+                      (selectedSession.readOnly ||
+                        ("readOnly" in workSandbox &&
+                          workSandbox.readOnly === true)),
+                  ),
+                ),
                 titlePending,
               }
             : null

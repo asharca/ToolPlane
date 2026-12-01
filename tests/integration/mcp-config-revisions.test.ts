@@ -20,6 +20,7 @@ import {
   getMcpConfigAction,
   previewMcpConfigAction,
   rollbackMcpConfigAction,
+  revealMcpVariableAction,
   saveMcpConfigAction,
   setMcpRuntimeTargetAction,
   setMcpSamplingAction,
@@ -126,6 +127,12 @@ describe("workspace MCP configuration revisions", () => {
     expect((await revisions(other.id))[0].document).not.toContain(
       "autoApprove",
     );
+    expect(
+      await revealMcpVariableAction({ ...target(local.id), key: "API_KEY" }),
+    ).toEqual({ ok: true, value: "pasted-local-secret" });
+    expect(
+      await revealMcpVariableAction({ ...target(local.id), key: "ABSENT" }),
+    ).toEqual({ ok: false, error: "notFound" });
     const doc = `{ "args":["server-v2.mjs","--api-key=save-argv-secret"], "command":"node", "cwd":"/workspace/v2", "env":{"OTHER_TOKEN":"new-env-secret","LOG_LEVEL":"debug"} }`;
     const input = { ...target(local.id), document: doc };
     const preview = await previewMcpConfigAction(input);
@@ -289,6 +296,7 @@ describe("workspace MCP configuration revisions", () => {
           ...request,
           values: { TOKEN: "unauthorized" },
         }),
+        revealMcpVariableAction({ ...request, key: "MCP_X_KEY" }),
         setMcpSamplingAction({ ...request, enabled: true }),
         setMcpRuntimeTargetAction({ ...request, target: "managed" }),
         updateMcpDependenciesAction(request),

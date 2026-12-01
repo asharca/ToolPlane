@@ -477,7 +477,6 @@ it.each([
           packageRoot: process.cwd(),
           cwd: dir,
           workspaceRoot: dir,
-          sharedDir: join(dir, "shared"),
           agentDir: join(dir, "private"),
           sessionsDir: join(dir, "sessions"),
           statePath,
@@ -651,21 +650,20 @@ it("stops only one conversation's resident SDK host while preserving its sibling
   const driver = join(process.cwd(), "scripts/native-runtime-session.mjs");
   const host = join(process.cwd(), "scripts/pi-sdk-session.mjs");
   const daemons: ChildProcess[] = [];
-  // Sibling conversations share one isolated Agent home, not the runner's home.
-  const home = join(root, "home");
-  const environment = {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    PI_OFFLINE: "1",
-    PI_TELEMETRY: "0",
-    NODE_CHANNEL_FD: undefined,
-    NODE_CHANNEL_SERIALIZATION_MODE: undefined,
-  };
   const prepare = async (name: string) => {
+    const home = join(root, name, "home");
+    const environment = {
+      ...process.env,
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_DATA_HOME: join(home, ".local", "share"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_STATE_HOME: join(home, ".local", "state"),
+      PI_OFFLINE: "1",
+      PI_TELEMETRY: "0",
+      NODE_CHANNEL_FD: undefined,
+      NODE_CHANNEL_SERIALIZATION_MODE: undefined,
+    };
     const cwd = join(root, name, "workspace");
     const stateRoot = join(root, name, ".toolplane", "runtime");
     const configPath = join(stateRoot, "host", "native.json");
@@ -706,7 +704,6 @@ it("stops only one conversation's resident SDK host while preserving its sibling
         packageRoot: process.cwd(),
         cwd,
         workspaceRoot: join(root, name),
-        sharedDir: join(root, "shared"),
         agentDir: stateRoot,
         sessionsDir: join(stateRoot, "sessions", "native"),
         statePath,
@@ -921,7 +918,6 @@ export default function(pi) {
       packageRoot: process.cwd(),
       cwd: dir,
       workspaceRoot: dir,
-      sharedDir: join(dir, "agent-shared"),
       agentDir: join(dir, "agent"),
       sessionsDir: join(dir, "sessions"),
       statePath,

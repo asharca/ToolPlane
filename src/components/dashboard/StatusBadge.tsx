@@ -25,6 +25,8 @@ const STATUS: Record<
   deleting: { status: "loading", labelKey: "statusDeleting" },
   setup_required: { status: "warning", labelKey: "statusSetupRequired" },
   stopped: { status: "neutral", labelKey: "statusStopped" },
+  starting: { status: "loading", labelKey: "statusStarting" },
+  stopping: { status: "loading", labelKey: "statusStopping" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

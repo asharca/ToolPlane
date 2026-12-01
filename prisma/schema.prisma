@@ -90,6 +90,7 @@ model User {
   timeZoneOverride       String?
   storageQuotaBytes      BigInt?
   maxOwnedWorkspaces     Int?
+  maxAgentsPerWorkspace  Int?
   apiTokens              ApiToken[]
   passwordResetTokens    PasswordResetToken[]
   ownedWorkspaces        Workspace[]           @relation("WorkspaceOwner")
@@ -452,10 +453,12 @@ model Sandbox {
   hostRoot           String?
   network            String              @default("isolated")
   config             Json?
+  lastActiveAt       DateTime            @default(now())
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   agentLinks         AgentSandbox[]
   externalAgentLinks AgentExternalSandbox[]
+  computerOf         Agent?              @relation("AgentComputer")
   sshServer          SandboxSshServer?
   snapshots          SandboxSnapshot[]
   workSessions       WorkSession[]
@@ -465,8 +468,54 @@ model Sandbox {
   a2aContexts         A2AContext[]
   piPackageSets       PiSessionPackageSet[]
   mcpRuntimeDeployments Deployment[]      @relation("McpRuntimeSandbox")
+  setupEntries       SandboxSetupEntry[]
+  setupRuns          SandboxSetupRun[]
+  secrets            SandboxSecret[]
 
   @@unique([workspaceId, slug])
+}
+
+// Ordered computer setup scripts. A check script that exits 0 skips its setup.
+model SandboxSetupEntry {
+  id        String   @id @default(cuid())
+  sandboxId String
+  sandbox   Sandbox  @relation(fields: [sandboxId], references: [id], onDelete: Cascade)
+  position  Int
+  name      String
+  setup     String
+  check     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sandboxId, position])
+}
+
+// One execution of all setup entries; results hold redacted per-entry output.
+model SandboxSetupRun {
+  id         String    @id @default(cuid())
+  sandboxId  String
+  sandbox    Sandbox   @relation(fields: [sandboxId], references: [id], onDelete: Cascade)
+  trigger    String
+  status     String
+  blocking   Boolean   @default(false)
+  results    Json
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([sandboxId, startedAt])
+}
+
+// Write-only secrets exposed to setup scripts as environment variables.
+model SandboxSecret {
+  id             String   @id @default(cuid())
+  sandboxId      String
+  sandbox        Sandbox  @relation(fields: [sandboxId], references: [id], onDelete: Cascade)
+  name           String
+  encryptedValue String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([sandboxId, name])
 }
 
 // User-added SSH server behind an external sandbox. Secrets are AES-GCM
@@ -759,6 +808,8 @@ model Agent {
   toolkits                AgentToolkit[]
   sandboxes               AgentSandbox[]
   externalSandboxes       AgentExternalSandbox[]
+  computerSandboxId       String?                  @unique
+  computerSandbox         Sandbox?                 @relation("AgentComputer", fields: [computerSandboxId], references: [id], onDelete: SetNull)
   subAgents               AgentSubAgent[]          @relation("AgentParent")
   parentLinks             AgentSubAgent[]          @relation("AgentChild")
   conversations           Conversation[]
@@ -1054,6 +1105,17 @@ model PiSessionPackageSet {
   packages PiSessionPackage[]
   createdAt DateTime @default(now())
   @@index([sandboxId])
+}
+
+model PiSessionCheckpoint {
+  id             String        @id @default(cuid())
+  conversationId String?       @unique
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  contextId      String?       @unique
+  context        A2AContext?   @relation(fields: [contextId], references: [id], onDelete: Cascade)
+  archive        Bytes
+  /// The session state was captured from a flat /workspace session sandbox.
+  flatWorkspace  Boolean       @default(false)
 }
 
 model PiSessionPackage {
@@ -1394,6 +1456,7 @@ model Conversation {
   agent                 Agent                    @relation(fields: [agentId], references: [id], onDelete: Cascade)
   sandboxId             String?
   sandbox               Sandbox?                 @relation(fields: [sandboxId], references: [id], onDelete: Restrict)
+  piCheckpoint          PiSessionCheckpoint?
   title                 String?
   // Provenance only; source history remains append-only even if its conversation is removed.
   branchedFromConversationId String?
@@ -1412,6 +1475,10 @@ model Conversation {
   modelOverride         Json?
   // Channel /resume selection; routing picks the newest of channelSelectedAt/createdAt.
   channelSelectedAt     DateTime?
+  // Set while a Work composer's prewarmed conversation waits for its first
+  // message; only that user's next Work session may claim it. Unclaimed drafts
+  // are hidden from lists and reaped with their sandbox.
+  prewarmedById         String?
   createdAt             DateTime                 @default(now())
   messages              Message[]
   workspaceAttachments  WorkspaceAttachment[]
@@ -1423,6 +1490,7 @@ model Conversation {
 
   @@index([sandboxId])
   @@index([agentId, triggerId])
+  @@index([prewarmedById, createdAt])
 }
 
 model Message {
@@ -1826,6 +1894,7 @@ model A2AContext {
   agent               Agent?               @relation(fields: [agentId], references: [id], onDelete: Cascade)
   sandboxId           String?
   sandbox             Sandbox? @relation(fields: [sandboxId], references: [id], onDelete: Restrict)
+  piCheckpoint        PiSessionCheckpoint?
   @@index([sandboxId])
   targetBinding       String?
   endpointId          String?

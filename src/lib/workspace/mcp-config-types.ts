@@ -113,6 +113,7 @@ export type McpConfigSaveResult =
  *   previewMcpConfigAction({ workspace, deploymentId, document }): Promise<McpConfigPreview>
  *   saveMcpConfigAction({ workspace, deploymentId, document, values?: Record<string, string> }): Promise<McpConfigSaveResult>
  *   setMcpVariablesAction({ workspace, deploymentId, values: Record<string, string>, remove?: string[] }): Promise<McpConfigSaveResult>
+ *   revealMcpVariableAction({ workspace, deploymentId, key }): Promise<{ ok: true; value: string } | McpConfigFailure>
  *   rollbackMcpConfigAction({ workspace, deploymentId, revisionId }): Promise<McpConfigSaveResult>
  *   updateMcpDependenciesAction({ workspace, deploymentId }): Promise<McpConfigSaveResult>
  *   setMcpRuntimeTargetAction({ workspace, deploymentId, target, sandboxId? }): Promise<McpConfigSaveResult>

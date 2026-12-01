@@ -90,7 +90,9 @@ beforeAll(async () => {
   });
   const currentConfig = {
     managedBy: "agent-conversation",
-    scope: "agent",
+    scope: "session",
+    ownerKind: "conversation",
+    ownerId: randomUUID(),
     agentId: owner.id,
     sourceSandboxId: "revision",
   };
@@ -109,7 +111,7 @@ beforeAll(async () => {
   archivedId = (
     await createSandbox("Migrated runtime", {
       ...currentConfig,
-      scope: "conversation",
+      scope: "agent",
       readOnly: true,
       migrationArchive: true,
     })
@@ -363,4 +365,40 @@ it("keeps SSH credentials and host key material out of both enriched query resul
   expect((await getSandbox(workspaceId, sshSandboxId))?.sshServer).toEqual(
     publicSshFields,
   );
+});
+
+it("exposes VM resources without either key or its encrypted envelope", async () => {
+  const vm = {
+    cpus: 2,
+    memoryMiB: 2048,
+    diskGiB: 20,
+    image: "ubuntu-24.04-20261017",
+  };
+  const sandbox = await createSandbox("Query VM", { vm });
+  await db.sandbox.update({
+    where: { id: sandbox.id },
+    data: {
+      kind: "vm",
+      sshServer: {
+        create: {
+          host: "10.213.0.2",
+          port: 22,
+          username: "toolplane",
+          root: "/home/toolplane",
+          authType: "key",
+          hostKeys: [{ type: "ssh-ed25519", key: "vm-test-pin" }],
+          encryptedSecret: { data: "vm-test-ciphertext" },
+        },
+      },
+    },
+  });
+  for (const row of [
+    await getSandbox(workspaceId, sandbox.id),
+    (await listSandboxes(workspaceId)).find((item) => item.id === sandbox.id),
+  ]) {
+    expect(row).toMatchObject({ kind: "vm", config: { vm } });
+    expect(JSON.stringify(row)).not.toMatch(
+      /vm-test-pin|vm-test-ciphertext|encryptedSecret|hostKeys/,
+    );
+  }
 });

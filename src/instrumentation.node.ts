@@ -4,6 +4,9 @@ import { logSystemEvent } from "@/lib/observability/system";
 import { maintainLogs } from "@/lib/observability/maintenance";
 import { backfillChannelSenderPolicies } from "@/lib/agents/channel-sender-access";
 import { stopIdleAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
+import { reconcileVms, stopIdleVms } from "@/lib/sandboxes/vm/maintenance";
+import { reapPrewarmedConversations } from "@/lib/work/sessions";
+import { startVmProxy, stopVmProxy } from "@/lib/sandboxes/vm/egress-proxy";
 import { runPendingGithubResourceSyncJobs } from "@/lib/plugins/indexer";
 import { provisionOfficialPluginSource } from "@/lib/plugins/sources";
 import { runPendingAgentPluginSyncs } from "@/lib/plugins/agent-sync";
@@ -32,6 +35,7 @@ async function registerNodeOwned() {
   await provisionOfficialPluginSource();
   g.__mcpReconciled = true;
   g.__toolplaneStopTimers = () => {
+    stopVmProxy();
     stopAgentTriggerScheduler();
     for (const timer of [
       g.__logMaintenanceTimer,
@@ -41,6 +45,7 @@ async function registerNodeOwned() {
       if (timer) clearInterval(timer);
     }
   };
+  await startVmProxy();
   if (!g.__logMaintenanceTimer) {
     let running = false;
     const maintain = async () => {
@@ -191,6 +196,7 @@ async function registerNodeOwned() {
     await ensureSandboxNetwork();
     await reconcileDeploymentConfigHelpers();
     await reconcileSandboxCopies();
+    await reconcileVms();
     const { reconcileDeployments } = await import("@/lib/process/reconcile");
     const n = await reconcileDeployments();
     if (n > 0)
@@ -234,6 +240,8 @@ async function registerNodeOwned() {
       const started = Date.now();
       try {
         await stopIdleAgentConversationSandboxes();
+        await stopIdleVms();
+        await reapPrewarmedConversations();
       } catch (error) {
         logSystemEvent("maintenance.sandboxes.idle_stop_failed", {
           domain: "runtime",
@@ -244,10 +252,6 @@ async function registerNodeOwned() {
         idleRunning = false;
       }
     };
-    const firstIdleStop = setTimeout(() => {
-      void stopIdleRuntimes();
-    }, 60_000);
-    firstIdleStop.unref?.();
     g.__agentConversationMaintenanceTimer = setInterval(() => {
       void stopIdleRuntimes();
     }, 60_000);

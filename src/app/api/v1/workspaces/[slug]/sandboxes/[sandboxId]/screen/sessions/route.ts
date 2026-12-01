@@ -1,12 +1,15 @@
-import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { withRequestLogging } from "@/lib/observability/http";
 import { NextResponse } from "next/server";
-import { resolveRequestUser } from "@/lib/auth/request-user";
-import { db } from "@/lib/db";
+import { sandboxManagementUser } from "@/lib/sandboxes/mcp-management";
+import { beginAgentConversationSandboxAccess } from "@/lib/sandboxes/activity";
+import { privateJson } from "@/lib/sandboxes/http-body";
+import { execInGuest } from "@/lib/sandboxes/vm/guest-exec";
+import { findScreenSandbox, vmScreenRunning } from "@/lib/sandboxes/vm/screen";
 import { connectorFromConfig } from "@/lib/sandboxes/connector";
 import {
   createConnectorScreenSession,
   createDockerScreenSession,
+  createVmScreenSession,
 } from "@/lib/sandboxes/connector-broker";
 import { dockerSandboxDisplays } from "@/lib/sandboxes/desktop";
 import { originFromRequest } from "@/lib/http/origin";
@@ -22,33 +25,23 @@ export const POST = withRequestLogging(
     { params }: { params: Promise<{ slug: string; sandboxId: string }> },
   ) {
     const { slug, sandboxId } = await params;
-    const user = await resolveRequestUser(req);
+    const user = await sandboxManagementUser(req);
     if (!user)
       return NextResponse.json(
         { error: "unauthorized" },
         { status: 401, headers },
       );
 
-    const sandbox = await db.sandbox.findFirst({
-      where: {
-        id: sandboxId,
-        kind: { in: ["connector", "docker"] },
-        workspace: {
-          slug,
-          ...workspaceAccessWhere(user.id),
-        },
-      },
-      select: { id: true, kind: true, config: true },
-    });
-    if (!sandbox)
-      return NextResponse.json(
-        { error: "not found" },
-        { status: 404, headers },
-      );
-
     const body = (await req.json().catch(() => null)) as {
       displayId?: unknown;
     } | null;
+    const sandbox = await findScreenSandbox(slug, sandboxId, user.id);
+    if (!sandbox)
+      return privateJson(
+        { error: "SSH_UNAVAILABLE", code: "SSH_UNAVAILABLE" },
+        404,
+      );
+
     const displayId =
       typeof body?.displayId === "string" ? body.displayId.trim() : "";
     if (!displayId || displayId.length > 128) {
@@ -66,6 +59,46 @@ export const POST = withRequestLogging(
       );
 
     try {
+      if (sandbox.kind === "vm") {
+        if (!vmScreenRunning(sandbox.deploymentId, sandbox.deployment.status))
+          return privateJson(
+            { error: "VM_NOT_RUNNING", code: "VM_NOT_RUNNING" },
+            409,
+          );
+        if (displayId !== "vm")
+          return privateJson(
+            { error: "VM_DESKTOP_UNAVAILABLE", code: "VM_DESKTOP_UNAVAILABLE" },
+            409,
+          );
+        const target = {
+          id: sandbox.id,
+          workspaceId: sandbox.workspaceId,
+          deploymentId: sandbox.deploymentId,
+        };
+        const release = beginAgentConversationSandboxAccess(sandbox.id);
+        try {
+          const probe = await execInGuest(target, {
+            command: "bash -c '</dev/tcp/127.0.0.1/5901'",
+            timeoutMs: 5000,
+            signal: req.signal,
+          });
+          if (probe.exitCode !== 0 || probe.timedOut)
+            return privateJson(
+              {
+                error: "VM_DESKTOP_UNAVAILABLE",
+                code: "VM_DESKTOP_UNAVAILABLE",
+              },
+              409,
+            );
+          const session = await createVmScreenSession(
+            { ...target, userId: user.id },
+            originFromRequest(req),
+          );
+          return privateJson(session, 201);
+        } finally {
+          release();
+        }
+      }
       if (sandbox.kind === "docker") {
         const displays = await dockerSandboxDisplays(sandbox.id);
         if (
@@ -96,6 +129,11 @@ export const POST = withRequestLogging(
         headers,
       });
     } catch {
+      if (sandbox.kind === "vm")
+        return privateJson(
+          { error: "VM_HOST_UNAVAILABLE", code: "VM_HOST_UNAVAILABLE" },
+          503,
+        );
       return NextResponse.json(
         { error: "screen unavailable" },
         {

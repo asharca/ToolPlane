@@ -1,6 +1,7 @@
 import "server-only";
 import { ORDINARY_AGENT_FILTER } from "./queries";
 import type { WorkspaceScope } from "@/lib/workspace/scope";
+import { AgentQuotaExceededError } from "@/lib/workspace/quotas";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
@@ -29,6 +30,7 @@ export class AgentControlError extends Error {
       | "invalid_arguments"
       | "not_found"
       | "not_configured"
+      | "quota_exceeded"
       | "unavailable",
     message: string,
   ) {
@@ -502,6 +504,9 @@ export async function createAgentFromControl(
       { runtime: input.runtime },
     );
   } catch (error) {
+    if (error instanceof AgentQuotaExceededError) {
+      throw new AgentControlError("quota_exceeded", error.message);
+    }
     if (error instanceof McpPinningError) {
       throw new AgentControlError("unavailable", error.code);
     }

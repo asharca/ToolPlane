@@ -1,5 +1,8 @@
 import "server-only";
-import { MCP_RESULT_TO_FILE_TOOL } from "../native-tools";
+import {
+  MCP_RESULT_TO_FILE_TOOL,
+  SANDBOX_FILE_TRANSFER_TOOL,
+} from "../native-tools";
 
 /** Native Pi names use zero-based server/catalog positions, not raw MCP wire names. */
 export function nativePiMcpToolName(
@@ -30,6 +33,9 @@ function buildMcpExtension(options: {
 }): string {
   return String.raw`import { readFile } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { createHash } from 'node:crypto';
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -68,11 +74,11 @@ async function readLimited(response, maxBytes = MAX_RESPONSE_BYTES) {
   }
 }
 
-async function rpc(server, method, params, signal, maxBytes) {
+async function rpc(server, method, params, signal, maxBytes, maxRequestBytes = MAX_REQUEST_BYTES) {
   const token = process.env.TOOLPLANE_RUNTIME_TOKEN;
   if (!token) throw new Error('Missing ToolPlane runtime token');
   const body = JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params });
-  if (new TextEncoder().encode(body).byteLength > MAX_REQUEST_BYTES) {
+  if (Buffer.byteLength(body) > maxRequestBytes) {
     throw new Error('MCP request exceeded its byte limit');
   }
   const timeout = AbortSignal.timeout(
@@ -149,6 +155,20 @@ function mib(bytes) {
   return Number((bytes / (1024 * 1024)).toFixed(2)) + ' MiB';
 }
 
+function emitOrigin(toolCallId, server, wireName) {
+  writeSync(${options.eventFd}, JSON.stringify({
+    type: 'toolplane_mcp_origin',
+    source: globalThis[Symbol.for('toolplane.pi.host-context.v1')]?.getEventSource?.(),
+    toolCallId,
+    deploymentId: server.deploymentId,
+    originalToolName: wireName,
+  }) + '\n');
+}
+
+// Standalone hosts can load this factory without file tools. Production stages
+// the trusted helper beside the generated factory at a per-session location.
+const workspaceFileModule = './a2a-sandbox-files.mjs';
+
 // Calls one authorized MCP tool once and streams its complete JSON result into
 // the sandbox workspace; the model receives only a bounded file summary.
 function resultToFileTool(fileTools, maxBytes) {
@@ -174,13 +194,7 @@ function resultToFileTool(fileTools, maxBytes) {
       }
       const filename = params.filename ?? 'result.json';
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(filename)) throw new Error('Invalid result filename.');
-      writeSync(${options.eventFd}, JSON.stringify({
-        type: 'toolplane_mcp_origin',
-        source: globalThis[Symbol.for('toolplane.pi.host-context.v1')]?.getEventSource?.(),
-        toolCallId,
-        deploymentId: tool.server.deploymentId,
-        originalToolName: tool.wireName,
-      }) + '\n');
+      emitOrigin(toolCallId, tool.server, tool.wireName);
       let result;
       try {
         result = await rpc(tool.server, 'tools/call', { name: tool.wireName, arguments: params.arguments }, signal, maxBytes + 64 * 1024);
@@ -193,9 +207,7 @@ function resultToFileTool(fileTools, maxBytes) {
         if (Buffer.byteLength(serialized) > maxBytes) {
           throw new Error('The full MCP result exceeds the ' + mib(maxBytes) + ' file limit; no truncated file was saved.');
         }
-        const { writeWorkspaceFile } = await import(new URL('./a2a-sandbox-files.mjs', import.meta.url).href);
-        const { Readable } = await import('node:stream');
-        const { join } = await import('node:path');
+        const { writeWorkspaceFile } = await import(workspaceFileModule);
         const callId = String(toolCallId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'call';
         file = await writeWorkspaceFile(
           ${JSON.stringify(options.workspaceRoot)},
@@ -219,12 +231,90 @@ function resultToFileTool(fileTools, maxBytes) {
   };
 }
 
+function transferTool(sandboxes, maxResultBytes) {
+  const workspaceRoot = ${JSON.stringify(options.workspaceRoot)};
+  const pullLimit = Math.min(5_000_000, maxResultBytes);
+  const pushLimit = 2_000_000;
+  return {
+    name: ${JSON.stringify(SANDBOX_FILE_TRANSFER_TOOL)},
+    label: 'Transfer sandbox file',
+    description: 'Copy one binary or text file between the local session workspace and an attached external sandbox. Push inputs to the sandbox or pull deliverables into outputs/. Returns a file summary.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sandbox: {
+          type: 'string', enum: [...sandboxes.keys()],
+          description: [...sandboxes].map(([id, {server}]) => id + ': ' + (server.label || server.name)).join('\n'),
+        },
+        direction: { type: 'string', enum: ['pull', 'push'] },
+        remotePath: { type: 'string', minLength: 1, description: 'File path relative to the external sandbox root.' },
+        localPath: { type: 'string', minLength: 1, description: 'File path inside the local session workspace, relative to the current working directory or absolute.' },
+      },
+      required: ['sandbox', 'direction', 'remotePath', 'localPath'],
+      additionalProperties: false,
+    },
+    async execute(toolCallId, params, signal) {
+      const target = sandboxes.get(params.sandbox);
+      if (!target) throw new Error('External sandbox is not attached.');
+      if (!['pull', 'push'].includes(params.direction)) throw new Error('Invalid transfer direction.');
+      const pull = params.direction === 'pull';
+      const wireName = pull ? 'download_file' : 'write_file';
+      if (!target.tools.has(wireName)) {
+        throw new Error(wireName + ' is unavailable on this sandbox. The transfer requires ' + (pull ? 'read' : 'write') + ' access and an exposed ' + wireName + ' tool.');
+      }
+      const limit = pull ? pullLimit : pushLimit;
+      const advice = 'If the file exceeds ' + limit + ' bytes, compress or split it before transferring.';
+      const localPath = resolve(process.cwd(), params.localPath);
+      const { readWorkspaceFile, writeWorkspaceFile } = await import(workspaceFileModule);
+      async function invoke(args) {
+        emitOrigin(toolCallId, target.server, wireName);
+        const result = await rpc(target.server, 'tools/call', { name: wireName, arguments: args }, signal,
+          pull ? 7_500_000 : undefined, pull ? undefined : 4_000_000);
+        if (result.isError) throw new Error(errorText(result.content || []) || 'External sandbox tool failed.');
+        return result;
+      }
+      try {
+        let file;
+        if (pull) {
+          const result = await invoke({ path: params.remotePath });
+          const part = result.content?.find((item) => item.type === 'text');
+          let data;
+          try { data = JSON.parse(part?.text); } catch { throw new Error('Invalid download_file response.'); }
+          if (!data || data.encoding !== 'base64' || typeof data.content !== 'string' || !Number.isSafeInteger(data.size) || data.size < 0) {
+            throw new Error('Invalid download_file envelope.');
+          }
+          if (data.size > limit) throw new Error('File exceeds the transfer limit.');
+          if (data.content.length !== 4 * Math.ceil(data.size / 3) || !/^[A-Za-z0-9+/]*={0,2}$/.test(data.content)) {
+            throw new Error('Invalid download_file base64 content.');
+          }
+          const bytes = Buffer.from(data.content, 'base64');
+          if (bytes.length !== data.size) throw new Error('Downloaded file size mismatch.');
+          file = await writeWorkspaceFile(workspaceRoot, localPath, Readable.from([bytes]), { maxBytes: limit, signal });
+        } else {
+          const chunks = [];
+          await readWorkspaceFile(workspaceRoot, localPath, new Writable({
+            write(chunk, _encoding, done) { chunks.push(chunk); done(); },
+          }), { maxBytes: limit, signal });
+          const bytes = Buffer.concat(chunks);
+          await invoke({ path: params.remotePath, content: bytes.toString('base64'), encoding: 'base64' });
+          file = { path: params.remotePath, filename: basename(params.remotePath), size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+        }
+        return { content: [textContent(JSON.stringify(file))], details: file };
+      } catch (error) {
+        // Some SSH adapters intentionally hide whether failure was size or permissions.
+        throw new Error(String(error.message) + ' ' + advice, { cause: error });
+      }
+    },
+  };
+}
+
 export async function createPiMcpTools(config) {
   if (!config || !Array.isArray(config.servers)) throw new Error('Invalid ToolPlane Pi MCP config');
 
   let registeredTools = 0;
   const definitions = [];
   const fileTools = new Map();
+  const sandboxes = new Map();
   for (const server of config.servers) {
     if (!server || typeof server.name !== 'string' || typeof server.deploymentId !== 'string' || typeof server.url !== 'string') {
       throw new Error('Invalid ToolPlane MCP server entry');
@@ -246,6 +336,7 @@ export async function createPiMcpTools(config) {
   for (const [serverIndex, catalog] of catalogs.entries()) {
     const server = config.servers[serverIndex];
     const tools = Array.isArray(catalog.tools) ? catalog.tools : [];
+    if (server.sandboxId) sandboxes.set(server.sandboxId, { server, tools: new Set(tools.map((tool) => tool?.name)) });
     for (let toolIndex = 0; toolIndex < tools.length; toolIndex += 1) {
       const tool = tools[toolIndex];
       if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
@@ -260,13 +351,7 @@ export async function createPiMcpTools(config) {
         description: short((tool.description || '') + '\nMCP server: ' + (typeof server.label === 'string' && server.label ? server.label : server.name)),
         parameters,
         async execute(toolCallId, params, signal) {
-          writeSync(${options.eventFd}, JSON.stringify({
-            type: 'toolplane_mcp_origin',
-            source: globalThis[Symbol.for('toolplane.pi.host-context.v1')]?.getEventSource?.(),
-            toolCallId,
-            deploymentId: server.deploymentId,
-            originalToolName: wireName,
-          }) + '\n');
+          emitOrigin(toolCallId, server, wireName);
           const result = await rpc(server, 'tools/call', { name: wireName, arguments: params || {} }, signal);
           const content = Array.isArray(result.content) ? result.content : [];
           // Pi's agent loop catches an execute rejection and emits a failed
@@ -281,10 +366,11 @@ export async function createPiMcpTools(config) {
       registeredTools += 1;
     }
   }
-  if (fileTools.size) {
-    if (!Number.isSafeInteger(config.resultFileBytes) || config.resultFileBytes <= 0) throw new Error('Invalid ToolPlane Pi MCP config');
-    definitions.push(resultToFileTool(fileTools, config.resultFileBytes));
+  if ((fileTools.size || sandboxes.size) && (!Number.isSafeInteger(config.resultFileBytes) || config.resultFileBytes <= 0)) {
+    throw new Error('Invalid ToolPlane Pi MCP config');
   }
+  if (fileTools.size) definitions.push(resultToFileTool(fileTools, config.resultFileBytes));
+  if (sandboxes.size) definitions.push(transferTool(sandboxes, config.resultFileBytes));
   return definitions;
 }
 

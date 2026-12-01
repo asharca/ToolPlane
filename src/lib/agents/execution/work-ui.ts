@@ -196,18 +196,8 @@ export async function handleWorkUi(
           { error: "Invalid native UI response." },
           input.reason === "too_large" ? 413 : 400,
         );
-      return await db.$transaction(async (tx) => {
-        const binding = await tx.a2AEntryBinding.findFirst({
-          where: {
-            kind: "work",
-            sourceId: workSessionId,
-            context: { workspaceId: workspace.id, targetKind: "local" },
-          },
-        });
-        // Match task-ui's lock order: task first, then Work.
-        const task = binding ? await lockTask(tx, binding.lastTaskId) : null;
-        await tx.$queryRaw`SELECT id FROM "WorkSession" WHERE id=${workSessionId} FOR UPDATE`;
-        const work = await tx.workSession.findFirst({
+      if (!input) {
+        const work = await db.workSession.findFirst({
           where: {
             id: workSessionId,
             workspaceId: workspace.id,
@@ -215,6 +205,16 @@ export async function handleWorkUi(
           },
         });
         if (!work) throw new TaskNotFoundError();
+        const binding = await db.a2AEntryBinding.findFirst({
+          where: {
+            kind: "work",
+            sourceId: workSessionId,
+            context: { workspaceId: workspace.id, targetKind: "local" },
+          },
+        });
+        const task = binding
+          ? await db.a2ATask.findUnique({ where: { id: binding.lastTaskId } })
+          : null;
         const grant = task?.grant as unknown as TaskGrant;
         if (
           task &&
@@ -246,9 +246,102 @@ export async function handleWorkUi(
             workspaceId: work.workspaceId,
           });
           if (task && taskLive && isLocalGrant(grant))
-            await assertLocalGrant(grant, tx);
+            await assertLocalGrant(grant, db);
         }
-        if (input?.ok) {
+        const view = nativeUiView(
+          work.uiProjection,
+          work.uiLease,
+          live && taskLive,
+        );
+        const toolApprovals =
+          task && live && taskLive
+            ? await pendingToolApprovals(task.id, task.leaseToken, db)
+            : [];
+        const status =
+          view.uiRequests.length ||
+          toolApprovals.length ||
+          work.status === "waiting_user"
+            ? "input-required"
+            : isWorkSessionReadOnly(work.status) ||
+                work.status === "idle" ||
+                work.status === "completed"
+              ? "completed"
+              : ["cancelled", "cancelling"].includes(work.status)
+                ? "cancelled"
+                : work.status === "failed"
+                  ? "failed"
+                  : work.status === "queued"
+                    ? "queued"
+                    : "running";
+        return uiReply({
+          execution: { id: work.id, status, ...view, toolApprovals },
+        });
+      }
+
+      const precheckWork = await db.workSession.findFirst({
+        where: {
+          id: workSessionId,
+          workspaceId: workspace.id,
+          a2aActorId: principal.user.id,
+        },
+        select: {
+          agentId: true,
+          workspaceId: true,
+          agentRevisionId: true,
+        },
+      });
+      if (!precheckWork?.agentRevisionId) throw new TaskNotFoundError();
+      const pinnedAgent = await getAgentForRun(
+        precheckWork.agentId,
+        precheckWork.workspaceId,
+      );
+      if (!pinnedAgent) throw new TaskNotFoundError();
+      await resolvePinnedAgent(pinnedAgent, precheckWork.agentRevisionId, {
+        workspaceId: precheckWork.workspaceId,
+      });
+
+      return await db.$transaction(
+        async (tx) => {
+          const binding = await tx.a2AEntryBinding.findFirst({
+            where: {
+              kind: "work",
+              sourceId: workSessionId,
+              context: { workspaceId: workspace.id, targetKind: "local" },
+            },
+          });
+          // Match task-ui's lock order: task first, then Work.
+          const task = binding ? await lockTask(tx, binding.lastTaskId) : null;
+          await tx.$queryRaw`SELECT id FROM "WorkSession" WHERE id=${workSessionId} FOR UPDATE`;
+          const work = await tx.workSession.findFirst({
+            where: {
+              id: workSessionId,
+              workspaceId: workspace.id,
+              a2aActorId: principal.user.id,
+            },
+          });
+          if (
+            !work ||
+            work.agentId !== precheckWork.agentId ||
+            work.agentRevisionId !== precheckWork.agentRevisionId
+          )
+            throw new TaskNotFoundError();
+          const grant = task?.grant as unknown as TaskGrant;
+          if (
+            task &&
+            (!isLocalGrant(grant) ||
+              grant.workspaceId !== work.workspaceId ||
+              grant.agentId !== work.agentId ||
+              grant.actorId !== principal.user.id ||
+              grant.agentRevisionId !== work.agentRevisionId ||
+              grant.ancestorTaskIds.length ||
+              task.parentTaskId ||
+              task.rootTaskId !== task.id ||
+              grant.entryPolicy?.kind !== "work" ||
+              grant.entryPolicy.sourceId !== work.id ||
+              grant.entryPolicy.sourceAgentId !== work.agentId)
+          )
+            throw new TaskNotFoundError();
+          const live = work.status === "running" && !work.cancelRequestedAt;
           if (!live || !work.uiLease) throw new TaskNotFoundError();
           if (task) {
             if (
@@ -283,36 +376,9 @@ export async function handleWorkUi(
             await refreshTaskStorage(tx, task.id);
           }
           return uiReply({ ok: true });
-        }
-        const view = nativeUiView(
-          work.uiProjection,
-          work.uiLease,
-          live && taskLive,
-        );
-        const toolApprovals =
-          task && live && taskLive
-            ? await pendingToolApprovals(task.id, task.leaseToken, tx)
-            : [];
-        const status =
-          view.uiRequests.length ||
-          toolApprovals.length ||
-          work.status === "waiting_user"
-            ? "input-required"
-            : isWorkSessionReadOnly(work.status) ||
-                work.status === "idle" ||
-                work.status === "completed"
-              ? "completed"
-              : ["cancelled", "cancelling"].includes(work.status)
-                ? "cancelled"
-                : work.status === "failed"
-                  ? "failed"
-                  : work.status === "queued"
-                    ? "queued"
-                    : "running";
-        return uiReply({
-          execution: { id: work.id, status, ...view, toolApprovals },
-        });
-      });
+        },
+        { maxWait: 15_000, timeout: 30_000 },
+      );
     } catch (error) {
       return uiFailure(error);
     }

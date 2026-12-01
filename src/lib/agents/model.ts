@@ -293,6 +293,22 @@ export function modelReasoningSupported(
     : modelSupportsReasoning(provider, modelId);
 }
 
+/** A workspace model record is authoritative; unrecorded models use the built-in catalog. */
+export function modelImageInputSupported(
+  modelId: string,
+  record?: { inputModalities: readonly string[] } | null,
+): boolean {
+  return record
+    ? record.inputModalities.includes("image")
+    : builtinProviders().some((candidate) =>
+        candidate
+          .getModels()
+          .some(
+            (model) => model.id === modelId && model.input.includes("image"),
+          ),
+      );
+}
+
 /** Model IDs offered to composer/settings reasoning controls for one provider. */
 export function reasoningModelIds(
   provider: ProviderConfig & {

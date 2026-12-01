@@ -466,7 +466,7 @@ export async function copyWorkspaceAttachmentToDockerVolume(input: {
   storagePath: string;
   destinationVolume: string;
   destinationPath: string;
-  exclusive?: boolean;
+  exclusive?: boolean | "preserve-existing";
 }): Promise<void> {
   const sourceVolume = workspaceAttachmentVolumeName(input.workspaceId);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]+$/.test(input.destinationVolume)) {
@@ -517,11 +517,12 @@ export async function copyWorkspaceAttachmentToDockerVolume(input: {
       "sh",
       "-c",
       input.exclusive
-        ? 'set -eu; test -f "$1"; parent="$(dirname "$2")"; mkdir -p "$parent"; resolved="$(realpath "$parent")"; case "$resolved" in /to|/to/*) ;; *) exit 73 ;; esac; test ! -L "$2"; if test -e "$2"; then cmp -s "$1" "$2"; exit; fi; temporary="$(mktemp "$parent/.attachment.XXXXXX")"; trap \'rm -f "$temporary"\' EXIT; cp "$1" "$temporary"; chmod 600 "$temporary"; ln "$temporary" "$2" || { test ! -L "$2" && cmp -s "$1" "$2"; }'
+        ? 'set -eu; test -f "$1"; parent="$(dirname "$2")"; mkdir -p "$parent"; resolved="$(realpath "$parent")"; case "$resolved" in /to|/to/*) ;; *) exit 73 ;; esac; test ! -L "$2"; if test -e "$2"; then test -f "$2"; test "$3" = preserve || cmp -s "$1" "$2"; exit; fi; temporary="$(mktemp "$parent/.attachment.XXXXXX")"; trap \'rm -f "$temporary"\' EXIT; cp "$1" "$temporary"; chmod 600 "$temporary"; ln "$temporary" "$2" || { test ! -L "$2" && cmp -s "$1" "$2"; }'
         : 'set -eu; test -f "$1"; mkdir -p "$(dirname "$2")"; cp "$1" "$2"; chmod 600 "$2"',
       "toolplane-attachment-helper",
       `/from/${input.storagePath}`,
       `/to/${input.destinationPath}`,
+      input.exclusive === "preserve-existing" ? "preserve" : "compare",
     ],
     HELPER_TIMEOUT_MS,
   );

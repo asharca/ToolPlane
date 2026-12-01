@@ -22,7 +22,7 @@ flowchart TB
   Package -->|审查并应用| Revision["Agent 修订"]
   MCP["MCP 服务 · 显式工具授权"] --> Revision
   Revision --> Session["Pi 会话 · 固定修订"]
-  Session --> Sandbox["Agent 共享持久沙箱 · 会话独立目录"]
+  Session --> Sandbox["会话独立 gVisor 沙箱 · 互不共享"]
 ```
 
 Agent 会话固定已应用的修订，后续包更新不会自动改变现有会话。能力审查、运行时限制与历史数据边界见[运行时文档](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/AGENT_RUNTIMES)。

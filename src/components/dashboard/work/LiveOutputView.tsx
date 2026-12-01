@@ -89,6 +89,7 @@ export function LiveOutputView({
           parts={liveTurnParts({
             activities: output.activities,
             text: hideText ? "" : output.text,
+            todos: output.todos,
           })}
           streaming={active}
           activeLabel={stage}

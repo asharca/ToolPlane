@@ -26,36 +26,40 @@ export const GET = withRequestLogging(
     );
     if (!scope)
       return Response.json({ error: "Deployment not found" }, { status: 404 });
-    return withDeploymentSandboxAccess(resolved.dep.sandbox?.id, async () => {
-      const upstream = await fetch(
-        `http://127.0.0.1:${resolved.port}/terminal/session/${encodeURIComponent(sessionId)}/stream`,
-        {
-          headers: { accept: "text/event-stream" },
-          signal: req.signal,
-        },
-      );
-      if (!upstream.body) {
-        return new Response(
-          JSON.stringify({ error: "terminal stream unavailable" }),
+    return withDeploymentSandboxAccess(
+      resolved.dep.sandbox?.id,
+      req.signal,
+      async () => {
+        const upstream = await fetch(
+          `http://127.0.0.1:${resolved.port}/terminal/session/${encodeURIComponent(sessionId)}/stream`,
           {
-            status: 502,
-            headers: { "content-type": "application/json" },
+            headers: { accept: "text/event-stream" },
+            signal: req.signal,
           },
         );
-      }
+        if (!upstream.body) {
+          return new Response(
+            JSON.stringify({ error: "terminal stream unavailable" }),
+            {
+              status: 502,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
 
-      return new Response(
-        workspaceAccessStream(upstream.body, scope, req.signal),
-        {
-          status: upstream.status,
-          headers: {
-            "content-type": "text/event-stream; charset=utf-8",
-            "cache-control": "no-cache, no-transform",
-            connection: "keep-alive",
-            "x-accel-buffering": "no",
+        return new Response(
+          workspaceAccessStream(upstream.body, scope, req.signal),
+          {
+            status: upstream.status,
+            headers: {
+              "content-type": "text/event-stream; charset=utf-8",
+              "cache-control": "no-cache, no-transform",
+              connection: "keep-alive",
+              "x-accel-buffering": "no",
+            },
           },
-        },
-      );
-    });
+        );
+      },
+    );
   },
 );

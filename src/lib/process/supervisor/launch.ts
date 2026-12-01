@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
-  getAgentConcurrencySettings,
+  getSandboxResourceSettings,
+  sandboxResourceLimits,
   resolveMcpStartupTimeoutSettings,
   resolvePrivateHostsSettings,
 } from "@/lib/admin/settings";
@@ -13,7 +14,10 @@ import { db } from "@/lib/db";
 import { recordEvent } from "@/lib/observability/events";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { ensureConnectorBroker } from "@/lib/sandboxes/connector-broker";
-import { sandboxContainerName } from "@/lib/sandboxes/runtime";
+import {
+  dockerRuntimeRegistered,
+  sandboxContainerName,
+} from "@/lib/sandboxes/runtime";
 import {
   prepareSshRuntime,
   removeSshRuntimeDirectory,
@@ -28,10 +32,12 @@ import {
   deploymentContainerName,
   removeDeploymentContainer,
 } from "../deployment-runtime-container";
-import type { SpawnSpec } from "../spawn-spec";
+import type { SandboxResourceLimits, SpawnSpec } from "../spawn-spec";
 import { resolveMcpRuntimeSandbox } from "../mcp-runtime-target";
 import { deploymentWorkspaceMount } from "../deployment-workspace-volume";
 import { dockerCliEnv } from "./docker-env";
+import { preparePiRuntimeVolume } from "@/lib/agents/pi-runtime";
+import { PI_SDK_RUNTIME_DIRECTORY } from "@/lib/agents/pi-version";
 import {
   type Entry,
   type RuntimeRecord,
@@ -211,7 +217,8 @@ export async function launchProcess(
       ? await ensureConnectorBroker()
       : null;
   const sshWorkspaceId =
-    spec.kind === "sandbox" && spec.sandboxKind === "ssh"
+    spec.kind === "sandbox" &&
+    (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm")
       ? (workspaceId ??
         (
           await db.deployment.findUnique({
@@ -262,10 +269,46 @@ export async function launchProcess(
   let configRedactionValues: string[] = [];
   let launchSpec = spec;
   let workspaceTransport: Record<string, unknown> | undefined;
+  let sandboxOciRuntime: "runsc" | undefined;
+  let piRuntimeVolume: string | undefined;
+  let sandboxLimits: SandboxResourceLimits | undefined;
   try {
+    if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: spec.sandboxId, deploymentId, workspaceId },
+        select: { config: true },
+      });
+      if (!sandbox) throw new Error("sandboxUnavailable");
+      const config = sandbox.config;
+      if (config && typeof config === "object" && !Array.isArray(config)) {
+        if (config.readOnly === true) throw new Error("AGENT_RUNTIME_RETIRED");
+        if (config.managedBy === "agent-conversation") {
+          sandboxOciRuntime = "runsc";
+          if (!(await dockerRuntimeRegistered(sandboxOciRuntime)))
+            throw new Error(
+              "Agent session sandboxes require the registered Docker runtime 'runsc'.",
+            );
+          // Without the shared tree the session installs its own copy on its first turn.
+          piRuntimeVolume = await preparePiRuntimeVolume().catch((error) => {
+            void recordEvent({
+              domain: "runtime",
+              eventName: "runtime.pi_volume_unavailable",
+              deploymentId,
+              outcome: "error",
+              error,
+            });
+            return undefined;
+          });
+        }
+      }
+      sandboxLimits = sandboxResourceLimits(await getSandboxResourceSettings());
+    }
     // Credentials are written only by the launch-lock holder: a concurrent
     // launch must never rewrite files a live child is reading.
-    if (spec.kind === "sandbox" && spec.sandboxKind === "ssh")
+    if (
+      spec.kind === "sandbox" &&
+      (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm")
+    )
       sshRuntime = await prepareSshRuntime({
         sandboxId: spec.sandboxId,
         workspaceId: sshWorkspaceId ?? "",
@@ -281,7 +324,7 @@ export async function launchProcess(
       });
       if (!sandbox) throw new Error("sandboxUnavailable");
       workspaceTransport = {
-        kind: sandbox.kind,
+        kind: sandbox.kind === "vm" ? "ssh" : sandbox.kind,
         cwd: spec.workspaceSandbox.cwd,
       };
       if (sandbox.kind === "docker")
@@ -290,7 +333,7 @@ export async function launchProcess(
         const broker = await ensureConnectorBroker();
         workspaceTransport.url = `${broker.internalUrl}/internal/connectors/${encodeURIComponent(sandbox.id)}/request`;
         workspaceTransport.token = broker.internalToken;
-      } else if (sandbox.kind === "ssh") {
+      } else if (sandbox.kind === "ssh" || sandbox.kind === "vm") {
         sshRuntime = await prepareSshRuntime({
           workspaceId,
           sandboxId: sandbox.id,
@@ -339,7 +382,8 @@ export async function launchProcess(
     releaseLaunchLock();
     if (
       workspaceTransport?.kind === "ssh" ||
-      (spec.kind === "sandbox" && spec.sandboxKind === "ssh")
+      (spec.kind === "sandbox" &&
+        (spec.sandboxKind === "ssh" || spec.sandboxKind === "vm"))
     )
       await removeSshRuntimeDirectory(sshRuntimeDirectory(deploymentId));
     await persist(deploymentId, "error");
@@ -380,18 +424,6 @@ export async function launchProcess(
       : null;
   const remotePrivateHosts =
     managedSpec.kind === "remote" ? await resolvePrivateHostsSettings() : null;
-  // Only Agent sandboxes pin resource limits. Their sessions run concurrently
-  // up to the admin per-Agent limit, so memory and process budgets scale with
-  // it; CPU stays as pinned. Applies when the container is (re)created.
-  const pinnedLimits =
-    managedSpec.kind === "sandbox" ? managedSpec.resourceLimits : undefined;
-  const sandboxLimits = pinnedLimits
-    ? await getAgentConcurrencySettings().then(({ maxPerAgent }) => ({
-        ...pinnedLimits,
-        memoryBytes: pinnedLimits.memoryBytes * maxPerAgent,
-        pidsLimit: pinnedLimits.pidsLimit * maxPerAgent,
-      }))
-    : undefined;
   // The token must not enter the SpawnSpec, registry, or captured log stream.
   const runtimeEventToken =
     managedSpec.kind === "bridge" || managedSpec.kind === "remote"
@@ -463,6 +495,15 @@ export async function launchProcess(
               SANDBOX_VOLUME: managedSpec.volumeName ?? "",
               SANDBOX_NETWORK: managedSpec.network,
               SANDBOX_ALLOW_SUDO: String(managedSpec.allowSudo === true),
+              ...(sandboxOciRuntime
+                ? { SANDBOX_OCI_RUNTIME: sandboxOciRuntime }
+                : {}),
+              ...(piRuntimeVolume
+                ? {
+                    SANDBOX_PI_RUNTIME_VOLUME: piRuntimeVolume,
+                    SANDBOX_PI_RUNTIME_DIRECTORY: PI_SDK_RUNTIME_DIRECTORY,
+                  }
+                : {}),
               SANDBOX_ENV_JSON: JSON.stringify(managedSpec.env ?? {}),
               SANDBOX_RESOURCE_LIMITS_JSON: sandboxLimits
                 ? JSON.stringify(sandboxLimits)

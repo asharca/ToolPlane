@@ -4,37 +4,68 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 
 import { useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
-import { Folder, Monitor, Radio, TerminalIcon } from "lucide-react";
+import {
+  Folder,
+  Globe2,
+  ListChecks,
+  Monitor,
+  TerminalIcon,
+} from "lucide-react";
+import type {
+  ComputerEgressView,
+  ComputerSetupView,
+} from "@/lib/sandboxes/vm/computer-contract";
 import { SandboxConsole } from "./SandboxConsole";
 import { SandboxScreen, type SandboxDisplay } from "./SandboxScreen";
-import { AgentMessagingPanel } from "../agents/AgentMessagingPanel";
+import { ComputerScreen } from "./ComputerScreen";
+import { ComputerSetupPanel } from "./ComputerSetupPanel";
+import { ComputerEgressPanel } from "./ComputerEgressPanel";
 
-type View = "terminal" | "files" | "screen" | "channels";
+type View = "terminal" | "files" | "screen" | "setup" | "network";
 type ConsoleProps = Omit<
   ComponentProps<typeof SandboxConsole>,
   "compact" | "filesOnly" | "terminalOnly"
 >;
 
+/** Management views of a KVM computer the viewer may manage. */
+export type ComputerWorkspace = {
+  setup: ComputerSetupView;
+  egress: ComputerEgressView | null;
+  timeZone: string;
+};
+
 export function SandboxWorkspace({
   workspace,
   sandboxId,
   displays,
+  computer,
+  initialView,
   ...consoleProps
 }: ConsoleProps & {
   workspace: string;
   sandboxId: string;
   displays: SandboxDisplay[];
+  computer?: ComputerWorkspace | null;
+  /** Requested tab (e.g. `?tab=setup`); ignored when unavailable. */
+  initialView?: string;
 }) {
   const t = useTranslations("console.sandboxes");
-  const [view, setView] = useState<View>("terminal");
   const tabs = [
     { id: "terminal" as const, label: t("terminal"), icon: TerminalIcon },
     { id: "files" as const, label: t("files"), icon: Folder },
     ...(displays.length
       ? [{ id: "screen" as const, label: t("screen"), icon: Monitor }]
       : []),
-    { id: "channels" as const, label: t("channels"), icon: Radio },
+    ...(computer
+      ? [{ id: "setup" as const, label: t("setupTab"), icon: ListChecks }]
+      : []),
+    ...(computer?.egress
+      ? [{ id: "network" as const, label: t("networkTab"), icon: Globe2 }]
+      : []),
   ];
+  const [view, setView] = useState<View>(
+    () => tabs.find((tab) => tab.id === initialView)?.id ?? "terminal",
+  );
 
   return (
     <Tabs
@@ -68,20 +99,43 @@ export function SandboxWorkspace({
         <div className={view === "files" ? "h-full" : "hidden h-full"}>
           <SandboxConsole {...consoleProps} filesOnly compact />
         </div>
-        {view === "channels" ? (
-          <AgentMessagingPanel
-            slug={workspace}
-            sandboxId={sandboxId}
-            connections={[]}
-          />
-        ) : null}
         {view === "screen" && displays.length ? (
-          <SandboxScreen
-            workspace={workspace}
-            sandboxId={sandboxId}
-            displays={displays}
-            running={consoleProps.running}
-          />
+          computer ? (
+            <ComputerScreen
+              workspace={workspace}
+              sandboxId={sandboxId}
+              displays={displays}
+              running={consoleProps.running}
+              setup={computer.setup}
+              onOpenSetup={() => setView("setup")}
+            />
+          ) : (
+            <SandboxScreen
+              workspace={workspace}
+              sandboxId={sandboxId}
+              displays={displays}
+              running={consoleProps.running}
+            />
+          )
+        ) : null}
+        {computer ? (
+          <div className={view === "setup" ? "h-full" : "hidden h-full"}>
+            <ComputerSetupPanel
+              workspace={workspace}
+              sandboxId={sandboxId}
+              initial={computer.setup}
+              timeZone={computer.timeZone}
+            />
+          </div>
+        ) : null}
+        {computer?.egress ? (
+          <div className={view === "network" ? "h-full" : "hidden h-full"}>
+            <ComputerEgressPanel
+              workspace={workspace}
+              sandboxId={sandboxId}
+              initial={computer.egress}
+            />
+          </div>
         ) : null}
       </div>
     </Tabs>

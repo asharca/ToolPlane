@@ -7,6 +7,8 @@ export const SANDBOX_MCP_TOOLS = [
   "delete_file",
   "shell_exec",
   "process_exec",
+  // KVM computers only: their catalog is the only one that lists it.
+  "computer",
 ] as const;
 export type SandboxMcpTool = (typeof SANDBOX_MCP_TOOLS)[number];
 export const SANDBOX_MCP_READ_TOOLS: SandboxMcpTool[] = [
@@ -34,7 +36,8 @@ export function sandboxMcpExportable(sandbox: {
   return (
     sandbox.kind === "docker" ||
     sandbox.kind === "connector" ||
-    sandbox.kind === "ssh"
+    sandbox.kind === "ssh" ||
+    sandbox.kind === "vm"
   );
 }
 export function normalizeSandboxMcpTools(raw: unknown): SandboxMcpTool[] {

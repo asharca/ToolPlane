@@ -29,16 +29,14 @@ const languages = {
 
 // Resolve symlinks before scope checks, then refuse devices/FIFOs and bounded-read
 // through a no-follow descriptor. Native bash is not a separate security domain.
-async function readDocument(path, roots) {
-  if (!roots.some((root) => within(root, path)))
-    throw failure("LSP_PATH_DENIED");
+async function readDocument(path, root) {
+  if (!within(root, path)) throw failure("LSP_PATH_DENIED");
   const actual = await realpath(path).catch((error) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR")
       throw failure("LSP_FILE_NOT_FOUND");
     throw error;
   });
-  if (!roots.some((root) => within(root, actual)))
-    throw failure("LSP_PATH_DENIED");
+  if (!within(root, actual)) throw failure("LSP_PATH_DENIED");
   const file = await open(
     actual,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -318,12 +316,12 @@ class LanguageServer {
     this.initialized = true;
   }
 
-  async sync(document, roots, force = false) {
+  async sync(document, root, force = false) {
     // Reconcile all previously opened files so navigation reflects bash/edit/write.
     for (const [uri, previous] of this.documents) {
       if (uri === document.uri) continue;
       try {
-        const current = await readDocument(previous.path, roots);
+        const current = await readDocument(previous.path, root);
         if (current.uri !== uri) throw failure("LSP_PATH_DENIED");
         if (current.text !== previous.text) this.update(current);
       } catch {
@@ -387,7 +385,7 @@ class LanguageServer {
   }
 }
 
-async function locations(result, roots, signal) {
+async function locations(result, root, signal) {
   const output = [];
   let omitted = 0;
   for (const item of result == null
@@ -402,7 +400,7 @@ async function locations(result, roots, signal) {
     }
     try {
       const path = await realpath(fileURLToPath(item.targetUri ?? item.uri));
-      if (!roots.some((root) => within(root, path))) {
+      if (!within(root, path)) {
         omitted++;
         continue;
       }
@@ -515,7 +513,7 @@ export default function lspExtension(pi) {
           minLength: 1,
           maxLength: 4096,
           description:
-            "Path relative to the session cwd, or an absolute path within the session workspace or shared directory.",
+            "Path relative to the session cwd, or an absolute path within the session workspace.",
         },
         line: { type: "integer", minimum: 1 },
         col: { type: "integer", minimum: 1 },
@@ -562,9 +560,7 @@ export default function lspExtension(pi) {
         // The host supplies the same cwd used to create the native session.
         // SDK execution-context overrides must not select a different file root.
         const root = await realpath(paths.cwd);
-        const roots = [root];
-        if (paths.sharedDir) roots.push(await realpath(paths.sharedDir));
-        const document = await readDocument(resolve(root, args.file), roots);
+        const document = await readDocument(resolve(root, args.file), root);
         const languageId = languages[extname(document.path)];
         if (!languageId) throw failure("LSP_LANGUAGE_UNSUPPORTED");
         const language = languageId === "python" ? "python" : "typescript";
@@ -580,10 +576,10 @@ export default function lspExtension(pi) {
           deadline.throwIfAborted();
           client.touch();
           if (!client.initialized) await client.initialize(deadline);
-          const current = await readDocument(resolve(root, args.file), roots);
+          const current = await readDocument(resolve(root, args.file), root);
           if (current.uri !== document.uri) throw failure("LSP_PATH_DENIED");
           document.text = current.text;
-          await client.sync(document, roots, args.action === "diagnostics");
+          await client.sync(document, root, args.action === "diagnostics");
           const textDocument = { uri: document.uri };
           let data;
           if (args.action === "diagnostics") {
@@ -603,7 +599,7 @@ export default function lspExtension(pi) {
             for (const symbol of (symbols ?? []).slice(0, 200)) {
               if (
                 !symbol.location ||
-                (await locations(symbol.location, roots, deadline)).locations
+                (await locations(symbol.location, root, deadline)).locations
                   .length
               )
                 safe.push(symbol);
@@ -640,7 +636,7 @@ export default function lspExtension(pi) {
             data =
               args.action === "hover"
                 ? { hover: value }
-                : await locations(value, roots, deadline);
+                : await locations(value, root, deadline);
           }
           deadline.throwIfAborted();
           client.touch();

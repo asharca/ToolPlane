@@ -4,6 +4,7 @@ import type { AgentExecutionStage } from "@/lib/agents/execution-stages";
 import type { LiveTaskActivity, LiveTaskOutput } from "./live-output-types";
 import { redactText, sanitizeLog } from "@/lib/observability/redaction";
 import type { AgentMessageQueue } from "./message-queue";
+import type { TodoBlockItem } from "@/lib/conversation/content-blocks";
 
 // Replay is process-local, like the leased worker. Durable terminal projections
 // are stored once in the task ledger, never once per token.
@@ -303,6 +304,67 @@ export function publishTaskMessageQueue(
   notify(taskId);
 }
 
+const MAX_LIVE_TODOS = 64;
+const MAX_TODO_TEXT = 512;
+
+export function publishTaskTodos(
+  taskId: string,
+  todos: readonly TodoBlockItem[],
+) {
+  const capture = captureFor(taskId);
+  if (!capture) return;
+  capture.output.todos = todos.slice(0, MAX_LIVE_TODOS).map((todo) => ({
+    id: todo.id,
+    text: redactText(todo.text.slice(0, MAX_TODO_TEXT), capture.secrets),
+    done: todo.done,
+    ...(todo.status ? { status: todo.status } : {}),
+    ...(todo.phase
+      ? { phase: redactText(todo.phase.slice(0, 120), capture.secrets) }
+      : {}),
+    ...(todo.blocker
+      ? { blocker: redactText(todo.blocker.slice(0, 240), capture.secrets) }
+      : {}),
+    ...(todo.source
+      ? {
+          source: {
+            subagentId: redactText(
+              todo.source.subagentId.slice(0, 200),
+              capture.secrets,
+            ),
+            ...(todo.source.subagentVersionId
+              ? {
+                  subagentVersionId: redactText(
+                    todo.source.subagentVersionId.slice(0, 200),
+                    capture.secrets,
+                  ),
+                }
+              : {}),
+            ...(todo.source.subagentName
+              ? {
+                  subagentName: redactText(
+                    todo.source.subagentName.slice(0, 240),
+                    capture.secrets,
+                  ),
+                }
+              : {}),
+            ...(todo.source.parentToolCallId
+              ? {
+                  parentToolCallId: redactText(
+                    todo.source.parentToolCallId.slice(0, 200),
+                    capture.secrets,
+                  ),
+                }
+              : {}),
+            ...(todo.source.depth === undefined
+              ? {}
+              : { depth: todo.source.depth }),
+          },
+        }
+      : {}),
+  }));
+  notify(taskId);
+}
+
 export function resetTaskMessageOutput(taskId: string) {
   const capture = captureFor(taskId);
   if (!capture) return;
@@ -321,10 +383,12 @@ function safeValue(
   if (value === undefined) return undefined;
   const data = sanitizeLog(value, secrets).data;
   const text = JSON.stringify(data);
-  // Keep only the browser's single, bounded JPEG image intact; ordinary logs
-  // and untrusted oversized tool values retain the existing 2 KiB budget.
+  // Keep only a screen tool's single, bounded JPEG screenshot intact (the
+  // session browser, or a KVM computer's MCP `computer` tool); ordinary
+  // logs and untrusted oversized tool values retain the existing 2 KiB budget.
   const imageResult =
-    toolName === "browser" && text.length <= 206_000
+    /^(browser|mcp__s\d+_t\d+__computer)$/.test(toolName ?? "") &&
+    text.length <= 206_000
       ? typeof data === "string"
         ? parseImageResult(data)
         : data

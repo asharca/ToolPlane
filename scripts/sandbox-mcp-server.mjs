@@ -5,16 +5,21 @@
 // sandbox operations through the in-process connector broker.
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import pty from "node-pty";
 import { createSshSandbox } from "./ssh-sandbox-adapter.mjs";
+import { sandboxToolCatalog } from "./sandbox-tool-catalog.mjs";
 
 const NAME = process.env.MCP_NAME || "sandbox";
-const KIND = ["connector", "ssh"].includes(process.env.SANDBOX_KIND)
-  ? process.env.SANDBOX_KIND
-  : "docker";
+const KIND =
+  process.env.SANDBOX_KIND === "vm"
+    ? "ssh"
+    : ["connector", "ssh"].includes(process.env.SANDBOX_KIND)
+      ? process.env.SANDBOX_KIND
+      : "docker";
 const SANDBOX_ID = process.env.SANDBOX_ID || "sandbox";
 const IMAGE =
   process.env.SANDBOX_IMAGE ||
@@ -23,9 +28,23 @@ const VOLUME =
   process.env.SANDBOX_VOLUME ||
   `toolplane_sandbox_${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_")}`;
 const NETWORK = process.env.SANDBOX_NETWORK === "none" ? "none" : "mcp-sandbox";
+const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
+if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
+  throw new Error("Unsupported sandbox OCI runtime.");
+// Shared read-only Pi SDK tree, mounted only into newly created containers.
+const PI_RUNTIME_VOLUME = process.env.SANDBOX_PI_RUNTIME_VOLUME || "";
+const PI_RUNTIME_DIRECTORY = process.env.SANDBOX_PI_RUNTIME_DIRECTORY || "";
+if (
+  PI_RUNTIME_VOLUME &&
+  (!/^toolplane-pi-sdk-[a-f0-9]{32}$/.test(PI_RUNTIME_VOLUME) ||
+    !/^\/workspace\/\.toolplane\/runtime-packages\/pi-sdk-[0-9.]+$/.test(
+      PI_RUNTIME_DIRECTORY,
+    ))
+)
+  throw new Error("Invalid Pi runtime mount.");
 const RESOURCE_LIMITS = process.env.SANDBOX_RESOURCE_LIMITS_JSON
   ? JSON.parse(process.env.SANDBOX_RESOURCE_LIMITS_JSON)
-  : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 512 };
+  : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 4096 };
 if (
   !Number.isSafeInteger(RESOURCE_LIMITS.memoryBytes) ||
   RESOURCE_LIMITS.memoryBytes <= 0 ||
@@ -48,15 +67,15 @@ const CONTAINER = `toolplane-sandbox-${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_
 const USER_ENV = parseEnvJson(process.env.SANDBOX_ENV_JSON || "{}");
 const SSH =
   KIND === "ssh"
-    ? createSshSandbox(JSON.parse(process.env.SANDBOX_SSH_CONFIG || "{}"), {
-        id: SANDBOX_ID,
-        name: NAME,
-      })
+    ? createSshSandbox(
+        JSON.parse(process.env.SANDBOX_SSH_CONFIG || "{}"),
+        { id: SANDBOX_ID, name: NAME },
+        { computer: process.env.SANDBOX_KIND === "vm" },
+      )
     : null;
 const WORKSPACE_ROOT = "/workspace";
 // Keep in sync with SANDBOX_AGENT_HOME in src/lib/agents/sandbox-runtime.ts.
 const AGENT_HOME = `${WORKSPACE_ROOT}/.toolplane/agent-home`;
-const AGENT_SHARED = `${WORKSPACE_ROOT}/shared`;
 const AGENT_HOME_ENV = {
   HOME: AGENT_HOME,
   XDG_CONFIG_HOME: `${AGENT_HOME}/.config`,
@@ -66,7 +85,7 @@ const AGENT_HOME_ENV = {
 };
 // Login shells reset PATH from /etc/profile; ~/.profile restores ~/.local/bin.
 const AGENT_HOME_INIT = `set -eu
-mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" ${shQuote(AGENT_SHARED)}
+mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 chmod 700 "$HOME"
 test -e "$HOME/.profile" || cat > "$HOME/.profile" <<'EOF'
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
@@ -112,137 +131,6 @@ const ENVIRONMENT_SCRIPT = readFileSync(
   new URL("./sandbox-environment.sh", import.meta.url),
   "utf8",
 );
-
-const TOOLS = [
-  {
-    name: "sandbox_info",
-    description:
-      "Return sandbox identity, mode, image/root, and workspace path.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "shell_exec",
-    description:
-      "Run a command using the sandbox native shell. Connector sandboxes use PowerShell on Windows and a POSIX shell on macOS/Linux. Call sandbox_info first and match its shellFamily.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        command: { type: "string", description: "Shell command to execute." },
-        cwd: {
-          type: "string",
-          description:
-            "Relative working directory under the sandbox workspace root.",
-        },
-        stdin: { type: "string", description: "Optional standard input." },
-        timeoutMs: {
-          type: "number",
-          description: "Timeout in milliseconds, max 120000.",
-        },
-      },
-      required: ["command"],
-    },
-  },
-  {
-    name: "process_exec",
-    description:
-      "Run a Node.js, Python, or Bash script with a structured argument array. This avoids shell quoting differences across Windows, macOS, and Linux.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        runtime: {
-          type: "string",
-          enum: ["node", "python", "bash"],
-          description: "Script runtime.",
-        },
-        args: {
-          type: "array",
-          items: { type: "string" },
-          description: "Arguments passed directly to the runtime.",
-        },
-        cwd: {
-          type: "string",
-          description:
-            "Relative working directory under the sandbox workspace root.",
-        },
-        stdin: { type: "string", description: "Optional standard input." },
-        timeoutMs: {
-          type: "number",
-          description: "Timeout in milliseconds, max 120000.",
-        },
-      },
-      required: ["runtime", "args"],
-    },
-  },
-  {
-    name: "list_dir",
-    description: "List files under a relative sandbox workspace path.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Relative directory path." },
-      },
-    },
-  },
-  {
-    name: "read_file",
-    description: "Read a UTF-8 text file from the sandbox workspace.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Relative file path." },
-      },
-      required: ["path"],
-    },
-  },
-  {
-    name: "write_file",
-    description:
-      "Write a UTF-8 text file inside the sandbox workspace, creating parent directories.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Relative file path." },
-        content: {
-          type: "string",
-          description: "Text or base64-encoded file content.",
-        },
-        encoding: {
-          type: "string",
-          enum: ["utf8", "base64"],
-          description: "Content encoding. Defaults to utf8.",
-        },
-      },
-      required: ["path", "content"],
-    },
-  },
-  {
-    name: "download_file",
-    description:
-      "Return a file from the sandbox workspace as base64 content for download.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Relative file path." },
-      },
-      required: ["path"],
-    },
-  },
-  {
-    name: "delete_file",
-    description: "Delete one file from the sandbox workspace.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Relative file path." },
-        missingOk: {
-          type: "boolean",
-          description: "Docker only: missing files count as already deleted.",
-        },
-      },
-      required: ["path"],
-    },
-  },
-];
 
 function textResult(value, isError = false) {
   const text =
@@ -531,7 +419,7 @@ async function dockerInspectJson() {
   }
 }
 
-function hasExpectedDockerSandboxCaps(info) {
+function hasExpectedDockerSandboxConfig(info, runtime) {
   const hostConfig = info?.HostConfig ?? {};
   const capDrop = new Set(
     (hostConfig.CapDrop ?? []).map((cap) => String(cap).toUpperCase()),
@@ -554,6 +442,7 @@ function hasExpectedDockerSandboxCaps(info) {
     env.has(`${key}=${value}`),
   );
   return (
+    hostConfig.Runtime === runtime &&
     capDrop.has("ALL") &&
     DOCKER_SANDBOX_CAPS.every((cap) => capAdd.has(cap)) &&
     securityOpts.has("no-new-privileges") &&
@@ -568,6 +457,7 @@ function dockerCreateArgs() {
   const base = [
     "run",
     "-d",
+    ...(OCI_RUNTIME ? ["--runtime", OCI_RUNTIME] : []),
     "--name",
     CONTAINER,
     "--label",
@@ -594,7 +484,21 @@ function dockerCreateArgs() {
     ),
   ];
 
-  return [...base, "-v", `${VOLUME}:/workspace`, IMAGE, "sleep", "infinity"];
+  const piRuntime = PI_RUNTIME_VOLUME
+    ? [
+        "--mount",
+        `type=volume,src=${PI_RUNTIME_VOLUME},dst=${PI_RUNTIME_DIRECTORY},volume-subpath=${PI_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
+      ]
+    : [];
+  return [
+    ...base,
+    "-v",
+    `${VOLUME}:/workspace`,
+    ...piRuntime,
+    IMAGE,
+    "sleep",
+    "infinity",
+  ];
 }
 
 async function createDockerContainer() {
@@ -636,17 +540,20 @@ async function syncDockerEnvironment({ replay }) {
     );
 }
 
-async function ensureDockerContainer() {
+async function ensureDockerContainer(runtime) {
   const info = await dockerInspectJson();
   if (info) {
-    if (!hasExpectedDockerSandboxCaps(info)) {
-      // Capture packages installed in the old rootfs before it is discarded.
-      if (info.State?.Running !== true)
-        await run("docker", ["start", CONTAINER], {
-          env: dockerEnv(),
-          timeoutMs: 30_000,
-        });
-      await syncDockerEnvironment({ replay: false });
+    if (!hasExpectedDockerSandboxConfig(info, runtime)) {
+      // A managed session must never start or execute in the wrong runtime.
+      // Its last saved inventory can still be replayed from the retained volume.
+      if (!OCI_RUNTIME || info.HostConfig?.Runtime === runtime) {
+        if (info.State?.Running !== true)
+          await run("docker", ["start", CONTAINER], {
+            env: dockerEnv(),
+            timeoutMs: 30_000,
+          });
+        await syncDockerEnvironment({ replay: false });
+      }
       const removed = await run("docker", ["rm", "-f", CONTAINER], {
         env: dockerEnv(),
         timeoutMs: 30_000,
@@ -664,8 +571,8 @@ async function ensureDockerContainer() {
       hostConfig.PidsLimit !== RESOURCE_LIMITS.pidsLimit ||
       hostConfig.NanoCpus !== Math.round(RESOURCE_LIMITS.cpus * 1e9)
     ) {
-      // Agent limits follow the admin concurrency setting; update in place so
-      // the container filesystem survives. Swap mirrors docker run's default.
+      // Apply resource changes in place to preserve the container filesystem.
+      // Swap mirrors docker run's default.
       const updated = await run(
         "docker",
         [
@@ -702,10 +609,123 @@ async function ensureDockerContainer() {
   await createDockerContainer();
 }
 
+// On a user network runsc cannot reach Docker's embedded DNS (127.0.0.11).
+// Docker exposes the upstream resolvers to containers on its default bridge.
+// Every session sandbox server is its own process; share the daemon's resolver
+// list briefly instead of starting a probe container for each sandbox.
+const DNS_CACHE = path.join(
+  os.tmpdir(),
+  `toolplane-runsc-dns-${process.getuid?.() ?? "user"}.json`,
+);
+const DNS_CACHE_MS = 10 * 60_000;
+const RESOLVER = /^[0-9a-fA-F:.]{2,45}$/;
+function cachedDnsServers() {
+  try {
+    const cached = JSON.parse(readFileSync(DNS_CACHE, "utf8"));
+    if (
+      Date.now() - cached.at < DNS_CACHE_MS &&
+      Array.isArray(cached.servers) &&
+      cached.servers.length > 0 &&
+      cached.servers.every(
+        (server) => typeof server === "string" && RESOLVER.test(server),
+      )
+    )
+      return cached.servers;
+  } catch {
+    // Missing or unreadable: probe below.
+  }
+  return null;
+}
+async function probeDnsServers() {
+  // Keep this probe on the session's runtime even when its image is customized.
+  const probe = await run(
+    "docker",
+    [
+      "run",
+      "--rm",
+      ...(OCI_RUNTIME ? ["--runtime", OCI_RUNTIME] : []),
+      "--network",
+      "bridge",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--entrypoint",
+      "sh",
+      IMAGE,
+      "-c",
+      "cat /etc/resolv.conf",
+    ],
+    { env: dockerEnv(), timeoutMs: 60_000 },
+  );
+  const servers =
+    probe.exitCode === 0
+      ? probe.stdout
+          .split("\n")
+          .map((line) => /^nameserver\s+(\S+)/.exec(line)?.[1])
+          .filter((server) => server && RESOLVER.test(server))
+      : [];
+  if (servers.length > 0) {
+    const temporary = `${DNS_CACHE}.${randomUUID()}`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ at: Date.now(), servers }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      renameSync(temporary, DNS_CACHE);
+    } catch {
+      // The cache only saves a probe; the resolved list is still applied.
+    }
+  }
+  return { servers, stderr: probe.stderr, exitCode: probe.exitCode };
+}
+async function syncRunscDns() {
+  const cached = cachedDnsServers();
+  const probe = cached ? { servers: cached } : await probeDnsServers();
+  const { servers } = probe;
+  if (servers.length === 0) {
+    process.stderr.write(
+      `sandbox-mcp-server: runsc DNS resolvers unavailable: ${probe.stderr.trim() || probe.exitCode}\n`,
+    );
+    return;
+  }
+  const written = await run(
+    "docker",
+    ["exec", "-i", "-u", "0", CONTAINER, "sh", "-c", "cat > /etc/resolv.conf"],
+    {
+      env: dockerEnv(),
+      timeoutMs: 30_000,
+      stdin: `${servers.map((server) => `nameserver ${server}`).join("\n")}\n`,
+    },
+  );
+  if (written.exitCode !== 0)
+    process.stderr.write(
+      `sandbox-mcp-server: runsc DNS setup failed: ${written.stderr.trim() || written.exitCode}\n`,
+    );
+}
+
 async function ensureRuntime() {
   if (SSH) return SSH.ready();
   if (KIND === "connector") return;
-  await ensureDockerContainer();
+  let runtime = OCI_RUNTIME;
+  if (!runtime) {
+    const info = await run(
+      "docker",
+      ["info", "--format", "{{.DefaultRuntime}}"],
+      {
+        env: dockerEnv(),
+        timeoutMs: 30_000,
+      },
+    );
+    runtime = info.stdout.trim();
+    if (info.exitCode !== 0 || !runtime)
+      throw new Error(
+        info.stderr || "Cannot determine the default Docker runtime.",
+      );
+  }
+  await ensureDockerContainer(runtime);
+  if (runtime === "runsc" && NETWORK !== "none") await syncRunscDns();
   await syncDockerEnvironment({ replay: true });
   const home = await run(
     "docker",
@@ -723,13 +743,13 @@ function workspacePath(raw) {
 }
 
 // Optional `root` confines a file operation, after symlink resolution, to that
-// workspace subtree or the Agent shared directory. Returns null for a bad root.
+// workspace subtree. Returns null for a bad root.
 function confineGuard(target, root) {
   if (root === undefined) return "";
   const rel = safeRel(root);
   if (rel === null || typeof root !== "string") return null;
   const base = `${WORKSPACE_ROOT}${rel ? `/${rel}` : ""}`;
-  return `resolved="$(realpath -m -- ${shQuote(target)})" && case "$resolved" in ${shQuote(base)}|${shQuote(base)}/*|${shQuote(AGENT_SHARED)}|${shQuote(AGENT_SHARED)}/*) ;; *) echo 'Path is outside the workspace.' >&2; exit 73 ;; esac && `;
+  return `resolved="$(realpath -m -- ${shQuote(target)})" && case "$resolved" in ${shQuote(base)}|${shQuote(base)}/*) ;; *) echo 'Path is outside the workspace.' >&2; exit 73 ;; esac && `;
 }
 
 async function dockerShell({ command, cwd = ".", stdin = "", timeoutMs }) {
@@ -906,6 +926,10 @@ async function listDir({ root, ...args } = {}) {
             size: Number(size) || null,
           };
         })
+        // Session views (rooted) never show runtime state or Agent HOME.
+        .filter(
+          (entry) => root === undefined || !entry.name.startsWith(".toolplane"),
+        )
     : [];
   return textResult({
     path: safeRel(args.path ?? ".") || ".",
@@ -1610,7 +1634,7 @@ function handleRpc(msg) {
     case "ping":
       return ok({});
     case "tools/list":
-      return ok({ tools: TOOLS });
+      return ok({ tools: sandboxToolCatalog(process.env.SANDBOX_KIND) });
     case "tools/call":
       return Promise.resolve(callTool(params?.name, params?.arguments)).then(
         (result) =>

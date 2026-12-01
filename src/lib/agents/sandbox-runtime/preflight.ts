@@ -6,8 +6,7 @@ import {
 } from "@/lib/runtime/ownership-state";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import {
   agentOptionalBuiltinTool,
   normalizeOptionalBuiltinTools,
@@ -27,6 +26,8 @@ import {
   waitForSandboxRuntimeInstall,
   buildSandboxSkillBundles,
 } from "../sandbox-runtime";
+
+const PREFLIGHT_ROOT = "/tmp/toolplane-preflight";
 
 export type PiSdkCapabilityInventory = {
   commands: string[];
@@ -164,6 +165,31 @@ export function prepareDebugpyArtifact(): Promise<string> {
   return debugpyArtifact;
 }
 
+/**
+ * Unpacks the trusted preflight scripts into the container's private tmpfs.
+ * Sending them over stdin keeps the check independent of which filesystem the
+ * Docker daemon can see, so a containerized app needs no shared host directory.
+ */
+const PREFLIGHT_BOOTSTRAP = `
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+const raw = readFileSync(0, "utf8");
+const split = raw.indexOf("\\n");
+const files = JSON.parse(raw.slice(0, split));
+const root = "${PREFLIGHT_ROOT}";
+mkdirSync(root, { mode: 0o755 });
+for (const [name, data] of Object.entries(files)) {
+  if (!/^[a-z0-9.-]+$/.test(name)) throw new Error("PI_CAPABILITY_PREFLIGHT_FAILED");
+  writeFileSync(root + "/" + name, Buffer.from(data, "base64"), { mode: 0o444, flag: "wx" });
+}
+chmodSync(root, 0o555);
+const child = spawn(process.execPath, [root + "/pi-sdk-preflight.mjs"], {
+  stdio: ["pipe", "inherit", "inherit"],
+});
+child.stdin.end(raw.slice(split + 1));
+child.on("close", (code) => { process.exitCode = code ?? 1; });
+`;
+
 /** Executes native factories only inside the credential-free, offline capture image. */
 export type PiSdkPreflightInput = {
   piPackages?: RunSandboxAgentTurnOptions["piPackages"];
@@ -179,7 +205,6 @@ export async function inspectPiSdkCapabilities(
 ): Promise<PiSdkCapabilityInventory> {
   const name = `toolplane-pi-preflight-${randomUUID()}`;
   if (input.optionalBuiltinTools?.includes("lsp")) await prepareLspRuntime();
-  const directory = await mkdtemp(`${tmpdir()}/toolplane-pi-preflight-`);
   const command = (args: string[], stdin?: string) =>
     new Promise<string>((resolve, reject) => {
       const child = execFile(
@@ -201,37 +226,30 @@ export async function inspectPiSdkCapabilities(
       ...item,
       manifest: parsePiPackageReleaseManifest(item.manifest, item.checksum),
     }));
-    await chmod(directory, 0o755);
+    const files: Record<string, string> = {};
     for (const source of [
       "pi-sdk-preflight.mjs",
       "pi-sdk-capabilities.mjs",
       "pi-sdk-package-files.mjs",
       "pi-sdk-native-resources.mjs",
-    ]) {
-      await writeFile(
-        `${directory}/${source}`,
-        await readFile(`${process.cwd()}/scripts/${source}`),
-        { mode: 0o444 },
-      );
-    }
+    ])
+      files[source] = (
+        await readFile(`${process.cwd()}/scripts/${source}`)
+      ).toString("base64");
     const optionalBuiltinExtensions = [];
     for (const { name, content } of await piOptionalBuiltinExtensionSources(
       input.optionalBuiltinTools,
     )) {
-      const path = `${directory}/optional-${name}.mjs`;
-      await writeFile(path, content, { mode: 0o444 });
+      files[`optional-${name}.mjs`] = Buffer.from(content).toString("base64");
       if (name === "debug") {
         const artifact = await waitForSandboxRuntimeInstall(
           prepareDebugpyArtifact(),
           signal,
         );
-        await writeFile(`${directory}/debugpy.artifact.json`, artifact, {
-          mode: 0o444,
-        });
+        files["debugpy.artifact.json"] =
+          Buffer.from(artifact).toString("base64");
       }
-      optionalBuiltinExtensions.push(
-        `/opt/toolplane-preflight/optional-${name}.mjs`,
-      );
+      optionalBuiltinExtensions.push(`${PREFLIGHT_ROOT}/optional-${name}.mjs`);
     }
     await command([
       "create",
@@ -253,8 +271,6 @@ export async function inspectPiSdkCapabilities(
       "64",
       "--tmpfs",
       "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
-      "--mount",
-      `type=bind,source=${directory},target=/opt/toolplane-preflight,readonly`,
       "--entrypoint",
       "/usr/bin/env",
       PI_PACKAGE_CAPTURE_IMAGE,
@@ -262,18 +278,20 @@ export async function inspectPiSdkCapabilities(
       "PATH=/usr/local/bin:/usr/bin:/bin",
       "HOME=/tmp",
       "node",
-      "/opt/toolplane-preflight/pi-sdk-preflight.mjs",
+      "--input-type=module",
+      "-e",
+      PREFLIGHT_BOOTSTRAP,
     ]);
     created = true;
     const output = await command(
       ["start", "-ai", name],
-      JSON.stringify({
+      `${JSON.stringify(files)}\n${JSON.stringify({
         packages,
         skills: buildSandboxSkillBundles(input.skills ?? []),
         toolNames: input.toolNames ?? [],
         hostCommands: HOST_ONLY_COMMAND_NAMES,
         optionalBuiltinExtensions,
-      }),
+      })}`,
     );
     const result: unknown = JSON.parse(output);
     const failure = z
@@ -296,6 +314,5 @@ export async function inspectPiSdkCapabilities(
       .parse(result);
   } finally {
     if (created) await runDockerOnce(["rm", "-f", name]);
-    await rm(directory, { recursive: true, force: true });
   }
 }

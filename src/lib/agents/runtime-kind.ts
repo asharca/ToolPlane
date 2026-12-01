@@ -36,7 +36,6 @@ export const AGENT_OPTIONAL_BUILTIN_TOOLS: readonly AgentOptionalBuiltinTool[] =
     { name: "context_notes", implementation: "sandbox-extension" },
     { name: "lsp", implementation: "sandbox-extension" },
     { name: "debug", implementation: "sandbox-extension" },
-    { name: "browser", implementation: "sandbox-extension" },
   ];
 
 export type AgentBuiltinFeatureId =
@@ -44,7 +43,6 @@ export type AgentBuiltinFeatureId =
   | "shell"
   | "todo"
   | "web"
-  | "browser"
   | "memory"
   | "subtasks"
   | "codeRun"
@@ -63,7 +61,6 @@ export const AGENT_BUILTIN_FEATURES: readonly {
   { id: "shell", tools: ["bash"] },
   { id: "todo", tools: ["todo"] },
   { id: "web", tools: ["web_search", "web_fetch"] },
-  { id: "browser", tools: ["browser"] },
   {
     id: "memory",
     tools: ["memory_retain", "memory_recall", "memory_forget"],
@@ -82,20 +79,33 @@ export function agentOptionalBuiltinTool(name: string) {
   return AGENT_OPTIONAL_BUILTIN_TOOLS.find((tool) => tool.name === name);
 }
 
-/** Reject rather than silently discard unknown authority requested by a caller. */
+/**
+ * Retired optional tools: historical revisions still list them, but they no
+ * longer load. The headless `browser` option is gone; the desktop image now
+ * provides a `browser` tool that drives its visible Chromium.
+ */
+export const RETIRED_OPTIONAL_BUILTIN_TOOLS: readonly string[] = ["browser"];
+
+/**
+ * Reject rather than silently discard unknown authority requested by a caller.
+ * Retired names remove authority, so they are dropped.
+ */
 export function normalizeOptionalBuiltinTools(
   tools: readonly string[] | undefined,
 ): string[] {
+  const current = Array.isArray(tools)
+    ? tools.filter((name) => !RETIRED_OPTIONAL_BUILTIN_TOOLS.includes(name))
+    : tools;
   if (
-    tools !== undefined &&
-    (!Array.isArray(tools) ||
-      tools.length > 1_000 ||
-      tools.some(
+    current !== undefined &&
+    (!Array.isArray(current) ||
+      current.length > 1_000 ||
+      current.some(
         (name) => typeof name !== "string" || !agentOptionalBuiltinTool(name),
       ))
   )
     throw new Error("OPTIONAL_BUILTIN_TOOLS_INVALID");
-  return [...new Set(tools ?? [])].sort();
+  return [...new Set(current ?? [])].sort();
 }
 
 export function agentOptionalBuiltinToolOptions(

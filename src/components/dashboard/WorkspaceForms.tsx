@@ -28,11 +28,7 @@ import {
   acceptWorkspaceInvitationAction,
   type WorkspaceActionState,
 } from "@/lib/workspace/management-actions";
-
-export type WorkspaceCreationQuota = {
-  ownedWorkspaces: number;
-  maxOwnedWorkspaces: number;
-};
+import type { QuotaView } from "@/lib/workspace/quota-contract";
 
 type Action = (
   state: WorkspaceActionState,
@@ -112,21 +108,28 @@ export function CreateWorkspaceForm({
 }: {
   intent?: string;
   autoFocus?: boolean;
-  quota: WorkspaceCreationQuota;
+  quota: QuotaView;
 }) {
   const t = useTranslations("console.workspaces");
   const id = useId();
-  const atLimit = quota.ownedWorkspaces >= quota.maxOwnedWorkspaces;
+  const limit = quota.limit;
   return (
     <WorkspaceActionForm
       action={createWorkspaceAction}
       label={t("create")}
-      disabled={atLimit}
+      disabled={limit !== null && quota.used >= limit}
     >
       <input type="hidden" name="intent" value={intent} />
-      <label htmlFor={id} className="block text-sm font-medium">
-        {t("name")}
-      </label>
+      <div className="flex items-baseline justify-between gap-3">
+        <label htmlFor={id} className="block text-sm font-medium">
+          {t("name")}
+        </label>
+        {limit !== null ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {t("ownedWorkspaceCount", { used: quota.used, limit })}
+          </span>
+        ) : null}
+      </div>
       <Input
         id={id}
         name="name"
@@ -137,7 +140,9 @@ export function CreateWorkspaceForm({
         className="w-full"
       />
       <p className="text-xs leading-5 text-muted-foreground">
-        {atLimit ? t("ownedWorkspaceCount", quota) : t("createHint")}
+        {limit !== null && quota.used >= limit
+          ? t("workspaceLimitReached", { limit })
+          : t("createHint")}
       </p>
     </WorkspaceActionForm>
   );

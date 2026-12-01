@@ -1,17 +1,12 @@
 import "server-only";
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { runTrackedDockerExec, SANDBOX_NODE_FLAG } from "./docker-exec";
-import { removeSandboxFiles, writeSandboxFile } from "./materialization";
 
-import {
-  sandboxAgentHomeEnvironment,
-  sandboxRuntimeStateRoot,
-} from "../sandbox-runtime";
+import { sandboxRuntimeStateRoot } from "../sandbox-runtime";
 import { agentSessionWorkingDirectory } from "../session-paths";
-import { sandboxContainerName } from "@/lib/sandboxes/runtime";
+import {
+  FORK_SOURCE_MOUNT,
+  runOfflinePiSession,
+} from "@/lib/sandboxes/runtime";
 import type { AgentConversationSandbox } from "../conversation-sandbox";
-import { PI_HOST_ENTRY } from "./pi-host-files";
 
 export async function forkPiSessionInSandbox(
   input: {
@@ -25,110 +20,69 @@ export async function forkPiSessionInSandbox(
   source: AgentConversationSandbox,
   target: AgentConversationSandbox,
 ) {
+  // A flat session owns /workspace, so the read-only source never nests in the target.
   const root = sandboxRuntimeStateRoot(
     "pi-sdk",
     input.agentId,
-    source.workspaceRoot,
+    FORK_SOURCE_MOUNT,
   );
   const targetRoot = sandboxRuntimeStateRoot(
     "pi-sdk",
     input.agentId,
     target.workspaceRoot,
   );
-  const hostPath = `${root}/host/tree-${randomUUID()}.mjs`;
-  const container = sandboxContainerName(source.sandboxId);
-  const request = {
-    id: randomUUID(),
-    type: "fork",
-    entryId: input.entryId,
-    target: {
-      workspaceRoot: target.workspaceRoot,
-      cwd: agentSessionWorkingDirectory(
-        { conversationId: input.targetConversationId },
-        input.workingDirectory,
-      ),
-      sessionsDir: `${targetRoot}/sessions/${input.targetConversationId}`,
-      statePath: `${targetRoot}/sessions/${input.targetConversationId}.json`,
-    },
-  };
-  try {
-    await writeSandboxFile(
-      container,
-      hostPath,
-      await readFile(`${process.cwd()}/scripts/${PI_HOST_ENTRY}`, "utf8"),
-    );
-    const output = await runTrackedDockerExec({
-      container,
-      workdir: source.workspaceRoot,
-      executable: "node",
-      args: [
-        SANDBOX_NODE_FLAG,
-        "--input-type=module",
-        "-e",
-        `
-      import { spawn } from 'node:child_process';
-      const child = spawn(process.execPath, [${JSON.stringify(SANDBOX_NODE_FLAG)}, ${JSON.stringify(hostPath)}, ${JSON.stringify(`${root}/host/${input.sourceConversationId}.json`)}], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'] });
-      let buffer = '', replied = false;
-      child.stdio[3].on('data', chunk => {
-        buffer += chunk;
-        for (;;) {
-          const end = buffer.indexOf('\\n');
-          if (end < 0) break;
-          const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
-          const event = JSON.parse(line);
-          if (event.type === 'toolplane_sdk_response' && event.id === ${JSON.stringify(request.id)}) {
-            replied = true; process.stdout.write(JSON.stringify(event)); child.stdin.end();
-          }
-        }
-      });
-      child.on('error', () => process.exitCode = 1);
-      child.on('exit', () => { if (!replied) process.exitCode = 1; });
-      child.stdin.write(${JSON.stringify(`${JSON.stringify(request)}\n`)});
-    `,
-      ],
-      env: {
-        ...sandboxAgentHomeEnvironment(),
-        PI_OFFLINE: "1",
-        PI_TELEMETRY: "0",
+  input.signal?.throwIfAborted();
+  const sourceId = input.sourceConversationId;
+  const targetId = input.targetConversationId;
+  const cwd = agentSessionWorkingDirectory(
+    target.workspaceRoot,
+    input.workingDirectory,
+  );
+  await runOfflinePiSession({
+    source: { ...source, mountAt: FORK_SOURCE_MOUNT },
+    target,
+    script: `import fs from 'node:fs';
+import path from 'node:path';
+import { SessionManager } from '/opt/pi-sdk/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
+const { from, sourceRoot, to, sourceDir, sourceState, sessions, statePath, entryId, cwd } = ${JSON.stringify(
+      {
+        from: FORK_SOURCE_MOUNT,
+        sourceRoot: source.workspaceRoot,
+        to: target.workspaceRoot,
+        sourceDir: `${root}/sessions/${sourceId}`,
+        sourceState: `${root}/sessions/${sourceId}.json`,
+        sessions: `${targetRoot}/sessions/${targetId}`,
+        statePath: `${targetRoot}/sessions/${targetId}.json`,
+        entryId: input.entryId,
+        cwd,
       },
-      signal: input.signal,
-      timeoutMs: 30_000,
-    });
-    const response = JSON.parse(output);
-    if (response.success !== true || response.result?.fork?.forked !== true)
-      throw new Error(
-        /^PI_[A-Z_]+$/.test(response.error?.code ?? "")
-          ? response.error.code
-          : "PI_SDK_FORK_FAILED",
-      );
-  } finally {
-    await removeSandboxFiles(container, [hostPath]);
-  }
+    )};
+if (fs.realpathSync(sourceState) !== sourceState || fs.realpathSync(sourceDir) !== sourceDir) throw Error('PI_SDK_SESSION_SCOPE');
+const state = JSON.parse(fs.readFileSync(sourceState, 'utf8'));
+const recorded = String(state.sessionFile);
+const file = fs.realpathSync(recorded.startsWith(sourceRoot + '/') ? from + recorded.slice(sourceRoot.length) : recorded);
+if (!file.startsWith(sourceDir + '/')) throw Error('PI_SDK_SESSION_SCOPE');
+for (const name of fs.readdirSync(to)) {
+  // A flat target's .toolplane also holds the volume's Agent HOME and environment.
+  if (name === '.toolplane-session-init.json' || (to === '/workspace' && name === '.toolplane')) continue;
+  fs.rmSync(path.join(to, name), {recursive:true, force:true});
 }
-
-export async function stopPiSessionInSandbox(
-  container: string,
-  workspaceRoot: string,
-  stateRoot: string,
-): Promise<void> {
-  const driverPath = `${workspaceRoot}/.toolplane/runtime-tmp/${randomUUID()}-stop.mjs`;
-  try {
-    await writeSandboxFile(
-      container,
-      driverPath,
-      await readFile(
-        `${process.cwd()}/scripts/native-runtime-stop.mjs`,
-        "utf8",
-      ),
-    );
-    await runTrackedDockerExec({
-      container,
-      workdir: "/workspace",
-      executable: "node",
-      args: [driverPath, stateRoot],
-      timeoutMs: 15_000,
-    });
-  } finally {
-    await removeSandboxFiles(container, [driverPath]);
-  }
+for (const name of fs.readdirSync(from)) {
+  if (!name.startsWith('.toolplane')) fs.cpSync(path.join(from, name), path.join(to, name), { recursive:true, verbatimSymlinks:true });
+}
+const attachments = path.join(from, '.toolplane/attachments');
+if (fs.existsSync(attachments)) {
+  if (fs.realpathSync(attachments) !== attachments) throw Error('PI_SDK_SESSION_SCOPE');
+  fs.cpSync(attachments, path.join(to, '.toolplane/attachments'), {recursive:true, verbatimSymlinks:true});
+}
+fs.mkdirSync(sessions, {recursive:true, mode:0o700});
+fs.mkdirSync(cwd, {recursive:true});
+if (fs.realpathSync(cwd) !== cwd) throw Error('PI_SDK_SESSION_SCOPE');
+const manager = SessionManager.open(file, sessions, cwd);
+if (!manager.getEntry(entryId)) throw Error('PI_SDK_ENTRY_NOT_FOUND');
+const sessionFile = manager.createBranchedSession(entryId);
+if (!sessionFile || !fs.realpathSync(sessionFile).startsWith(sessions + '/')) throw Error('PI_SDK_SESSION_MISSING');
+fs.writeFileSync(statePath, JSON.stringify({...state, sessionId:manager.getSessionId(), sessionFile, sessionPersisted:true}), {flag:'wx', mode:0o600});`,
+  });
+  input.signal?.throwIfAborted();
 }

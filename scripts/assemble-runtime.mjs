@@ -498,6 +498,7 @@ await writeFile(
 );
 
 await copyEntry("scripts/ssh-sandbox-adapter.mjs");
+await copyEntry("scripts/sandbox-tool-catalog.mjs");
 await copyEntry("scripts/ssh-sandbox-worker.py");
 
 for (const [entry, description] of [

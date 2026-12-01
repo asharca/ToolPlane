@@ -88,12 +88,10 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       fonts-noto-color-emoji \
-      imagemagick \
       openbox \
       tigervnc-standalone-server \
       tini \
-      x11-xserver-utils \
-      xdotool; \
+      x11-xserver-utils; \
     rm -rf /var/lib/apt/lists/*
 COPY --chmod=755 scripts/sandbox-desktop-entrypoint.sh /usr/local/bin/toolplane-desktop
 ENV TOOLPLANE_DESKTOP_DISPLAY=:1 \
@@ -160,6 +158,7 @@ COPY --from=build /app/dist/release/app/ /
 # ---- runtime ----
 FROM python-runtime-base AS runtime
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends libvirt-clients cloud-image-utils genisoimage && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \

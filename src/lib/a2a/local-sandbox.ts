@@ -127,16 +127,6 @@ export async function localTaskSandbox(
       ? await findAgentConversationSandbox({ ...identity, cleanup: true })
       : await ensureAgentConversationSandbox({ ...identity, signal });
   if (!mapping) throw new Error("PI_TARGET_UNAVAILABLE");
-  if (conversationId && grant.entryPolicy?.kind === "work")
-    await db.workSession.updateMany({
-      where: {
-        id: grant.entryPolicy.sourceId,
-        workspaceId: grant.workspaceId,
-        agentId: grant.agentId,
-        conversationId,
-      },
-      data: { sandboxId: mapping.sandboxId },
-    });
   return {
     ...mapping,
     conversationId: mapping.conversationId ?? conversationId,
@@ -261,9 +251,7 @@ async function fileProcess(
       "-e",
       source + command,
       sandboxFilePath(
-        mapping.workspaceRoot === "/workspace"
-          ? path
-          : agentSessionWorkingDirectory(mapping, path),
+        agentSessionWorkingDirectory(mapping.workspaceRoot, path),
       ),
     ],
     { stdio: ["pipe", "pipe", "pipe"], signal: combined },

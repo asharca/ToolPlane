@@ -3,6 +3,7 @@ import { apiRequest } from "@/lib/client/api";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
+import { Flag, RefreshCw, Settings2 } from "lucide-react";
 import { z } from "zod";
 import {
   NativeProjectionSchema,
@@ -11,19 +12,13 @@ import {
 } from "./NativeSessionUi";
 import { ThinkingShimmer } from "@/components/agents/loading-states";
 import {
-  Alert,
-  AlertAction,
-  AlertContent,
-  AlertDescription,
-  AlertIcon,
-} from "@/components/motion/alert";
-import { Button } from "@/components/motion/button";
+  ConversationErrorCard,
+  conversationErrorActionClassName,
+  conversationErrorSubtleActionClassName,
+} from "@/components/dashboard/ConversationErrorCard";
 import { notify } from "@/components/dashboard/Toaster";
 import { useRuntimeErrorText } from "@/components/dashboard/useRuntimeErrorText";
-import {
-  buildErrorFeedbackHref,
-  captureAndStoreErrorFeedback,
-} from "@/lib/feedback/error-capture";
+import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import type { ToolApprovalDataPart } from "@/lib/agents/execution/live-output-types";
 import type { ToolApprovalDecision } from "./ToolApprovalRequest";
 
@@ -49,7 +44,7 @@ const ACTIVE_STATUSES = new Set<string>([
 ]);
 const ACTIVE_POLL_MS = 2_000;
 const IDLE_POLL_MS = 5_000;
-const REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_FAILURES = 3;
 const REVOKED_STATUSES = new Set([401, 403, 404]);
 
@@ -64,6 +59,7 @@ export function ConversationExecution({
   onChange,
   renderedActivityIds,
   showActivities = true,
+  showTodos = true,
   onBusyChange,
   paused = false,
   onOpenScreen,
@@ -89,6 +85,8 @@ export function ConversationExecution({
   renderedActivityIds?: readonly string[];
   /** False when the surrounding Work transcript owns live and persisted activities. */
   showActivities?: boolean;
+  /** False when the surrounding transcript renders turn Todo lists inline. */
+  showTodos?: boolean;
   /** Reports whether the execution is active or its initial status is still unknown. */
   onBusyChange?: (busy: boolean) => void;
   /** Freeze observation and disable decisions until monitoring resumes. */
@@ -109,6 +107,8 @@ export function ConversationExecution({
   const t = useTranslations("console.work");
   const tAgents = useTranslations("console.agents");
   const describeRuntimeError = useRuntimeErrorText();
+  const { startFeedbackCapture, capturing: capturingFeedback } =
+    useFeedbackCapture();
   const nativeT = useTranslations("console.work.nativeUi");
   const approvalT = useTranslations("console.toolApproval");
   const url = endpoint;
@@ -216,7 +216,6 @@ export function ConversationExecution({
       } catch {
         // Hiding the page aborts the read; that is not a failure.
         if (!alive || document.hidden) return;
-        setFailed(true);
         setFresh(false);
         failures += 1;
         if (failures >= MAX_FAILURES) {
@@ -416,27 +415,46 @@ export function ConversationExecution({
 
     if (failed)
       return (
-        <Alert variant="destructive">
-          <AlertIcon />
-          <AlertContent>
-            <AlertDescription>{t("executionUnavailable")}</AlertDescription>
-          </AlertContent>
-          <AlertAction>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="rounded-full"
-              disabled={paused}
-              onClick={() => {
-                setFailed(false);
-                setReload((value) => value + 1);
-              }}
-            >
-              {t("executionRefresh")}
-            </Button>
-          </AlertAction>
-        </Alert>
+        <ConversationErrorCard
+          actions={
+            <>
+              <button
+                type="button"
+                className={conversationErrorActionClassName}
+                disabled={paused}
+                onClick={() => {
+                  setFailed(false);
+                  setReload((value) => value + 1);
+                }}
+              >
+                <RefreshCw aria-hidden="true" className="size-3.5" />
+                <span>{t("executionRefresh")}</span>
+              </button>
+              {feedbackContext ? (
+                <button
+                  type="button"
+                  className={conversationErrorSubtleActionClassName}
+                  disabled={capturingFeedback}
+                  onClick={() => {
+                    void startFeedbackCapture({
+                      workspaceSlug: feedbackContext.workspaceSlug,
+                      category: "bug",
+                      errorText: t("executionUnavailable"),
+                      workSessionId: feedbackContext.workSessionId,
+                      conversationId: feedbackContext.conversationId,
+                      agentId: feedbackContext.agentId,
+                    });
+                  }}
+                >
+                  <Flag aria-hidden="true" className="size-3" />
+                  <span>{t("reportThisIssue")}</span>
+                </button>
+              ) : null}
+            </>
+          }
+        >
+          {t("executionUnavailable")}
+        </ConversationErrorCard>
       );
 
     if (!execution || !ACTIVE_STATUSES.has(execution.status)) {
@@ -453,55 +471,50 @@ export function ConversationExecution({
             ? `${code}: ${reason}`
             : code,
       );
-      const reportHref = feedbackContext
-        ? buildErrorFeedbackHref({
-            workspaceSlug: feedbackContext.workspaceSlug,
-            failureCode: code || undefined,
-            workSessionId: feedbackContext.workSessionId,
-            conversationId: feedbackContext.conversationId,
-            agentId: feedbackContext.agentId,
-            captured: true,
-          })
-        : null;
       return (
-        <Alert variant="destructive">
-          <AlertIcon />
-          <AlertContent>
-            <AlertDescription className="min-w-0 break-words">
-              {runtimeError?.text ?? t("executionFailed")}
-            </AlertDescription>
-          </AlertContent>
-          {(runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
-            settingsHref) ||
-          reportHref ? (
-            <AlertAction>
-              {runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
-              settingsHref ? (
-                <Link
-                  href={settingsHref}
-                  className="rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                >
-                  {tAgents("configureAgent")}
-                </Link>
-              ) : null}
-              {reportHref && feedbackContext ? (
-                <Link
-                  href={reportHref}
-                  onClick={() =>
-                    captureAndStoreErrorFeedback({
-                      workspaceSlug: feedbackContext.workspaceSlug,
-                      errorText: runtimeError?.text ?? t("executionFailed"),
-                      failureCode: code || undefined,
-                    })
-                  }
-                  className="rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  {t("reportThisIssue")}
-                </Link>
-              ) : null}
-            </AlertAction>
-          ) : null}
-        </Alert>
+        <ConversationErrorCard
+          actions={
+            (runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
+              settingsHref) ||
+            feedbackContext ? (
+              <>
+                {runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
+                settingsHref ? (
+                  <Link
+                    href={settingsHref}
+                    className={conversationErrorActionClassName}
+                  >
+                    <Settings2 aria-hidden="true" className="size-3.5" />
+                    <span>{tAgents("configureAgent")}</span>
+                  </Link>
+                ) : null}
+                {feedbackContext ? (
+                  <button
+                    type="button"
+                    disabled={capturingFeedback}
+                    onClick={() => {
+                      void startFeedbackCapture({
+                        workspaceSlug: feedbackContext.workspaceSlug,
+                        category: "failure",
+                        errorText: runtimeError?.text ?? t("executionFailed"),
+                        failureCode: code || undefined,
+                        workSessionId: feedbackContext.workSessionId,
+                        conversationId: feedbackContext.conversationId,
+                        agentId: feedbackContext.agentId,
+                      });
+                    }}
+                    className={conversationErrorSubtleActionClassName}
+                  >
+                    <Flag aria-hidden="true" className="size-3" />
+                    <span>{t("reportThisIssue")}</span>
+                  </button>
+                ) : null}
+              </>
+            ) : undefined
+          }
+        >
+          {runtimeError?.text ?? t("executionFailed")}
+        </ConversationErrorCard>
       );
     }
 
@@ -560,7 +573,9 @@ export function ConversationExecution({
     hooks: projection?.hooks ?? [],
     uiRequests: projection?.uiRequests ?? [],
     uiEvents: projection?.uiEvents ?? [],
-    todos: projection?.todos ?? [],
+    todos: showTodos
+      ? (projection?.todos ?? [])
+      : (projection?.todos ?? []).filter((todo) => Boolean(todo.source)),
     toolApprovals,
   };
   const hasProjection =

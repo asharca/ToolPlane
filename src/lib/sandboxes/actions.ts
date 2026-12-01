@@ -51,8 +51,14 @@ import {
   enqueueSandboxOperation,
   quiesceDockerSandbox,
   stopWorkspaceSandboxMcps,
+  SandboxActiveAccessError,
 } from "./lifecycle";
 import { stopAgentSandboxSessionMcp } from "@/lib/agents/conversation-sandbox";
+import { deleteVm, runVmLifecycle } from "./vm/lifecycle";
+import { VmError } from "./vm/config";
+import { SshServerError } from "./ssh-servers";
+import { RuntimeUnavailableError } from "@/lib/runtime/ownership-state";
+import { SandboxExecutionBusyError } from "@/lib/agents/sandbox-execution-gate";
 
 function slugify(input: string): string {
   const base = input
@@ -866,78 +872,113 @@ export async function deleteSandboxSnapshotAction(formData: FormData) {
   revalidatePath(`/app/${slug}/sandboxes/${sandboxId}`);
 }
 
-export async function updateSandboxEnvAction(formData: FormData) {
+export async function updateSandboxEnvAction(
+  formData: FormData,
+): Promise<SandboxLifecycleBatchResult> {
   const slug = String(formData.get("workspace") ?? "");
   const sandboxId = String(formData.get("sandboxId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx || !sandboxId) return;
+  if (!ctx)
+    return { sandboxId, outcome: "error", message: "workspace_unavailable" };
+  if (!sandboxId)
+    return { sandboxId, outcome: "error", message: "sandbox_unavailable" };
 
-  await enqueueSandboxOperation(ctx.ws.id, sandboxId, async () => {
-    const sandbox = await sandboxInWorkspace(sandboxId, ctx.ws.id);
-    if (!sandbox) return;
-    if (sandboxLifecycleBlocked(sandbox)) return;
-    if (!(await genericSandboxMutationAllowed(sandbox))) return;
+  try {
+    return (
+      (await enqueueSandboxOperation<SandboxLifecycleBatchResult>(
+        ctx.ws.id,
+        sandboxId,
+        async () => {
+          const sandbox = await sandboxInWorkspace(sandboxId, ctx.ws.id);
+          if (!sandbox)
+            return {
+              sandboxId,
+              outcome: "error",
+              message: "sandbox_unavailable",
+            };
+          if (sandboxLifecycleBlocked(sandbox))
+            return {
+              sandboxId,
+              outcome: "skipped",
+              message: "lifecycle_blocked",
+            };
+          if (!(await genericSandboxMutationAllowed(sandbox)))
+            return {
+              sandboxId,
+              outcome: "skipped",
+              message: "agent_session_managed",
+            };
 
-    const env = parseSandboxEnvText(formData.get("env"));
+          const env = parseSandboxEnvText(formData.get("env"));
 
-    const config = sandboxConfigWithEnv(sandbox.config, env);
-    const installCfg = installCfgForSandbox({
-      ...sandbox,
-      config: (config ?? null) as Prisma.JsonValue | null,
-    });
-    const status = effectiveStatus(
-      sandbox.deploymentId,
-      sandbox.deployment.status,
+          const config = sandboxConfigWithEnv(sandbox.config, env);
+          const installCfg = installCfgForSandbox({
+            ...sandbox,
+            config: (config ?? null) as Prisma.JsonValue | null,
+          });
+          const status = effectiveStatus(
+            sandbox.deploymentId,
+            sandbox.deployment.status,
+          );
+          const wasActive = status === "running" || status === "provisioning";
+
+          const [, updatedDeployment] = await db.$transaction([
+            db.sandbox.update({
+              where: { id: sandbox.id, workspace: workspaceScopeWhere(ctx.ws) },
+              data: { config: config ?? {} },
+            }),
+            db.deployment.update({
+              where: {
+                id: sandbox.deploymentId,
+                workspace: workspaceScopeWhere(ctx.ws),
+                sandbox: { id: sandbox.id },
+              },
+              data: { installCfg },
+            }),
+          ]);
+
+          if (wasActive) await stopWorkspaceSandboxMcps(ctx.ws.id, sandbox.id);
+          if (sandbox.kind === "docker") {
+            await killProcess(sandbox.deploymentId);
+            await removeDockerSandboxContainer(sandbox.id);
+            if (wasActive) {
+              await startProcess(
+                sandbox.deploymentId,
+                resolveSpawnSpec(updatedDeployment),
+                {
+                  awaitReady: false,
+                  workspaceId: ctx.ws.id,
+                },
+              );
+            }
+          } else if (
+            ((sandbox.kind === "connector" && connectorFromConfig(config)) ||
+              sandbox.kind === "ssh" ||
+              sandbox.kind === "vm") &&
+            wasActive
+          ) {
+            await restartProcess(
+              sandbox.deploymentId,
+              resolveSpawnSpec(updatedDeployment),
+              {
+                awaitReady: false,
+                workspaceId: ctx.ws.id,
+              },
+            );
+          }
+
+          revalidatePath(`/app/${slug}/sandboxes`);
+          revalidatePath(`/app/${slug}/sandboxes/${sandbox.id}`);
+          return { sandboxId, outcome: "success", message: "accepted" };
+        },
+        "drain",
+      )) ?? { sandboxId, outcome: "skipped", message: "workspace_busy" }
     );
-    const wasActive = status === "running" || status === "provisioning";
-
-    const [, updatedDeployment] = await db.$transaction([
-      db.sandbox.update({
-        where: { id: sandbox.id, workspace: workspaceScopeWhere(ctx.ws) },
-        data: { config: config ?? {} },
-      }),
-      db.deployment.update({
-        where: {
-          id: sandbox.deploymentId,
-          workspace: workspaceScopeWhere(ctx.ws),
-          sandbox: { id: sandbox.id },
-        },
-        data: { installCfg },
-      }),
-    ]);
-
-    if (wasActive) await stopWorkspaceSandboxMcps(ctx.ws.id, sandbox.id);
-    if (sandbox.kind === "docker") {
-      await killProcess(sandbox.deploymentId);
-      await removeDockerSandboxContainer(sandbox.id);
-      if (wasActive) {
-        await startProcess(
-          sandbox.deploymentId,
-          resolveSpawnSpec(updatedDeployment),
-          {
-            awaitReady: false,
-            workspaceId: ctx.ws.id,
-          },
-        );
-      }
-    } else if (
-      ((sandbox.kind === "connector" && connectorFromConfig(config)) ||
-        sandbox.kind === "ssh") &&
-      wasActive
-    ) {
-      await restartProcess(
-        sandbox.deploymentId,
-        resolveSpawnSpec(updatedDeployment),
-        {
-          awaitReady: false,
-          workspaceId: ctx.ws.id,
-        },
-      );
-    }
-
-    revalidatePath(`/app/${slug}/sandboxes`);
-    revalidatePath(`/app/${slug}/sandboxes/${sandbox.id}`);
-  });
+  } catch (error) {
+    if (error instanceof SandboxActiveAccessError)
+      return { sandboxId, outcome: "error", message: "active_access" };
+    throw error;
+  }
 }
 
 export async function renameSandboxAction(formData: FormData) {
@@ -985,76 +1026,90 @@ function runSandboxLifecycle(
   operation: SandboxLifecycleOperation,
   batch = false,
 ): Promise<SandboxLifecycleBatchResult | undefined> {
-  return enqueueSandboxOperation(workspaceId, sandboxId, async () => {
-    const result = (
-      outcome: SandboxLifecycleBatchResult["outcome"],
-      message: string,
-    ): SandboxLifecycleBatchResult => ({ sandboxId, outcome, message });
-    const sandbox = await sandboxInWorkspace(sandboxId, workspaceId);
-    if (!sandbox) return result("error", "sandbox_unavailable");
-    const status = effectiveStatus(
-      sandbox.deploymentId,
-      sandbox.deployment.status,
-    );
-    if (batch && status === "provisioning")
-      return result("skipped", "provisioning");
-    if (
-      sandboxLifecycleBlocked(sandbox) ||
-      (batch && DATA_OPERATION_BLOCKED_STATES.has(status))
-    ) {
-      return result("skipped", "lifecycle_blocked");
-    }
-    if (batch) {
-      if (operation === "start" && status === "running")
-        return result("skipped", "already_running");
-      if (operation !== "start" && status !== "running")
-        return result("skipped", "not_running");
-    }
-    if (operation !== "stop" && !(await genericSandboxMutationAllowed(sandbox)))
-      return result("skipped", "agent_session_managed");
-    if (operation !== "start")
-      await stopWorkspaceSandboxMcps(workspaceId, sandboxId);
-    if (
-      operation === "stop" &&
-      (sandbox.conversations.length || sandbox.a2aContexts.length)
-    )
-      await stopAgentSandboxSessionMcp(sandbox.id, workspaceId);
-    if (operation !== "stop") {
-      if (sandbox.kind === "host") return result("skipped", "host_unmanaged");
-      if (sandbox.kind === "ssh" && !sandbox.sshServer) {
-        return result("skipped", "ssh_unconfigured");
-      }
-      if (
-        sandbox.kind === "connector" &&
-        !connectorFromConfig(sandbox.config)
-      ) {
-        return result("skipped", "connector_unconfigured");
-      }
-      if (
-        sandbox.conversations.length ||
-        sandbox.a2aContexts.length ||
-        (sandbox.config &&
-          typeof sandbox.config === "object" &&
-          !Array.isArray(sandbox.config) &&
-          sandbox.config.managedBy === "agent-conversation")
-      )
-        await assertDockerVolumeExists(sandboxDataVolume(sandbox));
-      const lifecycle = operation === "start" ? startProcess : restartProcess;
-      await lifecycle(
+  return enqueueSandboxOperation(
+    workspaceId,
+    sandboxId,
+    async () => {
+      const result = (
+        outcome: SandboxLifecycleBatchResult["outcome"],
+        message: string,
+      ): SandboxLifecycleBatchResult => ({ sandboxId, outcome, message });
+      const sandbox = await sandboxInWorkspace(sandboxId, workspaceId);
+      if (!sandbox) return result("error", "sandbox_unavailable");
+      const status = effectiveStatus(
         sandbox.deploymentId,
-        resolveSpawnSpec(sandbox.deployment),
-        {
-          awaitReady: false,
-          workspaceId,
-        },
+        sandbox.deployment.status,
       );
-    } else {
-      await stopProcess(sandbox.deploymentId);
-      if (sandbox.kind === "connector")
-        disconnectConnector(sandbox.id, "sandbox stopped");
-    }
-    return result("success", "accepted");
-  });
+      if (batch && status === "provisioning")
+        return result("skipped", "provisioning");
+      if (
+        sandboxLifecycleBlocked(sandbox) ||
+        (batch && DATA_OPERATION_BLOCKED_STATES.has(status))
+      ) {
+        return result("skipped", "lifecycle_blocked");
+      }
+      if (batch) {
+        if (operation === "start" && status === "running")
+          return result("skipped", "already_running");
+        if (operation !== "start" && status !== "running")
+          return result("skipped", "not_running");
+      }
+      if (
+        operation !== "stop" &&
+        !(await genericSandboxMutationAllowed(sandbox))
+      )
+        return result("skipped", "agent_session_managed");
+      if (sandbox.kind === "vm") {
+        if (sandbox.deployment.status === "provisioning")
+          return result("skipped", "provisioning");
+        await runVmLifecycle(sandbox, operation);
+        return result("success", "accepted");
+      }
+      if (operation !== "start")
+        await stopWorkspaceSandboxMcps(workspaceId, sandboxId);
+      if (
+        operation === "stop" &&
+        (sandbox.conversations.length || sandbox.a2aContexts.length)
+      )
+        await stopAgentSandboxSessionMcp(sandbox.id, workspaceId);
+      if (operation !== "stop") {
+        if (sandbox.kind === "host") return result("skipped", "host_unmanaged");
+        if (sandbox.kind === "ssh" && !sandbox.sshServer) {
+          return result("skipped", "ssh_unconfigured");
+        }
+        if (
+          sandbox.kind === "connector" &&
+          !connectorFromConfig(sandbox.config)
+        ) {
+          return result("skipped", "connector_unconfigured");
+        }
+        if (
+          sandbox.conversations.length ||
+          sandbox.a2aContexts.length ||
+          (sandbox.config &&
+            typeof sandbox.config === "object" &&
+            !Array.isArray(sandbox.config) &&
+            sandbox.config.managedBy === "agent-conversation")
+        )
+          await assertDockerVolumeExists(sandboxDataVolume(sandbox));
+        const lifecycle = operation === "start" ? startProcess : restartProcess;
+        await lifecycle(
+          sandbox.deploymentId,
+          resolveSpawnSpec(sandbox.deployment),
+          {
+            awaitReady: false,
+            workspaceId,
+          },
+        );
+      } else {
+        await stopProcess(sandbox.deploymentId);
+        if (sandbox.kind === "connector")
+          disconnectConnector(sandbox.id, "sandbox stopped");
+      }
+      return result("success", "accepted");
+    },
+    batch ? "reject" : "drain",
+  );
 }
 
 export async function batchSandboxLifecycleAction(
@@ -1115,15 +1170,44 @@ export async function batchSandboxLifecycleAction(
   return results;
 }
 
-export async function startSandboxAction(formData: FormData) {
+async function singleSandboxLifecycle(
+  formData: FormData,
+  operation: SandboxLifecycleOperation,
+): Promise<SandboxLifecycleBatchResult> {
   const slug = String(formData.get("workspace") ?? "");
   const sandboxId = String(formData.get("sandboxId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx || !sandboxId) return;
-  await runSandboxLifecycle(ctx.ws.id, sandboxId, "start");
+  if (!ctx)
+    return { sandboxId, outcome: "error", message: "workspace_unavailable" };
+  if (!sandboxId)
+    return { sandboxId, outcome: "error", message: "sandbox_unavailable" };
+  let result: SandboxLifecycleBatchResult;
+  try {
+    result = (await runSandboxLifecycle(ctx.ws.id, sandboxId, operation)) ?? {
+      sandboxId,
+      outcome: "skipped",
+      message: "workspace_busy",
+    };
+  } catch (error) {
+    if (error instanceof SandboxActiveAccessError)
+      result = { sandboxId, outcome: "error", message: "active_access" };
+    else if (
+      error instanceof SandboxExecutionBusyError ||
+      error instanceof RuntimeUnavailableError ||
+      error instanceof VmError ||
+      error instanceof SshServerError
+    )
+      result = { sandboxId, outcome: "error", message: "operation_failed" };
+    else throw error;
+  }
   revalidatePath(`/app/${slug}/sandboxes`);
   revalidatePath(`/app/${slug}/sandboxes/${sandboxId}`);
-  revalidatePath(`/app/${slug}/work`);
+  if (operation === "start") revalidatePath(`/app/${slug}/work`);
+  return result;
+}
+
+export async function startSandboxAction(formData: FormData) {
+  return singleSandboxLifecycle(formData, "start");
 }
 
 export async function generateConnectorCommandAction(formData: FormData) {
@@ -1200,37 +1284,32 @@ export async function generateConnectorCommandAction(formData: FormData) {
 }
 
 export async function stopSandboxAction(formData: FormData) {
-  const slug = String(formData.get("workspace") ?? "");
-  const sandboxId = String(formData.get("sandboxId") ?? "");
-  const ctx = await actionScope({ slug });
-  if (!ctx || !sandboxId) return;
-  await runSandboxLifecycle(ctx.ws.id, sandboxId, "stop");
-  revalidatePath(`/app/${slug}/sandboxes`);
-  revalidatePath(`/app/${slug}/sandboxes/${sandboxId}`);
+  return singleSandboxLifecycle(formData, "stop");
 }
 
 export async function restartSandboxAction(formData: FormData) {
-  const slug = String(formData.get("workspace") ?? "");
-  const sandboxId = String(formData.get("sandboxId") ?? "");
-  const ctx = await actionScope({ slug });
-  if (!ctx || !sandboxId) return;
-  await runSandboxLifecycle(ctx.ws.id, sandboxId, "restart");
-  revalidatePath(`/app/${slug}/sandboxes`);
-  revalidatePath(`/app/${slug}/sandboxes/${sandboxId}`);
+  return singleSandboxLifecycle(formData, "restart");
 }
 
-export async function deleteSandboxAction(formData: FormData) {
+export async function deleteSandboxAction(
+  formData: FormData,
+): Promise<SandboxLifecycleBatchResult> {
   const slug = String(formData.get("workspace") ?? "");
   const sandboxId = String(formData.get("sandboxId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx || !sandboxId) return;
-  let deleted: boolean;
+  if (!ctx)
+    return { sandboxId, outcome: "error", message: "workspace_unavailable" };
+  if (!sandboxId)
+    return { sandboxId, outcome: "error", message: "sandbox_unavailable" };
+  let deleted: true | "sandbox_unavailable" | "lifecycle_blocked" | undefined;
   try {
-    deleted = Boolean(
-      await enqueueSandboxOperation(ctx.ws.id, sandboxId, async () => {
+    deleted = await enqueueSandboxOperation<NonNullable<typeof deleted>>(
+      ctx.ws.id,
+      sandboxId,
+      async () => {
         const sandbox = await sandboxInWorkspace(sandboxId, ctx.ws.id);
+        if (!sandbox) return "sandbox_unavailable";
         if (
-          !sandbox ||
           (sandbox.config &&
             typeof sandbox.config === "object" &&
             !Array.isArray(sandbox.config) &&
@@ -1239,8 +1318,12 @@ export async function deleteSandboxAction(formData: FormData) {
           sandbox.conversations.length > 0 ||
           sandbox.a2aContexts.length > 0
         )
-          return false;
+          return "lifecycle_blocked";
 
+        if (sandbox.kind === "vm") {
+          await deleteVm(sandbox);
+          return true;
+        }
         await stopWorkspaceSandboxMcps(ctx.ws.id, sandbox.id);
         if (sandbox.kind === "connector") {
           await stopProcess(sandbox.deploymentId);
@@ -1275,16 +1358,24 @@ export async function deleteSandboxAction(formData: FormData) {
           },
         });
         return true;
-      }),
+      },
+      "drain",
     );
   } catch (error) {
+    if (error instanceof SandboxActiveAccessError)
+      return { sandboxId, outcome: "error", message: "active_access" };
     const retained = await sandboxInWorkspace(sandboxId, ctx.ws.id);
     if (retained && retained.deployment.status !== "deleting") {
       allowProcessRestart(retained.deploymentId);
     }
     throw error;
   }
-  if (!deleted) return;
+  if (deleted !== true)
+    return {
+      sandboxId,
+      outcome: deleted === "sandbox_unavailable" ? "error" : "skipped",
+      message: deleted ?? "workspace_busy",
+    };
   revalidatePath(`/app/${slug}/sandboxes`);
   redirect(`/app/${slug}/sandboxes`);
 }

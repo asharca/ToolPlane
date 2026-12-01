@@ -2,7 +2,10 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { db } from "@/lib/db";
-import { agentSessionWorkspaceRoot } from "@/lib/agents/session-paths";
+import {
+  agentSessionWorkspaceRoot,
+  isFlatSessionLayout,
+} from "@/lib/agents/session-paths";
 import { type AgentForRun, ORDINARY_AGENT_FILTER } from "@/lib/agents/queries";
 import { resolveAgentTools } from "@/lib/agents/resolve";
 import {
@@ -43,7 +46,7 @@ const FILES_SCRIPT = String.raw`(async()=>{
 const fs=require('node:fs/promises'),p=require('node:path'),input=JSON.parse(process.argv[1]),root=await fs.realpath(process.cwd());
 if(input.read){
   const file=await fs.realpath(p.resolve(root,input.read));
-  if(!file.startsWith(root+p.sep))throw Error('Invalid path');
+  if(!file.startsWith(root+p.sep)||p.relative(root,file).split(p.sep).some((name)=>name.startsWith('.toolplane')))throw Error('Invalid path');
   const handle=await fs.open(file,'r');
   try{if(!(await handle.stat()).isFile())throw Error('Not a file');const buffer=Buffer.alloc(64001);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);const data=buffer.subarray(0,bytesRead);if(data.includes(0))throw Error('Binary file');const text=data.toString('utf8');process.stdout.write(JSON.stringify({text:text.slice(0,16000)+(text.length>16000||bytesRead===64001?'\n[Truncated]':'')}));}finally{await handle.close();}
   return;
@@ -51,7 +54,7 @@ if(input.read){
 const q=input.query.toLowerCase(),items=[],queue=[{dir:root,depth:0}],ignored=new Set(['.git','node_modules','.next']);let visited=0;
 while(queue.length&&items.length<40&&visited<5000){const {dir,depth}=queue.shift();let entries;try{entries=await fs.readdir(dir,{withFileTypes:true});}catch{continue;}
   entries.sort((a,b)=>a.name.localeCompare(b.name));
-  for(const entry of entries){if(++visited>5000||items.length>=40)break;if(entry.isSymbolicLink()||ignored.has(entry.name))continue;const full=p.join(dir,entry.name),relative=p.relative(root,full).split(p.sep).join('/');
+  for(const entry of entries){if(++visited>5000||items.length>=40)break;if(entry.isSymbolicLink()||ignored.has(entry.name)||entry.name.startsWith('.toolplane'))continue;const full=p.join(dir,entry.name),relative=p.relative(root,full).split(p.sep).join('/');
     if(!q||relative.toLowerCase().includes(q))items.push({kind:entry.isDirectory()?'folder':'file',id:relative,label:relative});
     if(q&&entry.isDirectory()&&depth<10)queue.push({dir:full,depth:depth+1});
   }
@@ -101,18 +104,23 @@ async function sandboxForComposer(
   });
   if (!sandbox) throw new ComposerRequestError(404, "Sandbox not found.");
   const config = sandbox.config;
-  const shared =
-    config &&
-    typeof config === "object" &&
-    !Array.isArray(config) &&
-    config.scope === "agent";
-  if (shared && config.agentId !== agent.id)
+  if (
+    !config ||
+    typeof config !== "object" ||
+    Array.isArray(config) ||
+    config.readOnly === true ||
+    config.scope !== "session" ||
+    config.agentId !== agent.id ||
+    config.ownerKind !== "conversation" ||
+    config.ownerId !== context.conversationId
+  )
     throw new ComposerRequestError(404, "Session sandbox not found.");
   return {
     ...sandbox,
-    workspaceRoot: shared
-      ? agentSessionWorkspaceRoot({ conversationId: context.conversationId })
-      : "/workspace",
+    workspaceRoot: agentSessionWorkspaceRoot(
+      { conversationId: context.conversationId },
+      isFlatSessionLayout(config),
+    ),
   };
 }
 
@@ -289,6 +297,7 @@ export async function listComposerItems(
     db.conversation.findMany({
       where: {
         ...(await sessionScope(agent, sandbox.id)),
+        prewarmedById: null,
         ...(input.excludeConversationId
           ? { id: { not: input.excludeConversationId } }
           : {}),

@@ -123,7 +123,7 @@ export async function assertAssignedDockerSandbox(
       contextId: options.a2aContextId,
       cleanup,
     });
-    if (!mapped || mapped.sandboxId !== options.sandboxId)
+    if (!mapped || mapped.readOnly || mapped.sandboxId !== options.sandboxId)
       throw new Error("The sandbox does not match this conversation/context.");
     const sandbox = await db.sandbox.findFirst({
       where: {

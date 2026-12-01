@@ -4,7 +4,12 @@ import type { ComposerReference } from "@/lib/work/composer-types";
 import { db } from "@/lib/db";
 import { sandboxVolumeName } from "@/lib/sandboxes/runtime";
 import { posix } from "node:path";
-import { agentSessionWorkingDirectory } from "@/lib/agents/session-paths";
+import {
+  agentSessionWorkingDirectory,
+  agentSessionWorkspaceRoot,
+  isFlatSessionLayout,
+} from "@/lib/agents/session-paths";
+import { resolveAgentSessionWorkspaceRoot } from "@/lib/agents/session-root";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import {
   copyWorkspaceAttachmentToDockerVolume,
@@ -63,7 +68,7 @@ function destinationPath(
 export async function prepareWorkAttachments(input: {
   workspaceId: string;
   userId: string;
-  sandboxId: string;
+  sandboxId: string | null;
   workingDirectory: string;
   attachmentIds: unknown;
   conversationId?: string;
@@ -72,15 +77,16 @@ export async function prepareWorkAttachments(input: {
   if (!ids.length) return [];
 
   const [sandbox, records] = await Promise.all([
-    db.sandbox.findFirst({
-      where: { id: input.sandboxId, workspaceId: input.workspaceId },
-      select: {
-        id: true,
-        kind: true,
-        config: true,
-        deployment: { select: { installCfg: true } },
-      },
-    }),
+    input.sandboxId
+      ? db.sandbox.findFirst({
+          where: { id: input.sandboxId, workspaceId: input.workspaceId },
+          select: {
+            id: true,
+            kind: true,
+            config: true,
+          },
+        })
+      : null,
     db.workspaceAttachment.findMany({
       where: {
         id: { in: ids },
@@ -99,19 +105,21 @@ export async function prepareWorkAttachments(input: {
       select: { id: true, name: true, mimeType: true, storagePath: true },
     }),
   ]);
-  if (!sandbox) throw new WorkAttachmentError(404, "Sandbox not found.");
-  const sandboxConfig = sandbox.config;
+  if (!sandbox && (!input.conversationId || input.sandboxId))
+    throw new WorkAttachmentError(404, "Sandbox not found.");
+  const sandboxConfig = sandbox?.config;
   if (
     sandboxConfig &&
     typeof sandboxConfig === "object" &&
     !Array.isArray(sandboxConfig) &&
-    sandboxConfig.readOnly === true
+    sandboxConfig.readOnly === true &&
+    !(input.conversationId && sandboxConfig.migrationArchive === true)
   )
     throw new WorkAttachmentError(
       409,
       "Historical Agent workspaces are read-only.",
     );
-  if (sandbox.kind !== "docker")
+  if (sandbox && sandbox.kind !== "docker")
     throw new WorkAttachmentError(
       400,
       "Work attachments require a Docker-backed sandbox.",
@@ -123,13 +131,7 @@ export async function prepareWorkAttachments(input: {
     );
   }
 
-  const config = (sandbox.deployment.installCfg ?? {}) as {
-    volumeName?: unknown;
-  };
-  const volumeName =
-    typeof config.volumeName === "string" && config.volumeName
-      ? config.volumeName
-      : sandboxVolumeName(sandbox.id);
+  let volumeName: string | undefined;
   const byId = new Map(records.map((record) => [record.id, record]));
   let workingDirectory = input.workingDirectory;
   if (input.conversationId) {
@@ -142,21 +144,35 @@ export async function prepareWorkAttachments(input: {
     });
     if (!conversation)
       throw new WorkAttachmentError(404, "Conversation not found.");
-    if (conversation.sandboxId !== sandbox.id)
+    if (conversation.sandboxId !== input.sandboxId)
       throw new WorkAttachmentError(409, "Conversation workspace changed.");
     if (
       sandboxConfig &&
       typeof sandboxConfig === "object" &&
       !Array.isArray(sandboxConfig) &&
-      sandboxConfig.scope === "agent"
-    )
-      workingDirectory = posix.relative(
-        "/workspace",
-        agentSessionWorkingDirectory(
-          { conversationId: input.conversationId },
-          input.workingDirectory,
-        ),
-      );
+      sandboxConfig.scope === "session" &&
+      sandboxConfig.readOnly !== true
+    ) {
+      if (
+        sandboxConfig.ownerKind !== "conversation" ||
+        sandboxConfig.ownerId !== input.conversationId ||
+        sandboxConfig.agentId !== conversation.agentId ||
+        !sandbox
+      )
+        throw new WorkAttachmentError(409, "Conversation workspace changed.");
+      volumeName = sandboxVolumeName(sandbox.id);
+      workingDirectory =
+        posix.relative(
+          "/workspace",
+          agentSessionWorkingDirectory(
+            agentSessionWorkspaceRoot(
+              { conversationId: input.conversationId },
+              isFlatSessionLayout(sandboxConfig),
+            ),
+            input.workingDirectory,
+          ),
+        ) || ".";
+    }
   }
   const prepared: PreparedWorkAttachment[] = [];
   for (const id of ids) {
@@ -168,12 +184,14 @@ export async function prepareWorkAttachments(input: {
       );
     }
     const path = destinationPath(workingDirectory, record.id, record.name);
-    await copyWorkspaceAttachmentToDockerVolume({
-      workspaceId: input.workspaceId,
-      storagePath: record.storagePath,
-      destinationVolume: volumeName,
-      destinationPath: path,
-    });
+    if (volumeName)
+      await copyWorkspaceAttachmentToDockerVolume({
+        workspaceId: input.workspaceId,
+        storagePath: record.storagePath,
+        destinationVolume: volumeName,
+        destinationPath: path,
+        exclusive: true,
+      });
     prepared.push({
       id: record.id,
       name: record.name,
@@ -198,7 +216,7 @@ export async function stageConversationAttachments(input: {
     agentId: input.agentId,
     conversationId: input.conversationId,
   });
-  if (mapping)
+  if (mapping && !mapping.readOnly)
     return prepareWorkAttachments({
       ...input,
       sandboxId: mapping.sandboxId,
@@ -218,6 +236,7 @@ export async function stageConversationAttachments(input: {
     select: { id: true, name: true, mimeType: true },
   });
   const byId = new Map(records.map((record) => [record.id, record]));
+  const workspaceRoot = await resolveAgentSessionWorkspaceRoot(input);
   return ids.map((id) => {
     const record = byId.get(id);
     if (!record)
@@ -228,7 +247,7 @@ export async function stageConversationAttachments(input: {
     return {
       ...record,
       runtimePath: agentSessionWorkingDirectory(
-        input,
+        workspaceRoot,
         destinationPath(".", id, record.name),
       ),
     };
@@ -241,6 +260,7 @@ export async function materializeConversationAttachments(input: {
   conversationId: string;
   volumeName: string;
   workspaceRoot: string;
+  preserveExisting?: boolean;
 }): Promise<void> {
   const conversation = await db.conversation.findFirst({
     where: {
@@ -301,7 +321,7 @@ export async function materializeConversationAttachments(input: {
     if (!original.endsWith(suffix))
       throw new WorkAttachmentError(409, "Invalid attachment destination.");
     const destination = agentSessionWorkingDirectory(
-      { conversationId: input.conversationId },
+      input.workspaceRoot,
       original,
     );
     if (!destination.startsWith(`${input.workspaceRoot}/`))
@@ -311,7 +331,7 @@ export async function materializeConversationAttachments(input: {
       storagePath: record.storagePath,
       destinationVolume: input.volumeName,
       destinationPath: posix.relative("/workspace", destination),
-      exclusive: true,
+      exclusive: input.preserveExisting ? "preserve-existing" : true,
     });
   }
 }

@@ -264,7 +264,14 @@ async function serve(input, socketPath) {
             return;
           }
           if (
-            !["steer", "follow_up", "clear_queue"].includes(job.control.type)
+            ![
+              "steer",
+              "follow_up",
+              "clear_queue",
+              "remove_queued",
+              "edit_queued",
+              "promote_queued",
+            ].includes(job.control.type)
           ) {
             socket.end(
               `${JSON.stringify({ type: "toolplane_sdk_response", success: false, error: { code: "PI_SDK_QUEUE_INVALID", message: "PI_SDK_QUEUE_INVALID" } })}\n`,

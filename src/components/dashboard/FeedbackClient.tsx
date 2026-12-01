@@ -4,15 +4,36 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
   type FormEvent,
 } from "react";
 import { useFormatter, useTranslations } from "next-intl";
-import { Camera, Flag, Info, Send, Terminal, Trash2 } from "lucide-react";
+import {
+  Camera,
+  Crop,
+  Flag,
+  ImagePlus,
+  Info,
+  Send,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { apiRequest } from "@/lib/client/api";
 import { displayErrorText } from "@/components/dashboard/display-error";
 import { notify } from "@/components/dashboard/Toaster";
-import { consumeStoredErrorFeedbackCapture } from "@/lib/feedback/error-capture";
+import { FeedbackRegionCropModal } from "@/components/dashboard/FeedbackScreenshotCapture";
+import {
+  captureViewportSnapshot,
+  consumeStoredErrorFeedbackCapture,
+  cropImageDataUrl,
+  getLastFeedbackSourceSnapshot,
+  readImageFileAsScreenshotDataUrl,
+  setLastFeedbackSourceSnapshot,
+  type ViewportRect,
+} from "@/lib/feedback/error-capture";
 import {
   FEEDBACK_CATEGORIES,
   type FeedbackCategory,
@@ -41,6 +62,13 @@ type FeedbackPrefill = {
   taskId?: string;
   conversationId?: string;
   agentId?: string;
+};
+
+type CropStageSource = {
+  imageSrc: string;
+  width: number;
+  height: number;
+  region?: ViewportRect;
 };
 
 function statusTone(status: FeedbackStatus): AnimatedBadgeStatus {
@@ -155,6 +183,11 @@ export function FeedbackClient({
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(
     null,
   );
+  const [cropSource, setCropSource] = useState<CropStageSource | null>(null);
+  const [cropModalOpen, setCropModalOpen] = useState(false);
+  const [cropBusy, setCropBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [capturedErrorText, setCapturedErrorText] = useState("");
   const [includeDiagnosticLogs, setIncludeDiagnosticLogs] = useState(
     Boolean(initialDiagnostics?.diagnosticLogs.length) || captured,
@@ -171,6 +204,15 @@ export function FeedbackClient({
 
   useEffect(() => {
     const capture = consumeStoredErrorFeedbackCapture(workspaceSlug);
+    const snapshot = getLastFeedbackSourceSnapshot(workspaceSlug);
+    if (snapshot) {
+      setCropSource({
+        imageSrc: snapshot.fullDataUrl,
+        width: snapshot.width,
+        height: snapshot.height,
+        region: capture?.cropRegion ?? snapshot.region,
+      });
+    }
     if (!capture) return;
     if (capture.screenshotDataUrl) {
       setScreenshotDataUrl(capture.screenshotDataUrl);
@@ -231,6 +273,118 @@ export function FeedbackClient({
     void loadFeedback();
   }, [loadFeedback]);
 
+  async function handleSelectRegionOnCurrentPage() {
+    if (cropBusy) return;
+    setCropBusy(true);
+    try {
+      const snapshot = await captureViewportSnapshot();
+      if (!snapshot) {
+        notify(t("cropCaptureFailed"), { severity: "warning" });
+        return;
+      }
+      setCropSource({
+        imageSrc: snapshot.fullDataUrl,
+        width: snapshot.width,
+        height: snapshot.height,
+      });
+      setCropModalOpen(true);
+    } finally {
+      setCropBusy(false);
+    }
+  }
+
+  async function handleOpenReselect() {
+    if (cropSource) {
+      setCropModalOpen(true);
+      return;
+    }
+    if (!screenshotDataUrl) {
+      await handleSelectRegionOnCurrentPage();
+      return;
+    }
+    // Load dimensions of existing screenshotDataUrl so user can still crop it.
+    const img = new Image();
+    img.onload = () => {
+      setCropSource({
+        imageSrc: screenshotDataUrl,
+        width: Math.max(1, img.naturalWidth),
+        height: Math.max(1, img.naturalHeight),
+      });
+      setCropModalOpen(true);
+    };
+    img.src = screenshotDataUrl;
+  }
+
+  async function ingestImageBlob(blob: Blob) {
+    const parsed = await readImageFileAsScreenshotDataUrl(blob);
+    if (!parsed) {
+      notify(t("screenshotInvalidImage"), { severity: "error" });
+      return;
+    }
+    setScreenshotDataUrl(parsed.dataUrl);
+    setCropSource({
+      imageSrc: parsed.dataUrl,
+      width: parsed.width,
+      height: parsed.height,
+    });
+  }
+
+  async function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    await ingestImageBlob(file);
+  }
+
+  function handleFormPaste(event: ClipboardEvent<HTMLFormElement>) {
+    const clipboardItems = event.clipboardData?.items;
+    if (!clipboardItems) return;
+    for (const item of Array.from(clipboardItems)) {
+      if (item.type.startsWith("image/")) {
+        const blob = item.getAsFile();
+        if (blob) {
+          event.preventDefault();
+          void ingestImageBlob(blob);
+          return;
+        }
+      }
+    }
+  }
+
+  async function handleConfirmCropRegion(normalizedRect: ViewportRect) {
+    if (!cropSource || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const cropped = await cropImageDataUrl(
+        cropSource.imageSrc,
+        normalizedRect,
+        { width: cropSource.width, height: cropSource.height },
+      );
+      if (cropped) {
+        setScreenshotDataUrl(cropped);
+        setCropSource((prev) =>
+          prev ? { ...prev, region: normalizedRect } : prev,
+        );
+      }
+      setCropModalOpen(false);
+    } finally {
+      setCropBusy(false);
+    }
+  }
+
+  function handleConfirmCropFull() {
+    if (!cropSource || cropBusy) return;
+    const fullRect: ViewportRect = {
+      x: 0,
+      y: 0,
+      width: cropSource.width,
+      height: cropSource.height,
+    };
+    setScreenshotDataUrl(cropSource.imageSrc);
+    setCropSource((prev) => (prev ? { ...prev, region: fullRect } : prev));
+    setCropModalOpen(false);
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedTitle = title.trim();
@@ -286,6 +440,8 @@ export function FeedbackClient({
       setTitle("");
       setBody("");
       setScreenshotDataUrl(null);
+      setCropSource(null);
+      setLastFeedbackSourceSnapshot(null);
       setCapturedErrorText("");
       await loadFeedback();
     } catch (error) {
@@ -309,7 +465,19 @@ export function FeedbackClient({
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          onPaste={handleFormPaste}
+          className="space-y-4"
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => void handleFileInputChange(e)}
+            className="hidden"
+          />
+
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="space-y-1.5">
               <label
@@ -379,16 +547,39 @@ export function FeedbackClient({
                   <Camera className="size-4 text-muted-foreground" />
                   <span>{t("capturedScreenshotTitle")}</span>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setScreenshotDataUrl(null)}
-                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-                >
-                  <Trash2 className="size-3.5" />
-                  <span>{t("removeScreenshot")}</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={cropBusy}
+                    onClick={() => void handleOpenReselect()}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                  >
+                    <Crop className="size-3.5" />
+                    <span>{t("reselectRegionButton")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <ImagePlus className="size-3.5" />
+                    <span>{t("replaceScreenshotButton")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setScreenshotDataUrl(null)}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>{t("removeScreenshot")}</span>
+                  </Button>
+                </div>
               </div>
               <p className="text-xs text-muted-foreground">
                 {t("capturedScreenshotHint")}
@@ -406,7 +597,56 @@ export function FeedbackClient({
                 />
               </button>
             </div>
-          ) : null}
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                  <Camera className="size-4 text-muted-foreground" />
+                  <span>{t("screenshotSectionTitle")}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t("screenshotEmptyHint")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {cropSource ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={cropBusy}
+                    onClick={() => setCropModalOpen(true)}
+                    className="h-8 gap-1.5 text-xs"
+                  >
+                    <Crop className="size-3.5" />
+                    <span>{t("reselectRegionButton")}</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={cropBusy}
+                    onClick={() => void handleSelectRegionOnCurrentPage()}
+                    className="h-8 gap-1.5 text-xs"
+                  >
+                    <Crop className="size-3.5" />
+                    <span>{t("selectRegionButton")}</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <ImagePlus className="size-3.5" />
+                  <span>{t("uploadScreenshotButton")}</span>
+                </Button>
+              </div>
+            </div>
+          )}
 
           {previewLogs.length > 0 ? (
             <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-4">
@@ -598,6 +838,24 @@ export function FeedbackClient({
           </div>
         )}
       </section>
+
+      {cropSource ? (
+        <FeedbackRegionCropModal
+          open={cropModalOpen}
+          imageSrc={cropSource.imageSrc}
+          referenceWidth={cropSource.width}
+          referenceHeight={cropSource.height}
+          initialSelection={cropSource.region ?? null}
+          busy={cropBusy}
+          onConfirmRegion={(_stageRect, normalizedRect) => {
+            void handleConfirmCropRegion(normalizedRect);
+          }}
+          onConfirmFull={handleConfirmCropFull}
+          onCancel={() => {
+            if (!cropBusy) setCropModalOpen(false);
+          }}
+        />
+      ) : null}
 
       <CenterMorphModal
         open={Boolean(previewImageSrc)}

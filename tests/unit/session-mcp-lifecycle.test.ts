@@ -175,6 +175,19 @@ it("treats an empty live Agent approval as deny-all for old pinned sessions", as
   expect(mocks.rpc).not.toHaveBeenCalled();
 });
 
+it("rejects an MCP configured to run in an Agent session sandbox before resolving credentials or launching a process", async () => {
+  mocks.deployment.mockResolvedValue({
+    ...recipe,
+    installCfg: { ...recipe.installCfg, runInAgentSandbox: true },
+  });
+  await expect(
+    callSessionMcpTool(session, recipe.id, "approved", {}),
+  ).rejects.toThrow("MCP_AGENT_SANDBOX_UNSUPPORTED");
+  expect(mocks.resolve).not.toHaveBeenCalled();
+  expect(mocks.start).not.toHaveBeenCalled();
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
 it("does not broaden an old pin when live grants include a newly discovered tool", async () => {
   mocks.binding.mockResolvedValue({
     agentId: "agent",

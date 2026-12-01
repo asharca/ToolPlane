@@ -55,10 +55,10 @@ import {
   AnimatedSidebarGroup,
   AnimatedSidebarGroupContent,
   AnimatedSidebarInset,
-  AnimatedSidebarRail,
 } from "@/components/motion/animated-sidebar";
 import {
   ChatApp,
+  ChatAppSidebarRail,
   ChatAppSidebarTrigger,
 } from "@/components/dashboard/chat/ChatApp";
 import {
@@ -1601,7 +1601,7 @@ export function WorkspaceAssistantChat({
                 </AnimatedSidebarGroupContent>
               </AnimatedSidebarGroup>
             </AnimatedSidebarContent>
-            <AnimatedSidebarRail />
+            <ChatAppSidebarRail label={workT("resizeSidebar")} />
           </AnimatedSidebar>
 
           <AnimatedSidebarInset className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">

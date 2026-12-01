@@ -44,6 +44,11 @@ import {
   agentEntryResult,
   agentEntryRuntimeParts,
 } from "@/lib/agents/execution/entries";
+import { nativeUiView } from "@/lib/agents/execution/native-ui";
+import {
+  TODO_LIST_PART,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 import {
   captureReplyArtifacts,
   listReplyArtifacts,
@@ -258,7 +263,6 @@ async function executeWork(workSessionId: string) {
   const work = await db.workSession.findUnique({
     where: { id: workSessionId },
     include: {
-      sandbox: { include: { deployment: true } },
       conversation: {
         include: {
           messages: {
@@ -333,9 +337,18 @@ async function executeWork(workSessionId: string) {
   let usage: RuntimeUsage | undefined;
   let executedCommand: ParsedRuntimeCommand | null = null;
   let commandResult: RuntimeCommandResult | undefined;
+  let latestTodos: TodoBlockItem[] = [];
   const streamRuleTriggers = new Map<string, StreamRuleTrigger>();
   const contextMaintenance: ContextMaintenance[] = [];
   const runtimeMetadata = (): Prisma.InputJsonValue[] => [
+    ...(latestTodos.length
+      ? [
+          {
+            type: TODO_LIST_PART,
+            data: { todos: latestTodos },
+          } as Prisma.InputJsonValue,
+        ]
+      : []),
     ...(budgetWarning
       ? [
           {
@@ -672,10 +685,6 @@ async function executeWork(workSessionId: string) {
       failureCode = "WORK_READ_ONLY";
       throw new Error(workFailures.text(failureCode));
     }
-    if (!work.sandbox) {
-      failureCode = "WORK_SANDBOX_UNAVAILABLE";
-      throw new Error(workFailures.text(failureCode));
-    }
     if (!work.a2aActorId) {
       failureCode = "WORK_IDENTITY_UNAVAILABLE";
       throw new Error(workFailures.text(failureCode));
@@ -745,11 +754,19 @@ async function executeWork(workSessionId: string) {
           publishWorkStreamRule(work.id, trigger);
         },
         onMessageQueue: (queue) => publishWorkMessageQueue(work.id, queue),
+        onTodos: (next) => {
+          latestTodos = next;
+        },
         queuedReplyParts: (assistantText) => {
           finishReasoning();
-          return traceParts(assistantText).filter(
-            (part) => part.type !== "work-runtime",
-          ) as unknown as Prisma.InputJsonValue[];
+          return [
+            ...(latestTodos.length
+              ? [{ type: TODO_LIST_PART, data: { todos: latestTodos } }]
+              : []),
+            ...traceParts(assistantText).filter(
+              (part) => part.type !== "work-runtime",
+            ),
+          ] as unknown as Prisma.InputJsonValue[];
         },
         onQueuedMessage: () => {
           trace.length = 0;
@@ -840,6 +857,8 @@ async function executeWork(workSessionId: string) {
             commands = part.data.commands;
           else if (part.type === RUNTIME_USAGE_PART) usage = part.data;
           else if (part.type === COMMAND_RESULT_PART) commandResult = part.data;
+          else if (part.type === TODO_LIST_PART && part.data.todos.length)
+            latestTodos = part.data.todos;
           else if (part.type === STREAM_RULE_TRIGGER_PART)
             streamRuleTriggers.set(part.data.id, part.data);
           else if (
@@ -923,6 +942,16 @@ async function executeWork(workSessionId: string) {
       runtimeKind: work.runtimeKind,
     });
     if (!tracePersisted) {
+      if (!latestTodos.length) {
+        const currentWork = await db.workSession
+          .findUnique({
+            where: { id: work.id },
+            select: { uiProjection: true },
+          })
+          .catch(() => null);
+        const projected = nativeUiView(currentWork?.uiProjection).todos;
+        if (projected.length) latestTodos = projected;
+      }
       try {
         await appendAssistantResult(
           work.conversationId,

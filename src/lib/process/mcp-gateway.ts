@@ -290,7 +290,7 @@ export function proxyMcpRpcRequest(
       deploymentId: deployment.id,
     },
     () =>
-      withDeploymentSandboxAccess(deployment.sandbox?.id, () =>
+      withDeploymentSandboxAccess(deployment.sandbox?.id, req.signal, () =>
         proxyRpcRequest(req, deployment),
       ),
   );

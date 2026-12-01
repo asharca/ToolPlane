@@ -133,7 +133,12 @@ export type WorkTreeAction = {
   text?: string;
 };
 
-export type WorkPanel = "files" | "terminal" | "screen";
+export type WorkPanel =
+  | "artifacts"
+  | "files"
+  | "terminal"
+  | "screen"
+  | "computer";
 
 export type WorkItem = {
   id: string;
@@ -146,7 +151,7 @@ export type WorkItem = {
   task: string | null;
   acceptanceCriteria: string | null;
   runtimeKind: string;
-  readOnly?: boolean;
+  readOnly: boolean;
   agentRevisionId?: string | null;
   agentRevisionVersion?: number | null;
   legacyRevisionUnresolved?: boolean;
@@ -170,6 +175,8 @@ export type WorkItem = {
     deploymentId: string;
     status?: string;
     running: boolean;
+    /** Files live in a legacy read-only archive: browse only, no terminal or writes. */
+    readOnly?: boolean;
   } | null;
   messages: WorkMessage[];
 };

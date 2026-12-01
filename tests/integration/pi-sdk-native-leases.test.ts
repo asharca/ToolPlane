@@ -178,7 +178,6 @@ it("refreshes real native task UI projection on the same SDK host and rejects th
         packageRoot: resolve("."),
         cwd,
         workspaceRoot: root,
-        sharedDir: join(root, "agent-shared"),
         agentDir: privateDir,
         sessionsDir,
         statePath: join(privateDir, "state.json"),

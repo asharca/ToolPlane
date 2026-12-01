@@ -19,6 +19,7 @@ import {
   agentSessionWorkingDirectory,
   type AgentSessionIdentity,
 } from "@/lib/agents/session-paths";
+import { resolveAgentSessionWorkspaceRoot } from "@/lib/agents/session-root";
 import { updateTaskUi } from "@/lib/agents/execution/task-ui";
 import { recordEvent } from "@/lib/observability/events";
 
@@ -29,7 +30,11 @@ export type McpCallbackContext = {
   session?: AgentSessionIdentity;
 };
 
-export async function sessionRoots({ token, session }: McpCallbackContext) {
+export async function sessionRoots({
+  token,
+  session,
+  workspaceId,
+}: McpCallbackContext) {
   const identity = token ?? session;
   if (!identity) return { roots: [] }; // Assistants have no sandbox.
   const task = token?.a2aTaskId ? await assertLocalRuntimeToken(token) : null;
@@ -38,12 +43,14 @@ export async function sessionRoots({ token, session }: McpCallbackContext) {
     !task.grant.ancestorTaskIds.length
       ? task.grant.entryPolicy.workingDirectory
       : undefined;
+  const root = await resolveAgentSessionWorkspaceRoot({
+    workspaceId,
+    conversationId: identity.conversationId,
+    a2aContextId: identity.a2aContextId,
+  });
   return {
     roots: [
-      {
-        uri: pathToFileURL(agentSessionWorkingDirectory(identity, workDir))
-          .href,
-      },
+      { uri: pathToFileURL(agentSessionWorkingDirectory(root, workDir)).href },
     ],
   };
 }

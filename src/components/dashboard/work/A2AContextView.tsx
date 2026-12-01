@@ -5,23 +5,49 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/motion/button/base";
-import { MessageScroller } from "@/components/agents/message-scroller";
-import { A2AArtifactParts } from "@/components/dashboard/agents/A2AArtifactParts";
-import type { A2AWirePart } from "@/lib/conversation/a2a-parts";
 import {
-  A2ATaskConversation,
+  MessageBubble,
+  MessageBubbleContent,
+  MessageFooter,
+  MessageGroup,
+} from "@/components/agents/message";
+import { MessageScroller } from "@/components/agents/message-scroller";
+import { useAgentUiLabels } from "@/components/dashboard/agent-ui-labels";
+import { ConversationFilePreview } from "@/components/dashboard/ConversationComposer";
+import { ConversationContentBlocks } from "@/components/dashboard/ConversationContentBlocks";
+import {
+  ConversationMessageShell,
+  conversationUserBubbleClassName,
+} from "@/components/dashboard/ConversationMessage";
+import { ScrollToBottomButton } from "@/components/dashboard/ConversationUxPrimitives";
+import { CopyButton } from "@/components/dashboard/CopyButton";
+import {
   A2ATaskTree,
   type TaskTreeNode,
 } from "@/components/observability/A2ATaskDetail";
 import { StatusBadge } from "@/components/observability/LogPrimitives";
 import type { ConsoleTaskTree } from "@/lib/a2a/console-tasks";
-import type { JsonValue } from "@/lib/observability/views/types";
-import { LiveOutputStatus, LiveOutputView } from "./LiveOutputView";
+import { agentTurnTimeline } from "@/lib/agents/turn-timeline";
+import {
+  a2aDeliverableParts,
+  a2aWireContentParts,
+  extractA2AReplyText,
+  type A2AWirePart,
+} from "@/lib/conversation/a2a-parts";
+import { formatContentDuration } from "@/lib/conversation/content-blocks";
+import {
+  liveTurnParts,
+  projectContent,
+} from "@/lib/conversation/content-projection";
+import type { SessionArtifactItem } from "./ArtifactInspectorContext";
+import { LiveOutputStatus } from "./LiveOutputView";
+import { WorkTurnTrace } from "./WorkTurnTrace";
 import { useLiveTaskOutput } from "./useLiveTaskOutput";
 
 export type A2AContextSummary = {
@@ -54,6 +80,17 @@ type ContextSelection = {
   context: A2AContextSummary | null;
   status: "ready" | "missing" | "failed";
 };
+
+const stageKeys = {
+  queued: "executionQueued",
+  preparing: "executionPreparing",
+  "waiting-model": "executionWaitingModel",
+  generating: "executionGenerating",
+  "tool-running": "executionToolRunning",
+} as const;
+
+const messageActionClassName =
+  "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
 
 /** Resource identities, not translated labels or refreshed server props, own requests. */
 export function useA2AContexts(
@@ -315,46 +352,75 @@ type ResultTask = {
   };
 };
 
+function dedupeParagraphs(segments: readonly string[]): string {
+  const result: string[] = [];
+  for (const segment of segments) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const normalized = trimmed.replace(/\s+/g, " ");
+    if (result.some((existing) => existing.replace(/\s+/g, " ") === normalized))
+      continue;
+    result.push(trimmed);
+  }
+  return result.join("\n\n");
+}
+
 function A2AContextTask({
   slug,
   task,
+  peerName,
+  fallbackAgentName,
   index,
   latest,
   initialState,
   onState,
   onUnavailable,
+  onTaskArtifacts,
 }: {
   slug: string;
   task: A2AContextSummary["tasks"][number];
+  peerName: string;
+  fallbackAgentName?: string;
   index: number;
   latest: boolean;
   initialState: string;
   onState: (state: string) => void;
   onUnavailable: () => void;
+  onTaskArtifacts: (key: string, items: SessionArtifactItem[]) => void;
 }) {
   const t = useTranslations("console.work.a2a");
   const a2a = useTranslations("console.agents.a2a");
   const work = useTranslations("console.work");
+  const agentsT = useTranslations("console.agents");
+  const common = useTranslations("common");
   const base = a2aConsoleBase(slug, task.rootAgentId);
   const { rootTaskId, taskId } = task;
+  const taskScopeKey = `${rootTaskId}:${taskId}`;
+  const [selectedNodeState, setSelectedNodeState] = useState({
+    scope: taskScopeKey,
+    nodeId: taskId,
+  });
+  const activeTaskId =
+    selectedNodeState.scope === taskScopeKey
+      ? selectedNodeState.nodeId
+      : taskId;
   const [tree, setTree] = useState<ConsoleTaskTree | null>(null);
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  // Follow running output; completed and older tasks load their durable replay
-  // with the task tree without opening another long-lived stream.
   const [watchOutput, setWatchOutput] = useState(
     latest && !terminal(initialState),
   );
   if (latest && !terminal(initialState) && !watchOutput) setWatchOutput(true);
   const notifyState = useEffectEvent(onState);
   const unavailable = useEffectEvent(onUnavailable);
+  const reportArtifacts = useEffectEvent(onTaskArtifacts);
   const live = useLiveTaskOutput({
     url:
       latest && watchOutput
-        ? `${base}/tasks/events?${new URLSearchParams({ rootTaskId, selectedTaskId: taskId })}`
+        ? `${base}/tasks/events?${new URLSearchParams({ rootTaskId, selectedTaskId: activeTaskId })}`
         : null,
     onSettled: (settledId) => {
-      if (settledId === taskId) setRefresh((value) => value + 1);
+      if (settledId === activeTaskId) setRefresh((value) => value + 1);
     },
     onRevoked: () => {
       setTree(null);
@@ -381,7 +447,7 @@ function A2AContextTask({
       try {
         const query = new URLSearchParams({
           rootTaskId,
-          selectedTaskId: taskId,
+          selectedTaskId: activeTaskId,
           historyLength: "32",
         });
         const response = await apiRequest(`${base}/tasks?${query}`, {
@@ -401,15 +467,15 @@ function A2AContextTask({
         if (stopped || controller.signal.aborted) return;
         if (
           value.rootTaskId !== rootTaskId ||
-          value.selectedTask?.id !== taskId ||
+          value.selectedTask?.id !== activeTaskId ||
           !Array.isArray(value.nodes)
         )
           throw new Error("Invalid task tree");
         setTree(value);
         setFailed(false);
         failures = 0;
-        const selected = value.nodes.find((node) => node.id === taskId);
-        if (latest && selected) notifyState(selected.state);
+        const rootSelected = value.nodes.find((node) => node.id === taskId);
+        if (latest && rootSelected) notifyState(rootSelected.state);
         done = value.nodes.every(
           (node) =>
             node.remoteOutcome !== "unknown" &&
@@ -447,44 +513,21 @@ function A2AContextTask({
       flight?.abort();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [base, rootTaskId, taskId, latest, refresh]);
+  }, [base, rootTaskId, taskId, activeTaskId, latest, refresh]);
 
   const selected = tree?.selectedTask as ResultTask | undefined;
   const output =
-    live.output?.taskId === taskId
+    live.output?.taskId === activeTaskId
       ? live.output
       : (tree?.selectedOutput ?? null);
-  const outputText = output?.text.replace(/\s+/g, " ").trim();
-  const persistedParts = selected
-    ? [
-        ...(selected.history ?? []).filter(
-          (message) => message.role !== "ROLE_USER",
-        ),
-        ...(selected.status?.message ? [selected.status.message] : []),
-        ...(selected.artifacts ?? []),
-        {
-          parts: (selected.artifacts ?? []).flatMap(
-            (artifact) => artifact.parts ?? [],
-          ),
-        },
-      ]
-    : [];
-  const outputTextPersisted =
-    !output?.text ||
-    persistedParts.some((item) => {
-      const texts = (item.parts ?? []).flatMap((part) =>
-        typeof part.text === "string" ? [part.text] : [],
-      );
-      return [texts.join("\n"), texts.join("")].some((text) => {
-        const persisted = text.replace(/\s+/g, " ").trim();
-        return (
-          persisted === outputText ||
-          (!output.active &&
-            Boolean(outputText) &&
-            persisted.startsWith(outputText ?? ""))
-        );
-      });
-    });
+
+  const activeNode = tree?.nodes.find((node) => node.id === activeTaskId);
+  const parentNode = activeNode?.parentTaskId
+    ? tree?.nodes.find((node) => node.id === activeNode.parentTaskId)
+    : undefined;
+  const callerName = parentNode?.name ?? peerName;
+  const agentName = activeNode?.name ?? fallbackAgentName ?? work("agent");
+
   const nodes: TaskTreeNode[] = (tree?.nodes ?? []).map((node) => ({
     taskId: node.id,
     parentTaskId: node.parentTaskId,
@@ -497,41 +540,192 @@ function A2AContextTask({
       id: node.parentTaskId,
       name:
         tree?.nodes.find((parent) => parent.id === node.parentTaskId)?.name ??
-        a2a("historyUser"),
+        (peerName || a2a("historyUser")),
     },
     to: { kind: "agent", id: node.agentId, name: node.name },
   }));
 
-  const participants = (id: string) => {
-    const node = tree?.nodes.find((item) => item.id === id);
-    if (!node) return undefined;
-    const parent = node.parentTaskId
-      ? tree?.nodes.find((item) => item.id === node.parentTaskId)
-      : undefined;
-    return {
-      user: parent?.name,
-      agent: node.name,
-    };
-  };
+  const userMessages = (selected?.history ?? []).filter(
+    (message) => message.role === "ROLE_USER",
+  );
+  const agentMessages = [
+    ...(selected?.history ?? []).filter(
+      (message) => message.role !== "ROLE_USER",
+    ),
+    ...(selected?.status?.message?.parts?.length &&
+    !selected.history?.some(
+      (message) => message.messageId === selected.status?.message?.messageId,
+    )
+      ? [
+          {
+            messageId:
+              selected.status.message.messageId ?? `${selected.id}:status`,
+            role: "ROLE_AGENT",
+            parts: selected.status.message.parts,
+          },
+        ]
+      : []),
+  ];
+
+  const persistedAgentText = dedupeParagraphs([
+    ...agentMessages.flatMap((message) =>
+      (message.parts ?? []).flatMap((part) =>
+        typeof part.text === "string" ? [part.text] : [],
+      ),
+    ),
+    extractA2AReplyText(selected?.artifacts ?? []),
+  ]);
+
+  const active = Boolean(
+    (output?.active && !output?.done) ||
+      (selected?.status?.state && !terminal(selected.status.state)),
+  );
+  const replyText =
+    output?.active && output.text
+      ? output.text
+      : persistedAgentText || output?.text || "";
+
+  const assistantMessageId = `a2a-turn-${activeTaskId}`;
+  const deliverableParts = useMemo(
+    () =>
+      a2aDeliverableParts(selected?.artifacts ?? [], {
+        taskId: activeTaskId,
+        producer: agentName,
+      }),
+    [selected?.artifacts, activeTaskId, agentName],
+  );
+  const assistantParts = useMemo(
+    () => [
+      ...liveTurnParts({
+        text: replyText,
+        activities: output?.activities ?? [],
+        todos: output?.todos,
+        startedAt: output?.startedAt,
+        runtimeKind: output?.runtimeKind,
+        modelName: output?.modelName,
+      }),
+      ...deliverableParts,
+    ],
+    [
+      replyText,
+      output?.activities,
+      output?.todos,
+      output?.startedAt,
+      output?.runtimeKind,
+      output?.modelName,
+      deliverableParts,
+    ],
+  );
+
+  const taskArtifacts = useMemo<SessionArtifactItem[]>(() => {
+    const blocks = projectContent(assistantMessageId, assistantParts, {
+      streaming: false,
+    });
+    return blocks.flatMap((block) =>
+      block.kind === "file"
+        ? [
+            {
+              id: block.id,
+              name: block.filename ?? agentsT("attachment"),
+              ...(block.url ? { url: block.url } : {}),
+              ...(block.textContent !== undefined
+                ? { textContent: block.textContent }
+                : {}),
+              mimeType: block.mediaType,
+              size: block.size,
+              producer: block.producer ?? agentName,
+            },
+          ]
+        : [],
+    );
+  }, [assistantMessageId, assistantParts, agentsT, agentName]);
+
+  useEffect(() => {
+    reportArtifacts(taskScopeKey, taskArtifacts);
+    return () => reportArtifacts(taskScopeKey, []);
+  }, [taskScopeKey, taskArtifacts]);
+
+  const stateKey = selected?.status?.state
+    ? a2aStateKey(selected.status.state)
+    : a2aStateKey(initialState);
+  const timeline = output?.done ? agentTurnTimeline(output, replyText) : null;
+  const stageLabel = output?.executionStage
+    ? work(stageKeys[output.executionStage])
+    : work("thinking");
+  const hasAssistantContent =
+    Boolean(replyText.trim()) ||
+    Boolean(output?.activities.length) ||
+    Boolean(output?.todos?.length) ||
+    deliverableParts.length > 0 ||
+    active;
+
+  const replyMetadata = (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
+      {output?.modelName ? (
+        <span
+          data-ui="assistant-reply-model"
+          title={output.modelName}
+          className="truncate"
+        >
+          {output.modelName}
+        </span>
+      ) : null}
+      {timeline ? (
+        <WorkTurnTrace
+          messageId={activeTaskId}
+          timing={timeline}
+          durationMs={timeline.completedAt - timeline.startedAt}
+          parts={output?.activities ?? []}
+          modelName={output?.modelName}
+          status={
+            stateKey === "failed" || stateKey === "rejected"
+              ? "failed"
+              : stateKey === "canceled"
+                ? "cancelled"
+                : "completed"
+          }
+        >
+          <span data-ui="task-output-duration">
+            {formatContentDuration(timeline.completedAt - timeline.startedAt)}
+          </span>
+        </WorkTurnTrace>
+      ) : null}
+      {stateKey !== "completed" ? <StatusBadge status={stateKey} /> : null}
+    </div>
+  );
 
   return (
     <section
-      className="min-w-0 space-y-4"
+      className="min-w-0 space-y-6"
       aria-label={t("task", { number: index + 1 })}
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-        <div className="min-w-0">
-          <h3 className="text-sm font-medium">
-            {t("task", { number: index + 1 })}
-          </h3>
-          <code className="block break-all text-xs text-muted-foreground">
-            {taskId}
-          </code>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {selected?.status?.state ? (
-            <StatusBadge status={a2aStateKey(selected.status.state)} />
-          ) : null}
+      {nodes.length > 1 ? (
+        <details className="min-w-0 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5">
+          <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+            <span>{a2a("taskTree")}</span>
+            <span className="tabular-nums opacity-75">{nodes.length}</span>
+          </summary>
+          <div className="mt-3 overflow-x-auto">
+            <A2ATaskTree
+              nodes={nodes}
+              selectedId={activeTaskId}
+              onSelect={(nextId) =>
+                setSelectedNodeState({ scope: taskScopeKey, nodeId: nextId })
+              }
+            />
+          </div>
+        </details>
+      ) : null}
+
+      {latest &&
+      watchOutput &&
+      ["reconnecting", "disconnected", "revoked"].includes(live.connection) ? (
+        <LiveOutputStatus connection={live.connection} />
+      ) : null}
+
+      {failed ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5 text-sm text-muted-foreground">
+          <span role="alert">{a2a("monitoringFailed")}</span>
           <Button
             variant="secondary"
             size="sm"
@@ -540,98 +734,135 @@ function A2AContextTask({
             {work("executionRefresh")}
           </Button>
         </div>
-      </header>
-      {latest && watchOutput ? (
-        <LiveOutputStatus connection={live.connection} />
       ) : null}
-      {failed ? (
-        <p role="alert" className="text-sm text-muted-foreground">
-          {a2a("monitoringFailed")}
-        </p>
-      ) : null}
+
       {!tree && !failed ? (
         <p role="status" className="text-sm text-muted-foreground">
           {t("loading")}
         </p>
       ) : null}
-      {tree ? (
-        <>
-          <details className="min-w-0 rounded-xl border border-border p-3">
-            <summary className="cursor-pointer text-sm font-medium">
-              {a2a("taskTree")}
-            </summary>
-            <div className="mt-3 overflow-x-auto">
-              <A2ATaskTree nodes={nodes} selectedId={taskId} />
-            </div>
-          </details>
-          {tree.restricted ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              {a2a("restrictedTasks")}
-            </p>
-          ) : null}
-          {selected?.metadata?.toolplaneFileDelivery?.state === "pending" ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              {a2a("filesReceiving")}
-            </p>
-          ) : null}
-          {selected?.metadata?.toolplaneFileDelivery?.state === "failed" ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              {a2a("fileDeliveryFailed")}
-            </p>
-          ) : null}
-        </>
+
+      {tree?.restricted ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {a2a("restrictedTasks")}
+        </p>
       ) : null}
-      {selected ? (
-        <A2ATaskConversation
-          messages={[
-            ...(selected.history ?? []),
-            ...(selected.status?.message?.parts?.length &&
-            !selected.history?.some(
-              (message) =>
-                message.messageId === selected.status?.message?.messageId,
-            )
-              ? [
-                  {
-                    messageId:
-                      selected.status.message.messageId ??
-                      `${selected.id}:status`,
-                    role: "ROLE_AGENT",
-                    parts: selected.status.message.parts,
-                  },
-                ]
-              : []),
-          ].map((message) => ({
-            id: message.messageId,
-            taskId: selected.id,
-            role: message.role === "ROLE_USER" ? "user" : "agent",
-            parts: (message.parts ?? []) as JsonValue[],
-            time: null,
-          }))}
-          artifacts={(selected.artifacts ?? []).map((artifact) => ({
-            id: artifact.artifactId,
-            taskId: selected.id,
-            name: artifact.name ?? null,
-            description: null,
-            parts: (artifact.parts ?? []) as JsonValue[],
-          }))}
-          participants={participants}
-          renderParts={(parts, name, id) => (
-            <A2AArtifactParts
-              taskId={id}
-              name={name}
-              parts={parts as A2AWirePart[]}
-              producer={participants(id)?.agent}
+      {selected?.metadata?.toolplaneFileDelivery?.state === "pending" ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {a2a("filesReceiving")}
+        </p>
+      ) : null}
+      {selected?.metadata?.toolplaneFileDelivery?.state === "failed" ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {a2a("fileDeliveryFailed")}
+        </p>
+      ) : null}
+
+      {userMessages.map((message) => {
+        const wireParts = a2aWireContentParts(message.parts ?? [], {
+          taskId: activeTaskId,
+        });
+        const userText = wireParts
+          .flatMap((part) =>
+            part.type === "text" && typeof part.text === "string"
+              ? [part.text]
+              : [],
+          )
+          .join("\n\n");
+        return (
+          <ConversationMessageShell
+            key={`${activeTaskId}:${message.messageId}`}
+            from="user"
+            name={agentName}
+            data-message-id={message.messageId}
+          >
+            {callerName ? (
+              <div
+                data-ui="work-message-submitter"
+                className="mb-1 text-xs text-muted-foreground"
+              >
+                {callerName}
+              </div>
+            ) : null}
+            <MessageBubble
+              variant="soft"
+              className={conversationUserBubbleClassName}
+            >
+              <MessageBubbleContent>
+                {wireParts.map((part, partIndex) => {
+                  const partKey = `${message.messageId}:${partIndex}`;
+                  if (part.type === "text" && typeof part.text === "string") {
+                    return (
+                      <span key={partKey} className="whitespace-pre-wrap">
+                        {part.text}
+                      </span>
+                    );
+                  }
+                  if (part.type === "file" && typeof part.url === "string") {
+                    return (
+                      <ConversationFilePreview
+                        key={partKey}
+                        display="inline"
+                        url={part.url}
+                        name={
+                          typeof part.filename === "string"
+                            ? part.filename
+                            : agentsT("attachment")
+                        }
+                        mimeType={
+                          typeof part.mediaType === "string"
+                            ? part.mediaType
+                            : undefined
+                        }
+                      />
+                    );
+                  }
+                  return null;
+                })}
+              </MessageBubbleContent>
+            </MessageBubble>
+            {userText ? (
+              <MessageFooter className="gap-0.5 opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none">
+                <CopyButton
+                  text={userText}
+                  label={common("copy")}
+                  iconOnly
+                  className={messageActionClassName}
+                />
+              </MessageFooter>
+            ) : null}
+          </ConversationMessageShell>
+        );
+      })}
+
+      {hasAssistantContent ? (
+        <ConversationMessageShell
+          from="assistant"
+          name={agentName}
+          showIdentity
+          metadata={replyMetadata}
+          data-message-id={assistantMessageId}
+          aria-busy={active || undefined}
+        >
+          <div data-ui="work-process" className="w-full">
+            <ConversationContentBlocks
+              messageId={assistantMessageId}
+              parts={assistantParts}
+              streaming={active}
+              activeLabel={stageLabel}
             />
-          )}
-        />
-      ) : null}
-      {output &&
-      (!outputTextPersisted ||
-        output.activities.length > 0 ||
-        output.active) ? (
-        <div className="min-w-0 rounded-xl border border-border bg-muted/20 p-3">
-          <LiveOutputView output={output} hideText={outputTextPersisted} />
-        </div>
+          </div>
+          {!active && replyText.trim() ? (
+            <MessageFooter className="gap-0.5">
+              <CopyButton
+                text={replyText.trim()}
+                label={common("copy")}
+                iconOnly
+                className={messageActionClassName}
+              />
+            </MessageFooter>
+          ) : null}
+        </ConversationMessageShell>
       ) : null}
     </section>
   );
@@ -641,12 +872,22 @@ function A2AContextTask({
 export function A2AContextView({
   slug,
   context,
+  agentName,
+  onArtifactsChange,
 }: {
   slug: string;
   context: A2AContextSummary;
+  agentName?: string;
+  onArtifactsChange?: (artifacts: SessionArtifactItem[]) => void;
 }) {
   const t = useTranslations("console.work.a2a");
+  const work = useTranslations("console.work");
+  const agentUi = useAgentUiLabels();
   const [unavailable, setUnavailable] = useState(false);
+  const [followingOutput, setFollowingOutput] = useState(true);
+  const [artifactsByTask, setArtifactsByTask] = useState<
+    Record<string, SessionArtifactItem[]>
+  >({});
   const latestTaskId = context.tasks.at(-1)?.taskId;
   const [observedState, setObservedState] = useState({
     taskId: latestTaskId,
@@ -658,57 +899,106 @@ export function A2AContextView({
     observedState.sourceUpdatedAt === context.updatedAt
       ? observedState.state
       : context.state;
+
+  const updateTaskArtifacts = useCallback(
+    (key: string, items: SessionArtifactItem[]) => {
+      setArtifactsByTask((current) => {
+        const previous = current[key] ?? [];
+        if (
+          previous.length === items.length &&
+          previous.every(
+            (item, idx) =>
+              item.id === items[idx]?.id &&
+              item.name === items[idx]?.name &&
+              item.url === items[idx]?.url &&
+              item.textContent === items[idx]?.textContent,
+          )
+        ) {
+          return current;
+        }
+        return { ...current, [key]: items };
+      });
+    },
+    [],
+  );
+
+  const orderedArtifacts = useMemo(
+    () =>
+      context.tasks.flatMap(
+        (task) => artifactsByTask[`${task.rootTaskId}:${task.taskId}`] ?? [],
+      ),
+    [context.tasks, artifactsByTask],
+  );
+
+  const notifyArtifacts = useEffectEvent((items: SessionArtifactItem[]) =>
+    onArtifactsChange?.(items),
+  );
+  useEffect(() => {
+    notifyArtifacts(orderedArtifacts);
+    return () => notifyArtifacts([]);
+  }, [orderedArtifacts]);
+
   return (
     <section
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={t("title")}
     >
-      <header className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-        <div className="min-w-0 flex-1">
-          <h2 className="break-words text-base font-semibold">
-            {context.peer.name}
-          </h2>
-          {context.title ? (
-            <p className="mt-1 break-words text-sm text-muted-foreground">
-              {context.title}
-            </p>
-          ) : null}
-          <p className="mt-2 text-xs text-muted-foreground">{t("readOnly")}</p>
-        </div>
-        <StatusBadge status={a2aStateKey(state)} />
-      </header>
       {unavailable ? (
         <p
           role="alert"
-          className="px-4 py-6 text-sm text-muted-foreground sm:px-6"
+          className="mx-auto w-full max-w-3xl px-4 py-6 text-sm text-muted-foreground sm:px-6"
         >
           {t("unavailable")}
         </p>
       ) : (
-        <MessageScroller
-          label={t("title")}
-          className="min-h-0 flex-1"
-          contentClassName="mx-auto w-full max-w-3xl space-y-8 px-4 pb-8 sm:px-6"
-        >
-          {context.tasks.map((task, index) => (
-            <A2AContextTask
-              key={`${task.rootTaskId}:${task.taskId}`}
-              slug={slug}
-              task={task}
-              index={index}
-              latest={task.taskId === latestTaskId}
-              initialState={context.state}
-              onState={(next) =>
-                setObservedState({
-                  taskId: latestTaskId,
-                  sourceUpdatedAt: context.updatedAt,
-                  state: next,
-                })
-              }
-              onUnavailable={() => setUnavailable(true)}
-            />
-          ))}
-        </MessageScroller>
+        <>
+          <MessageScroller
+            label={t("title")}
+            data-ui="work.transcript"
+            busy={!terminal(state)}
+            followOutput={followingOutput}
+            onFollowChange={setFollowingOutput}
+            navigation="rail"
+            labels={agentUi.scroller}
+            className="min-h-0 flex-1"
+          >
+            <MessageGroup
+              spacing="default"
+              className="mx-auto w-full max-w-3xl gap-6 px-4 py-8 sm:px-6"
+            >
+              {context.tasks.map((task, index) => (
+                <A2AContextTask
+                  key={`${task.rootTaskId}:${task.taskId}`}
+                  slug={slug}
+                  task={task}
+                  peerName={context.peer.name}
+                  fallbackAgentName={agentName}
+                  index={index}
+                  latest={task.taskId === latestTaskId}
+                  initialState={context.state}
+                  onState={(next) =>
+                    setObservedState({
+                      taskId: latestTaskId,
+                      sourceUpdatedAt: context.updatedAt,
+                      state: next,
+                    })
+                  }
+                  onUnavailable={() => setUnavailable(true)}
+                  onTaskArtifacts={updateTaskArtifacts}
+                />
+              ))}
+            </MessageGroup>
+          </MessageScroller>
+          <div className="pointer-events-none relative mx-auto w-full max-w-3xl shrink-0 px-4">
+            <div className="pointer-events-auto">
+              <ScrollToBottomButton
+                visible={!followingOutput && context.tasks.length > 0}
+                onClick={() => setFollowingOutput(true)}
+                label={work("scrollToBottom")}
+              />
+            </div>
+          </div>
+        </>
       )}
     </section>
   );

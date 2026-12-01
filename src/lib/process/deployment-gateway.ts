@@ -5,6 +5,7 @@ import { resolveRequestUser } from "@/lib/auth/request-user";
 import { db } from "@/lib/db";
 import { livePort } from "@/lib/process/supervisor";
 import { beginAgentConversationSandboxAccess } from "@/lib/sandboxes/activity";
+import { withSandboxResponseLifetime } from "@/lib/sandboxes/response-access";
 
 export async function resolveLiveDeployment(
   req: Request,
@@ -45,6 +46,7 @@ export async function resolveLiveDeployment(
 
 export async function withDeploymentSandboxAccess(
   sandboxId: string | undefined,
+  signal: AbortSignal,
   operation: () => Promise<Response>,
 ): Promise<Response> {
   if (!sandboxId) return operation();
@@ -57,39 +59,5 @@ export async function withDeploymentSandboxAccess(
       { status: 503 },
     );
   }
-  try {
-    const response = await operation();
-    if (!response.body) {
-      release();
-      return response;
-    }
-    const reader = response.body.getReader();
-    return new Response(
-      new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          try {
-            const next = await reader.read();
-            if (next.done) {
-              release();
-              controller.close();
-            } else controller.enqueue(next.value);
-          } catch (error) {
-            release();
-            controller.error(error);
-          }
-        },
-        async cancel(reason) {
-          try {
-            await reader.cancel(reason);
-          } finally {
-            release();
-          }
-        },
-      }),
-      response,
-    );
-  } catch (error) {
-    release();
-    throw error;
-  }
+  return withSandboxResponseLifetime(signal, release, operation);
 }

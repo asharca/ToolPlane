@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 import { logSystemEvent } from "@/lib/observability/system";
 
 import { DEFAULT_SANDBOX_IMAGE } from "./images";
+import { PI_PACKAGE_CAPTURE_IMAGE } from "@/lib/agents/pi-version";
 export { DEFAULT_SANDBOX_IMAGE } from "./images";
 
 /** Only new templates use this override; captured revision digests never change. */
@@ -49,21 +50,16 @@ export function sandboxSyncContainerName(sandboxId: string): string {
   return `${sandboxContainerName(sandboxId)}-sync`;
 }
 
-/** The uid:gid the sandbox's processes run as, so companions can share its files. */
-export async function dockerSandboxRuntimeUser(
-  sandboxId: string,
-): Promise<string> {
-  const user = (
-    await runDocker([
-      "exec",
-      sandboxContainerName(sandboxId),
-      "sh",
-      "-c",
-      'printf "%s:%s" "$(id -u)" "$(id -g)"',
-    ])
-  ).trim();
-  if (!/^\d+:\d+$/.test(user)) throw new Error("MCP_SANDBOX_UNAVAILABLE");
-  return user;
+/** Whether the Docker daemon has a runtime registered under this name. */
+export async function dockerRuntimeRegistered(name: string): Promise<boolean> {
+  const runtimes: unknown = JSON.parse(
+    await runDocker(["info", "--format", "{{json .Runtimes}}"]),
+  );
+  return (
+    typeof runtimes === "object" &&
+    runtimes !== null &&
+    Object.hasOwn(runtimes, name)
+  );
 }
 
 export function sandboxSnapshotVolumeName(snapshotId: string): string {
@@ -146,12 +142,13 @@ function runDocker(
   args: string[],
   timeoutMs = 30_000,
   maxOutputBytes = MAX_DOCKER_ERROR_BYTES,
+  stdin?: Uint8Array,
 ): Promise<string> {
   const cleanup =
     ["stop", "rm", "inspect"].includes(args[0]) ||
     (args[0] === "volume" && ["rm", "inspect"].includes(args[1]));
   return trackRuntimeOperation(
-    () => runDockerOwned(args, timeoutMs, maxOutputBytes),
+    () => runDockerOwned(args, timeoutMs, maxOutputBytes, stdin),
     cleanup,
   );
 }
@@ -159,12 +156,13 @@ function runDockerOwned(
   args: string[],
   timeoutMs = 30_000,
   maxOutputBytes = MAX_DOCKER_ERROR_BYTES,
+  stdin?: Uint8Array,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("docker", args, {
       env: dockerEnv(),
       ...(runtimeAbortSignal() ? { signal: runtimeAbortSignal() } : {}),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
@@ -176,6 +174,10 @@ function runDockerOwned(
       if (error) reject(error);
       else resolve(stdout);
     };
+    if (stdin) {
+      child.stdin?.on("error", (error) => finish(error));
+      child.stdin?.end(stdin);
+    }
     const timer = setTimeout(() => {
       markRuntimeUncertain("DOCKER_COMMAND_TIMEOUT");
       child.kill("SIGKILL");
@@ -195,7 +197,7 @@ function runDockerOwned(
       }
     });
     child.once("error", (error) => finish(error));
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) finish();
       else
         finish(
@@ -349,22 +351,30 @@ export async function readHistoricalSandboxVolume(
     operation: "list_dir" | "read_file" | "download_file";
     path: string;
     root?: "workspace";
+    /** Session subtree, or "" for a flat session; private runtime state stays hidden. */
+    sessionDirectory?: string;
   },
 ): Promise<unknown> {
+  if (input.sessionDirectory && !SESSION_DIRECTORY.test(input.sessionDirectory))
+    throw new Error("Invalid session workspace directory.");
   await assertDockerVolumeExists(volumeName);
   const script = `
 const fs = require('node:fs/promises');
 const path = require('node:path');
 (async () => {
   const input = JSON.parse(process.argv[1]);
-  const root = '/history' + (input.root ? '/workspace' : '');
+  const session = input.sessionDirectory !== undefined;
+  const root = path.join('/history', session ? input.sessionDirectory : (input.root ? 'workspace' : ''));
+  if (await fs.realpath(root) !== root) throw Error('Invalid root');
   const target = await fs.realpath(path.resolve(root, input.path || '.'));
   if (target !== root && !target.startsWith(root + '/')) throw Error('Invalid path');
+  const privatePath = name => name.startsWith('.toolplane');
+  if (session && path.relative(root, target).split(path.sep).some(privatePath)) throw Error('Invalid path');
   const stat = await fs.stat(target);
   let result;
   if (input.operation === 'list_dir') {
     if (!stat.isDirectory()) throw Error('Not a directory');
-    const names = await fs.readdir(target);
+    const names = (await fs.readdir(target)).filter(name => !session || !privatePath(name));
     const entries = await Promise.all(names.sort().map(async name => {
       const info = await fs.lstat(path.join(target, name));
       return { name, type: info.isDirectory() ? 'dir' : 'file', size: info.size };
@@ -490,19 +500,35 @@ export async function copyDockerVolume(
   if (copyError) throw copyError;
 }
 
-/** Publish a complete session subtree once; retries never merge into live files. */
+const SESSION_DIRECTORY =
+  /^conversations\/(?:conversation|context)-[a-f0-9]{64}$/;
+type SessionWorkspaceSource = {
+  volumeName: string;
+  checksum?: string;
+  sourceSandboxId?: string;
+  directory?: string;
+};
+
+/**
+ * Publish a complete session workspace once; retries never merge into live
+ * files. An empty directory publishes a flat session at the volume root.
+ */
 export async function initializeDockerSessionWorkspace(
   destinationVolume: string,
   directory: string,
-  source?: { volumeName: string; checksum: string; sourceSandboxId?: string },
+  source?: SessionWorkspaceSource,
 ): Promise<void> {
-  if (!/^conversations\/(?:conversation|context)-[a-f0-9]{64}$/.test(directory))
+  const flat = directory === "";
+  if (!flat && !SESSION_DIRECTORY.test(directory))
     throw new Error("Invalid session workspace directory.");
   await assertDockerVolumeExists(destinationVolume);
   if (source) {
     await assertDockerVolumeExists(source.volumeName);
     if (
-      !/^[a-f0-9]{64}$/.test(source.checksum) ||
+      (source.directory
+        ? flat || !SESSION_DIRECTORY.test(source.directory)
+        : !/^[a-f0-9]{64}$/.test(source.checksum ?? "")) ||
+      (flat && source.sourceSandboxId) ||
       source.volumeName === destinationVolume
     )
       throw new Error("Invalid session workspace source.");
@@ -510,12 +536,38 @@ export async function initializeDockerSessionWorkspace(
   const marker = JSON.stringify({
     schemaVersion: 1,
     sourceVolume: source?.volumeName ?? null,
+    sourceDirectory: source?.directory ?? null,
     checksum: source?.checksum ?? null,
     sourceSandboxId: source?.sourceSandboxId ?? null,
     legacyWorkspaceRoot: source?.sourceSandboxId ? "/workspace" : null,
   });
   const helperName = `toolplane-volume-copy-${randomUUID()}`;
-  const script = `set -euo pipefail
+  // The volume is unbound until the marker exists, so a failed flat attempt is discarded.
+  const flatScript = `set -euo pipefail
+marker="$2"
+checksum="$3"
+if test -e /to/.toolplane-session-init.json || test -L /to/.toolplane-session-init.json; then
+  test ! -L /to/.toolplane-session-init.json
+  test "$(cat /to/.toolplane-session-init.json)" = "$marker"
+  exit 0
+fi
+find /to -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+chmod 0777 /to
+if test -n "$checksum"; then
+  stage="$(mktemp -d /to/.toolplane-stage-XXXXXXXX)"
+  trap 'rm -rf -- "$stage"' EXIT
+  digest() { tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$1" -cf - . | sha256sum | cut -d ' ' -f 1; }
+  tar -C /from -cf - . | tar -C "$stage" -xpf -
+  test "$(digest "$stage")" = "$checksum"
+  # Template runtime state, logins and markers never enter a new session.
+  rm -rf -- "$stage/.toolplane" "$stage/.toolplane-session-init.json" "$stage/.toolplane-shared-migration.json"
+  find "$stage" -mindepth 1 -maxdepth 1 -exec mv -t /to -- {} +
+fi
+printf '%s' "$marker" > /to/.toolplane-session-init.json
+`;
+  const script = flat
+    ? flatScript
+    : `set -euo pipefail
 root="/to/$1"
 marker="$2"
 checksum="$3"
@@ -523,21 +575,23 @@ test ! -L /to/conversations
 mkdir -p /to/conversations
 if test -e "$root" || test -L "$root"; then
   test ! -L "$root"
-  test -f "$root/.toolplane-shared-migration.json"
-  test ! -L "$root/.toolplane-shared-migration.json"
-  test "$(cat "$root/.toolplane-shared-migration.json")" = "$marker"
+  test ! -L "$root/.toolplane-session-init.json"
+  test "$(cat "$root/.toolplane-session-init.json")" = "$marker"
   exit 0
 fi
 stage="$(mktemp -d /to/conversations/.migration-XXXXXXXX)"
 trap 'rm -rf -- "$stage"' EXIT
 chmod 0777 "$stage"
-if test -n "$checksum"; then
+if test -n "$4"; then
+  # The daemon mounts only this session's archive subtree at /from.
+  tar -C /from --exclude='./.toolplane-session-init.json' --exclude='./.toolplane/agent-home' --exclude='./.toolplane/environment' -cf - . | tar -C "$stage" -xpf -
+  if test -L "$stage/shared" && test "$(readlink -- "$stage/shared")" = /workspace/shared; then rm -- "$stage/shared"; fi
+elif test -n "$checksum"; then
   digest() { tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$1" -cf - . | sha256sum | cut -d ' ' -f 1; }
   test "$(digest /from)" = "$checksum"
   tar -C /from -cf - . | tar -C "$stage" -xpf -
   test "$(digest "$stage")" = "$checksum"
-fi
-find "$stage" -type l -print0 | while IFS= read -r -d '' link; do
+  find "$stage" -type l -print0 | while IFS= read -r -d '' link; do
   IFS= read -r -d '' target < <(readlink -z -- "$link")
   case "$target" in
     /workspace) target="/workspace/$1" ;;
@@ -545,13 +599,14 @@ find "$stage" -type l -print0 | while IFS= read -r -d '' link; do
     *) continue ;;
   esac
   ln -sfnT -- "$target" "$link"
-done
-mkdir -p /to/shared
-chmod 0777 /to/shared
-test -e "$stage/shared" || test -L "$stage/shared" || ln -s /workspace/shared "$stage/shared"
-test ! -e "$stage/.toolplane-shared-migration.json"
-test ! -L "$stage/.toolplane-shared-migration.json"
-printf '%s' "$marker" > "$stage/.toolplane-shared-migration.json"
+  done
+  if test -n "$5"; then
+    test ! -e "$stage/.toolplane-shared-migration.json" && test ! -L "$stage/.toolplane-shared-migration.json"
+    printf '%s' "$marker" > "$stage/.toolplane-shared-migration.json"
+  fi
+fi
+test ! -e "$stage/.toolplane-session-init.json" && test ! -L "$stage/.toolplane-session-init.json"
+printf '%s' "$marker" > "$stage/.toolplane-session-init.json"
 mv -T -- "$stage" "$root"
 `;
   let copyError: unknown;
@@ -586,7 +641,7 @@ mv -T -- "$stage" "$root"
         ...(source
           ? [
               "--mount",
-              `type=volume,src=${source.volumeName},dst=/from,readonly`,
+              `type=volume,src=${source.volumeName},dst=/from,readonly${source.directory ? `,volume-subpath=${source.directory}` : ""}`,
             ]
           : []),
         "--mount",
@@ -599,6 +654,8 @@ mv -T -- "$stage" "$root"
         directory,
         marker,
         source?.checksum ?? "",
+        source?.directory ?? "",
+        source?.sourceSandboxId ?? "",
       ],
       VOLUME_COPY_TIMEOUT_MS,
     );
@@ -617,66 +674,173 @@ mv -T -- "$stage" "$root"
   if (copyError) throw copyError;
 }
 
-/** Remove one fixed session namespace without following workspace symlinks. */
-export async function removeDockerSessionWorkspace(
-  volumeName: string,
-  directory: string,
-): Promise<void> {
-  if (!/^conversations\/(?:conversation|context)-[a-f0-9]{64}$/.test(directory))
-    throw new Error("Invalid session workspace directory.");
-  await assertDockerVolumeExists(volumeName);
-  const helperName = `toolplane-volume-copy-${randomUUID()}`;
-  let operationError: unknown;
-  try {
-    await runDocker(
+/** Fork sources mount here; a flat target already owns /workspace. */
+export const FORK_SOURCE_MOUNT = "/toolplane-fork-source";
+
+/** Run trusted SDK maintenance with only the selected session subdirectories mounted. */
+export async function runOfflinePiSession(input: {
+  source: {
+    sandboxId: string;
+    workspaceRoot: string;
+    mountAt?: typeof FORK_SOURCE_MOUNT;
+  };
+  target?: { sandboxId: string; workspaceRoot: string };
+  script: string;
+}) {
+  const mounts: string[] = [];
+  for (const [session, writable] of [
+    [input.source, false],
+    [input.target, true],
+  ] as const) {
+    if (!session) continue;
+    const directory = session.workspaceRoot.slice("/workspace/".length);
+    if (
+      session.workspaceRoot !== "/workspace" &&
+      (!session.workspaceRoot.startsWith("/workspace/") ||
+        !SESSION_DIRECTORY.test(directory))
+    )
+      throw new Error("Invalid session workspace directory.");
+    const volume = sandboxVolumeName(session.sandboxId);
+    await assertDockerVolumeExists(volume);
+    mounts.push(
+      "--mount",
       [
-        "run",
-        "--rm",
-        "--name",
-        helperName,
-        "--label",
-        "toolplane.volume-copy=true",
-        "--read-only",
-        "--network",
-        "none",
-        "--memory",
-        "128m",
-        "--cpus",
-        "0.25",
-        "--pids-limit",
-        "32",
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "DAC_OVERRIDE",
-        "--cap-add",
-        "FOWNER",
-        "--security-opt",
-        "no-new-privileges",
-        "--mount",
-        `type=volume,src=${volumeName},dst=/to`,
-        VOLUME_HELPER_IMAGE,
-        "sh",
-        "-c",
-        'set -eu; test ! -L /to/conversations; rm -rf -- "/to/$1"; test ! -e "/to/$1"; test ! -L "/to/$1"',
-        "toolplane-session-delete",
-        directory,
-      ],
-      VOLUME_COPY_TIMEOUT_MS,
-    );
-  } catch (error) {
-    operationError = error;
-  }
-  try {
-    await removeDockerVolumeCopyHelper(helperName);
-  } catch (cleanupError) {
-    throw new DockerVolumeCopyCleanupError(
-      operationError ? [operationError, cleanupError] : [cleanupError],
-      "Session workspace deletion helper could not be removed.",
-      helperName,
+        "type=volume",
+        `src=${volume}`,
+        `dst=${"mountAt" in session && session.mountAt ? session.mountAt : session.workspaceRoot}`,
+        ...(directory ? [`volume-subpath=${directory}`] : []),
+        ...(writable ? [] : ["readonly"]),
+      ].join(","),
     );
   }
-  if (operationError) throw operationError;
+  return runDocker(
+    [
+      "run",
+      "--rm",
+      "-i",
+      "--runtime",
+      "runsc",
+      "--read-only",
+      "--network",
+      "none",
+      "--user",
+      "0:0",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "DAC_OVERRIDE",
+      "--security-opt",
+      "no-new-privileges",
+      "--memory",
+      "512m",
+      "--pids-limit",
+      "4096",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev,size=128m",
+      ...mounts,
+      "--entrypoint",
+      "node",
+      PI_PACKAGE_CAPTURE_IMAGE,
+      "--input-type=module",
+      "-",
+    ],
+    VOLUME_COPY_TIMEOUT_MS,
+    12 * 1024 * 1024,
+    Buffer.from(input.script),
+  );
+}
+
+/** Only Pi's persisted session trees and pointers survive workspace expiry. */
+async function piCheckpointCommand(
+  volumeName: string,
+  stateRoot: string,
+  archive?: Uint8Array,
+) {
+  await assertDockerVolumeExists(volumeName);
+  if (
+    !/^\/workspace(?:\/conversations\/(?:conversation|context)-[a-f0-9]{64})?\/\.toolplane\/runtimes\/pi-sdk\/agents\/[A-Za-z0-9_.-]+$/.test(
+      stateRoot,
+    ) ||
+    stateRoot.endsWith("/..")
+  )
+    throw new Error("Invalid Pi session state root.");
+  const directory = `${stateRoot}/sessions`;
+  const script = archive
+    ? `set -euo pipefail
+       test "$(realpath -m -- "$1")" = "$1"
+       mkdir -p -- "$(dirname "$1")"
+       stage="$(mktemp -d "$(dirname "$1")/.restore-XXXXXXXX")"
+       trap 'rm -rf -- "$stage"' EXIT
+       tar -C "$stage" -xzf -
+       rm -rf -- "$1"
+       mv -T -- "$stage" "$1"
+       parent="$(dirname "$1")"
+       while test "$parent" != "${stateRoot.split("/.toolplane/")[0]}"; do
+         chown --reference="$1" -- "$parent"
+         parent="$(dirname "$parent")"
+       done`
+    : `set -euo pipefail
+       test "$(realpath -m -- "$1")" = "$1"
+       if test -d "$1"; then
+         cd -- "$1"
+         test -z "$(find . ! -type d ! -type f -print -quit)" || exit 1
+         tar -czf - .
+       else
+         tar -czf - -T /dev/null
+       fi | base64 -w0
+       printf ':end'`;
+  return runDocker(
+    [
+      "run",
+      "--rm",
+      ...(archive ? ["-i"] : []),
+      "--runtime",
+      "runsc",
+      "--read-only",
+      "--network",
+      "none",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "DAC_OVERRIDE",
+      ...(archive ? ["--cap-add", "CHOWN", "--cap-add", "FOWNER"] : []),
+      "--memory",
+      "256m",
+      "--pids-limit",
+      "4096",
+      "--security-opt",
+      "no-new-privileges",
+      "--mount",
+      `type=volume,src=${volumeName},dst=/workspace${archive ? "" : ",readonly"}`,
+      "debian:bookworm-slim",
+      "bash",
+      "-c",
+      script,
+      "toolplane-pi-checkpoint",
+      directory,
+    ],
+    VOLUME_COPY_TIMEOUT_MS,
+    96 * 1024 * 1024,
+    archive,
+  );
+}
+
+export async function capturePiSessionState(
+  volumeName: string,
+  stateRoot: string,
+) {
+  const encoded = await piCheckpointCommand(volumeName, stateRoot);
+  if (!encoded.endsWith(":end"))
+    throw new Error("Pi session checkpoint exceeds storage limit.");
+  return Buffer.from(encoded.slice(0, -4), "base64");
+}
+
+export async function restorePiSessionState(
+  volumeName: string,
+  stateRoot: string,
+  archive: Uint8Array,
+) {
+  await piCheckpointCommand(volumeName, stateRoot, archive);
 }
 
 export async function removeDockerVolumeCopyHelper(

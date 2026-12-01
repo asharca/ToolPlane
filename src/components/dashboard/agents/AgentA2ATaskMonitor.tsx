@@ -473,6 +473,7 @@ export function AgentA2ATaskMonitor({
               showStatus={false}
               paused={!automatic}
               showActivities={false}
+              showTodos={!output?.todos?.length}
               active={!terminal(selected.status?.state ?? "")}
             />
             <A2ATaskConversation
@@ -510,6 +511,21 @@ export function AgentA2ATaskMonitor({
                 description: null,
                 parts: (artifact.parts ?? []) as JsonValue[],
               }))}
+              liveContent={
+                output &&
+                !accessRevoked &&
+                (!outputTextPersisted ||
+                  output.activities.length > 0 ||
+                  Boolean(output.todos?.length) ||
+                  output.active) ? (
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <LiveOutputView
+                      output={output}
+                      hideText={outputTextPersisted}
+                    />
+                  </div>
+                ) : null
+              }
               participants={participants}
               renderParts={(parts, name, id) => (
                 <A2AArtifactParts
@@ -522,10 +538,12 @@ export function AgentA2ATaskMonitor({
             />
           </section>
         ) : null}
-        {output &&
+        {!selected &&
+        output &&
         !accessRevoked &&
         (!outputTextPersisted ||
           output.activities.length > 0 ||
+          Boolean(output.todos?.length) ||
           output.active) ? (
           <div className="rounded-lg border border-border bg-muted/30 p-3">
             <LiveOutputView output={output} hideText={outputTextPersisted} />

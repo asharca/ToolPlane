@@ -332,7 +332,7 @@ export async function mutateWorkConversationTree(input: {
           agentRevisionId: scope.agentRevisionId,
           legacyRevisionUnresolved: false,
           conversationId: conversation.id,
-          sandboxId: current.sandboxId,
+          sandboxId: null,
           a2aActorId: input.actorId,
           title: current.title,
           task: current.task,
@@ -389,13 +389,6 @@ export async function mutateWorkConversationTree(input: {
           workspaceId: input.workspaceId,
           agentId: input.agentId,
           conversationId: createdConversationId,
-        });
-        await db.conversation.deleteMany({
-          where: {
-            id: createdConversationId,
-            agentId: input.agentId,
-            agent: { workspaceId: input.workspaceId },
-          },
         });
       } catch (cleanupError) {
         logSystemEvent("agents.conversation.branch_cleanup_failed", {

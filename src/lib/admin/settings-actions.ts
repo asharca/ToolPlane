@@ -18,8 +18,13 @@ import {
   MAX_TOTAL_AGENT_CONCURRENCY,
   resetAgentConcurrencySettings,
   resetAgentSandboxAutoStopSettings,
+  resetSandboxResourceSettings,
+  isValidSandboxResources,
+  MAX_SANDBOX_CPUS,
+  MAX_SANDBOX_MEMORY_GIB,
   updateAgentConcurrencySettings,
   updateAgentSandboxAutoStopSettings,
+  updateSandboxResourceSettings,
   isValidMcpStartupTimeouts,
   MAX_MCP_STARTUP_TIMEOUT_MS,
   MIN_MCP_STARTUP_TIMEOUT_MS,
@@ -28,6 +33,9 @@ import {
   updateMcpStartupTimeoutSettings,
   updatePrivateHostsSettings,
   updateSkillImportSettings,
+  parseAgentComputerDefaults,
+  resetAgentComputerDefaults,
+  updateAgentComputerDefaults,
 } from "@/lib/admin/settings";
 import { parseRemoteMcpPrivateHosts } from "../../../scripts/remote-mcp-private-hosts.mjs";
 import {
@@ -100,6 +108,72 @@ export async function updateAgentSandboxAutoStopSettingsAction(
     }
   } catch (error) {
     logSystemEvent("admin.settings.sandbox_auto_stop_failed", {
+      error,
+      actorId: admin.id,
+    });
+    return { error: t("errorActionFailed") };
+  }
+  revalidatePath("/admin/settings");
+  return { ok: true };
+}
+
+export async function updateSandboxResourcesSettingsAction(
+  _prev: AdminSettingsActionState,
+  formData: FormData,
+): Promise<AdminSettingsActionState> {
+  const admin = await actionScope({ admin: true });
+  const t = await getTranslations("admin");
+  try {
+    if (formData.get("intent") === "reset") {
+      await resetSandboxResourceSettings(admin.id);
+    } else {
+      const cpus = parseWholeNumber(formData, "sandboxCpus");
+      const memoryGiB = parseWholeNumber(formData, "sandboxMemoryGiB");
+      if (
+        cpus === null ||
+        memoryGiB === null ||
+        !isValidSandboxResources(cpus, memoryGiB)
+      )
+        return {
+          error: t("errorSandboxResources", {
+            cpus: MAX_SANDBOX_CPUS,
+            memory: MAX_SANDBOX_MEMORY_GIB,
+          }),
+        };
+      await updateSandboxResourceSettings(cpus, memoryGiB, admin.id);
+    }
+  } catch (error) {
+    logSystemEvent("admin.settings.sandbox_resources_failed", {
+      error,
+      actorId: admin.id,
+    });
+    return { error: t("errorActionFailed") };
+  }
+  revalidatePath("/admin/settings");
+  return { ok: true };
+}
+
+export async function updateAgentComputerDefaultsSettingsAction(
+  _prev: AdminSettingsActionState,
+  formData: FormData,
+): Promise<AdminSettingsActionState> {
+  const admin = await actionScope({ admin: true });
+  const t = await getTranslations("admin");
+  try {
+    if (formData.get("intent") === "reset") {
+      await resetAgentComputerDefaults(admin.id);
+    } else {
+      const spec = parseAgentComputerDefaults({
+        cpus: parseWholeNumber(formData, "cpus"),
+        memoryGiB: parseWholeNumber(formData, "memoryGiB"),
+        diskGiB: parseWholeNumber(formData, "diskGiB"),
+        templates: formData.getAll("template").map(String),
+      });
+      if (!spec) return { error: t("errorAgentComputerDefaults") };
+      await updateAgentComputerDefaults(spec, admin.id);
+    }
+  } catch (error) {
+    logSystemEvent("admin.settings.agent_computer_defaults_failed", {
       error,
       actorId: admin.id,
     });

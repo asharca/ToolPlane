@@ -41,14 +41,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import {
-  Alert,
-  AlertAction,
-  AlertContent,
-  AlertDescription,
-  AlertIcon,
-} from "@/components/motion/alert";
 import { Button } from "@/components/motion/button";
+import {
+  ConversationErrorCard,
+  conversationErrorActionClassName,
+} from "@/components/dashboard/ConversationErrorCard";
 import {
   ConversationMessageShell,
   conversationUserBubbleClassName,
@@ -1484,77 +1481,55 @@ export function AssistantConversation({
         })}
       </MessageScroller>
       {error && (
-        <Alert
-          variant="destructive"
+        <ConversationErrorCard
           className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl"
+          actions={
+            error === STORAGE_QUOTA_EXCEEDED ? <ManageFilesButton /> : undefined
+          }
         >
-          <AlertIcon />
-          <AlertContent>
-            <AlertDescription>
-              {error === "runtime_not_ready"
-                ? t("runtimeNotReady")
-                : error === STORAGE_QUOTA_EXCEEDED
-                  ? composerT("attachmentStorageQuotaExceeded")
-                  : t.has(`modelErrors.${error}`)
-                    ? t(`modelErrors.${error}`)
-                    : error}
-            </AlertDescription>
-          </AlertContent>
-          {error === STORAGE_QUOTA_EXCEEDED ? (
-            <AlertAction>
-              <ManageFilesButton />
-            </AlertAction>
-          ) : null}
-        </Alert>
+          {error === "runtime_not_ready"
+            ? t("runtimeNotReady")
+            : error === STORAGE_QUOTA_EXCEEDED
+              ? composerT("attachmentStorageQuotaExceeded")
+              : t.has(`modelErrors.${error}`)
+                ? t(`modelErrors.${error}`)
+                : error}
+        </ConversationErrorCard>
       )}
       {snapshot?.error && (
-        <Alert
-          variant="destructive"
+        <ConversationErrorCard
           className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl"
-        >
-          <AlertIcon />
-          <AlertContent>
-            <AlertDescription>
-              {(() => {
-                const code =
-                  CHAT_RUN_FAILURE_BY_TEXT[snapshot.error] ?? snapshot.error;
-                return t.has(`runFailures.${code}`)
-                  ? t(`runFailures.${code}`)
-                  : snapshot.error;
-              })()}
-            </AlertDescription>
-          </AlertContent>
-          {!readOnly &&
-          !running &&
-          snapshot.phase !== "execution_unknown" &&
-          lastReceiptMessageId ? (
-            <AlertAction>
-              <Button
+          actions={
+            !readOnly &&
+            !running &&
+            snapshot.phase !== "execution_unknown" &&
+            lastReceiptMessageId ? (
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 rounded-lg text-xs"
+                className={conversationErrorActionClassName}
                 onClick={() => void regenerate(lastReceiptMessageId)}
               >
                 {composerT("retryResponse")}
-              </Button>
-            </AlertAction>
-          ) : null}
-        </Alert>
+              </button>
+            ) : undefined
+          }
+        >
+          {(() => {
+            const code =
+              CHAT_RUN_FAILURE_BY_TEXT[snapshot.error] ?? snapshot.error;
+            return t.has(`runFailures.${code}`)
+              ? t(`runFailures.${code}`)
+              : snapshot.error;
+          })()}
+        </ConversationErrorCard>
       )}
       {snapshot?.phase === "execution_unknown" &&
         !snapshot.confirmations.some(
           (item) => item.status === "execution_unknown",
         ) && (
-          <Alert
-            variant="destructive"
-            className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl"
-          >
-            <AlertIcon />
-            <AlertContent>
-              <AlertDescription>{t("unknownOutcome")}</AlertDescription>
-            </AlertContent>
-          </Alert>
+          <ConversationErrorCard className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
+            {t("unknownOutcome")}
+          </ConversationErrorCard>
         )}
       <div
         ref={composerRef}

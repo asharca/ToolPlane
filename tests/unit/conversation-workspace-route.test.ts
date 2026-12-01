@@ -12,6 +12,8 @@ const m = vi.hoisted(() => ({
   begin: vi.fn(),
   release: vi.fn(),
   readHistorical: vi.fn(),
+  ensure: vi.fn(),
+  canOperate: vi.fn(),
 }));
 vi.mock("@/lib/observability/http", () => ({
   withRequestLogging: (_path: string, fn: unknown) => fn,
@@ -34,7 +36,13 @@ vi.mock("@/lib/sandboxes/runtime", async (importOriginal) => ({
 vi.mock("@/lib/agents/conversation-sandbox", () => ({
   findAgentConversationSandbox: m.mapping,
   beginAgentConversationSandboxAccess: m.begin,
+  ensureAgentConversationSandbox: m.ensure,
 }));
+vi.mock("@/lib/runtime/ownership-state", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runtimeCanOperate: m.canOperate,
+}));
+vi.mock("@/lib/observability/system", () => ({ logSystemEvent: vi.fn() }));
 import {
   GET,
   POST,
@@ -106,6 +114,8 @@ beforeEach(() => {
     workspaceRoot: "/workspace",
   });
   m.port.mockReturnValue(4312);
+  m.canOperate.mockReturnValue(true);
+  m.ensure.mockResolvedValue({});
   m.begin.mockReturnValue(m.release);
 });
 const context = (path = ["rpc"]) => ({
@@ -183,6 +193,55 @@ describe("conversation workspace authorization and activity", () => {
     expect(m.port).not.toHaveBeenCalled();
     expect(m.begin).not.toHaveBeenCalled();
   });
+  it("reads only the archived conversation directory and rejects writes and terminals for a still-executable revision", async () => {
+    const owner = await m.agent();
+    m.agent.mockResolvedValue({
+      ...owner,
+      conversations: [
+        {
+          ...session,
+          sandbox: {
+            id: "archive",
+            kind: "docker",
+            config: { scope: "agent", readOnly: true, migrationArchive: true },
+            deployment: { installCfg: { volumeName: "archive-volume" } },
+          },
+        },
+      ],
+    });
+    const call = (name: string) =>
+      POST(
+        new Request("http://localhost/rpc", {
+          method: "POST",
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name, arguments: { path: "notes.txt" } },
+          }),
+        }),
+        context(),
+      );
+    expect((await call("read_file")).status).toBe(200);
+    expect(m.readHistorical).toHaveBeenCalledWith(
+      "archive-volume",
+      expect.objectContaining({
+        sessionDirectory: expect.stringMatching(
+          /^conversations\/conversation-[a-f0-9]{64}$/,
+        ),
+      }),
+    );
+    expect((await call("write_file")).status).toBe(410);
+    expect(
+      (
+        await GET(
+          new Request("http://localhost/terminal"),
+          context(["terminal"]),
+        )
+      ).status,
+    ).toBe(410);
+    expect(m.port).not.toHaveBeenCalled();
+  });
   it.each(["pi", "omp"])(
     "rejects historical %s terminals and mutations without opening a bridge",
     async (runtimeKind) => {
@@ -256,6 +315,30 @@ describe("conversation workspace authorization and activity", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("closes the upstream terminal and revocation timer on request abort during a pending read", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const request = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))),
+    );
+    try {
+      const response = await GET(
+        new Request("http://localhost/stream", { signal: request.signal }),
+        context(["terminal", "session", "stream"]),
+      );
+      const pending = response.body?.getReader().read();
+      request.abort();
+      expect(m.release).toHaveBeenCalledOnce();
+      await expect(pending).resolves.toMatchObject({ done: true });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
   it.each([
     "membership",
     "credential",
@@ -306,4 +389,24 @@ describe("conversation workspace authorization and activity", () => {
       }
     },
   );
+  it("wakes only an authorized session's own sandbox, reporting a fixed code on failure", async () => {
+    const wake = () =>
+      POST(
+        new Request("http://localhost/wake", { method: "POST" }),
+        context(["wake"]),
+      );
+    m.agent.mockResolvedValueOnce(null);
+    expect((await wake()).status).toBe(404);
+    expect(m.ensure).not.toHaveBeenCalled();
+    expect((await wake()).status).toBe(200);
+    expect(m.ensure).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      agentId: "agent",
+      conversationId: "conversation",
+    });
+    m.ensure.mockRejectedValueOnce(new Error("raw docker failure"));
+    const failed = await wake();
+    expect(failed.status).toBe(409);
+    expect(await failed.json()).toEqual({ error: "SANDBOX_WAKE_FAILED" });
+  });
 });

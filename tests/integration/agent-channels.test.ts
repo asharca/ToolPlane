@@ -1041,7 +1041,7 @@ describe("workspace channels", () => {
       action: "create",
       platform: "weixin",
       name: "WeChat sandbox",
-      sandboxId: source.id,
+      agentId: source.agent.id,
       credentials: {
         WEIXIN_TOKEN: "wechat-private-token",
         WEIXIN_ACCOUNT_ID: "wechat-account",
@@ -1057,17 +1057,10 @@ describe("workspace channels", () => {
       agentId: source.agent.id,
     });
     const listing = await GET(
-      new Request(`http://localhost?sandboxId=${target.id}`),
+      new Request(`http://localhost?agentId=${target.agent.id}`),
       { params: Promise.resolve({ slug: workspace.slug }) },
     );
     expect((await listing.json()).connections).toEqual([]);
-    expect(
-      (
-        await GET(new Request(`http://localhost?sandboxId=${foreign.id}`), {
-          params: Promise.resolve({ slug: workspace.slug }),
-        })
-      ).status,
-    ).toBe(404);
     expect(
       (
         await command({
@@ -1258,10 +1251,20 @@ describe("workspace channels", () => {
   });
 
   it("creates a draft, binds and edits it without returning secrets, and keeps workspace boundaries", async () => {
+    expect(
+      (
+        await command({
+          action: "create",
+          platform: "discord",
+          name: "Unbound",
+        })
+      ).status,
+    ).toBe(400);
     const created = await command({
       action: "create",
       platform: "discord",
       name: "Support",
+      agentId,
     });
     expect(created.status).toBe(200);
     const data = await created.json();
@@ -1270,7 +1273,7 @@ describe("workspace channels", () => {
       data.connections.find(
         (connection: { id: string }) => connection.id === connectionId,
       ),
-    ).toMatchObject({ agentId: null, status: "setup_required" });
+    ).toMatchObject({ agentId, status: "setup_required" });
     expect(JSON.stringify(data)).not.toMatch(
       /inboundToken|credentials"|workspaceId|runnerPid/,
     );
@@ -1368,6 +1371,7 @@ describe("workspace channels", () => {
         action: "create",
         platform: "feishu",
         name: "Feishu QR",
+        agentId,
         credentials: { FEISHU_DOMAIN: "lark" },
       })
     ).json();

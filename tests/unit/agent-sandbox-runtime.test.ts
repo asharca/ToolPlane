@@ -35,40 +35,61 @@ import {
 import {
   agentSessionWorkspaceRoot,
   agentSessionWorkingDirectory,
+  newSessionWorkspaceIsFlat,
 } from "@/lib/agents/session-paths";
 
 describe("sandbox Agent runtime helpers", () => {
-  it("isolates conversation cwd, writable state and revision resources while retaining one fixed installation", () => {
+  it("resolves native paths inside the session volume and pins revision resources", () => {
     const first = { conversationId: "session/a" };
     const second = { conversationId: "session_a" };
-    const firstRoot = agentSessionWorkspaceRoot(first);
-    const secondRoot = agentSessionWorkspaceRoot(second);
+    const firstRoot = agentSessionWorkspaceRoot(first, false);
+    const secondRoot = agentSessionWorkspaceRoot(second, false);
     expect(firstRoot).not.toBe(secondRoot);
     expect(firstRoot).toMatch(
       /^\/workspace\/conversations\/conversation-[a-f0-9]{64}$/,
     );
     expect(
-      agentSessionWorkspaceRoot({ a2aContextId: first.conversationId }),
+      agentSessionWorkspaceRoot({ a2aContextId: first.conversationId }, false),
     ).not.toBe(firstRoot);
     expect(
-      agentSessionWorkspaceRoot({ ...first, a2aContextId: "context" }),
+      agentSessionWorkspaceRoot({ ...first, a2aContextId: "context" }, false),
     ).toBe(firstRoot);
-    expect(agentSessionWorkingDirectory(first)).toBe(firstRoot);
+    expect(agentSessionWorkingDirectory(firstRoot)).toBe(firstRoot);
     expect(
-      agentSessionWorkingDirectory(first, "/workspace/project/../src"),
+      agentSessionWorkingDirectory(firstRoot, "/workspace/project/../src"),
     ).toBe(`${firstRoot}/src`);
-    expect(agentSessionWorkingDirectory(first, `${firstRoot}/src`)).toBe(
+    expect(agentSessionWorkingDirectory(firstRoot, `${firstRoot}/src`)).toBe(
       `${firstRoot}/src`,
     );
-    expect(() => agentSessionWorkingDirectory(first, "../../etc")).toThrow(
+    expect(() => agentSessionWorkingDirectory(firstRoot, "../../etc")).toThrow(
       /session workspace/,
     );
-    expect(() => agentSessionWorkingDirectory(first, secondRoot)).toThrow(
+    expect(() => agentSessionWorkingDirectory(firstRoot, secondRoot)).toThrow(
       /session workspace/,
     );
     expect(() =>
-      agentSessionWorkingDirectory(first, `${firstRoot}/../other`),
+      agentSessionWorkingDirectory(firstRoot, `${firstRoot}/../other`),
     ).toThrow(/session workspace/);
+    // A new session owns the whole volume; earlier sessions keep their paths.
+    expect(agentSessionWorkspaceRoot(first, true)).toBe("/workspace");
+    expect(agentSessionWorkingDirectory("/workspace", "src/../app")).toBe(
+      "/workspace/app",
+    );
+    expect(() => agentSessionWorkingDirectory("/workspace", "/etc")).toThrow(
+      /session workspace/,
+    );
+    expect(
+      newSessionWorkspaceIsFlat({ hasSandbox: false, checkpoint: null }),
+    ).toBe(true);
+    expect(
+      newSessionWorkspaceIsFlat({
+        hasSandbox: false,
+        checkpoint: { flatWorkspace: false },
+      }),
+    ).toBe(false);
+    expect(
+      newSessionWorkspaceIsFlat({ hasSandbox: true, checkpoint: null }),
+    ).toBe(false);
     expect(sandboxRuntimeStateRoot("pi-sdk", "agent", firstRoot)).not.toBe(
       sandboxRuntimeStateRoot("pi-sdk", "agent", secondRoot),
     );
@@ -93,16 +114,22 @@ describe("sandbox Agent runtime helpers", () => {
       },
     ];
     expect(
-      buildSandboxTranscript(attachment("/workspace/uploads/input.txt"), first),
+      buildSandboxTranscript(
+        attachment("/workspace/uploads/input.txt"),
+        firstRoot,
+      ),
     ).toContain(`${firstRoot}/uploads/input.txt`);
     expect(
       buildSandboxTranscript(
         attachment(`${firstRoot}/uploads/input.txt`),
-        first,
+        firstRoot,
       ),
     ).toContain(`${firstRoot}/uploads/input.txt`);
     expect(
-      buildSandboxTranscript(attachment(`${secondRoot}/private.txt`), first),
+      buildSandboxTranscript(
+        attachment(`${secondRoot}/private.txt`),
+        firstRoot,
+      ),
     ).not.toContain(secondRoot);
   });
   it("batches exact host bytes with private permissions and rewrites every declared source", async () => {

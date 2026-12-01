@@ -50,9 +50,14 @@ async function main() {
         members: { create: { userId: user.id, role: "owner" } },
       },
     });
-    if (workspace.ownerId !== user.id) {
+    const [lockedWorkspace] = await tx.$queryRaw<{ ownerId: string }[]>`
+      SELECT "ownerId" FROM "Workspace" WHERE "id" = ${workspace.id} FOR UPDATE`;
+    if (lockedWorkspace?.ownerId !== user.id) {
       throw new Error("The smoke workspace belongs to another account.");
     }
+    const [admin] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "User" WHERE "id" = ${user.id} AND "role" = 'admin' FOR SHARE`;
+    if (!admin) throw new Error("The smoke seed requires an admin owner.");
     for (const draft of drafts) {
       const agent = await tx.agent.upsert({
         where: {

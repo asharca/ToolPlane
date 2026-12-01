@@ -12,10 +12,6 @@ import {
   resolveDockerImageDigest,
   digestDockerVolume,
 } from "@/lib/sandboxes/runtime";
-import {
-  DESKTOP_SANDBOX_RESOURCE_LIMITS,
-  desktopSandboxImage,
-} from "@/lib/sandboxes/desktop";
 import { AGENT_PI_PACKAGES_INCLUDE } from "./pi-package-includes";
 import {
   AgentRevisionConfigSchema,
@@ -34,7 +30,10 @@ import { assertAgentEnvironmentCredentialReferences } from "./environment-creden
 import { assertAgentPluginEnvReady } from "@/lib/plugins/env-store";
 import { preflightPiSdkCapabilities } from "./sandbox-runtime";
 import { nativePiMcpToolName } from "./sandbox-runtime/mcp-extension";
-import { MCP_RESULT_TO_FILE_TOOL } from "./native-tools";
+import {
+  MCP_RESULT_TO_FILE_TOOL,
+  SANDBOX_FILE_TRANSFER_TOOL,
+} from "./native-tools";
 import {
   mcpDefinitionChecksum,
   prepareSessionMcpDefinition,
@@ -259,10 +258,6 @@ export async function captureAgentRevisionConfig(
           network: template.network,
           piVersion: PI_SDK_VERSION,
           initialSnapshot: null,
-          resourceLimits:
-            template.image === desktopSandboxImage()
-              ? DESKTOP_SANDBOX_RESOURCE_LIMITS
-              : { memoryBytes: 536870912, cpus: 1, pidsLimit: 128 },
           credentialReferences: [],
         }
       : null);
@@ -325,10 +320,11 @@ export async function captureAgentRevisionConfig(
     optionalBuiltinTools: agent.optionalBuiltinTools,
     sandboxTemplateId: template?.id ?? null,
     environment: frozenEnvironment,
-    externalSandboxes: agent.externalSandboxes.map(({ sandboxId, access }) => ({
-      sandboxId,
-      access,
-    })),
+    // The dedicated computer follows the live switch, never a revision pin.
+    externalSandboxes: agent.externalSandboxes.flatMap(
+      ({ sandboxId, access }) =>
+        sandboxId === agent.computerSandboxId ? [] : [{ sandboxId, access }],
+    ),
     // Dynamic native roles and platform A2A use no hand-authored definition pins.
     subagents: [],
     subagentMode: agent.subagentMode,
@@ -687,7 +683,8 @@ function revisionCapabilities(
         nativePiMcpToolName(serverIndex, toolIndex, tool.name),
       );
   });
-  if (nativeToolNames.length) nativeToolNames.push(MCP_RESULT_TO_FILE_TOOL);
+  if (nativeToolNames.length || config.externalSandboxes.length)
+    nativeToolNames.push(MCP_RESULT_TO_FILE_TOOL);
   // Session servers: MCP grants, then external sandboxes, then the task server.
   for (const [index, entry] of config.externalSandboxes.entries())
     nativeToolNames.push(
@@ -707,6 +704,8 @@ function revisionCapabilities(
       ),
     ),
   );
+  if (config.externalSandboxes.length)
+    nativeToolNames.push(SANDBOX_FILE_TRANSFER_TOOL);
   return {
     optionalBuiltinTools: config.optionalBuiltinTools,
     piPackages: authorized.resolvedPackages,
@@ -767,6 +766,16 @@ async function preparePublication(
     // Legacy pins run on the installed SDK, so republished configs record it.
     config.environment.piVersion = PI_SDK_VERSION;
   }
+  // The dedicated computer follows the live switch; new revisions never pin it.
+  const owner = await tx.agent.findFirst({
+    where: { id: agentId, workspaceId },
+    select: { computerSandboxId: true },
+  });
+  const computerIds = [config.computerSandboxId, owner?.computerSandboxId];
+  delete config.computerSandboxId;
+  config.externalSandboxes = config.externalSandboxes.filter(
+    (entry) => !computerIds.includes(entry.sandboxId),
+  );
   if (input.expectedRevisionId && !input.purpose) {
     const existing = await tx.agentRevision.findFirst({
       where: { id: input.expectedRevisionId, agentId, agent: { workspaceId } },
@@ -977,6 +986,7 @@ export async function refreshAgentRevisionMcpGrants(
         ]
       : [];
   });
+  // Publication drops the historical computer pin; it follows the live switch.
   return publishAgentRevision(workspaceId, agentId, {
     expectedRevisionId: current.id,
     config: { ...applied, mcpGrants, externalSandboxes },

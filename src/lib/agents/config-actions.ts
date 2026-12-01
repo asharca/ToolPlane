@@ -1,6 +1,7 @@
 "use server";
 import { workspaceScopeWhere } from "@/lib/workspace/scope";
 import { actionScope } from "@/lib/workspace/action-scope";
+import { AgentQuotaExceededError } from "@/lib/workspace/quotas";
 import { ToolApprovalPolicySchema } from "./tool-approval-policy";
 import { z } from "zod";
 import type {
@@ -38,6 +39,7 @@ import { db } from "@/lib/db";
 import { McpPinningError } from "@/lib/process/mcp-pinning";
 import { McpRecipePinError } from "@/lib/process/mcp-definition";
 import { deleteManagedAgent } from "@/lib/agents/deletion";
+import { AgentDesktopError, environmentWithDesktop } from "./desktop";
 import {
   AgentAdvisorSchema,
   AgentEnvironmentSnapshotSchema,
@@ -333,6 +335,7 @@ export async function createAgentAction(
     );
     agentId = agent.id;
   } catch (error) {
+    if (error instanceof AgentQuotaExceededError) return { error: error.code };
     return { error: resourceReviewError(error) };
   }
   revalidatePath(`/app/${slug}/agents`);
@@ -403,6 +406,7 @@ export async function cloneAgentAction(
       cloneOptionsFromFormData(formData),
     );
   } catch (error) {
+    if (error instanceof AgentQuotaExceededError) return { error: error.code };
     if (error instanceof McpPinningError) return { error: error.code };
     if (error instanceof AgentConfigurationError)
       return { error: resourceReviewError(error) };
@@ -661,9 +665,10 @@ export async function prepareAgentRevisionAction(formData: FormData) {
     typeof rawEnvironment === "string" && rawEnvironment
       ? AgentEnvironmentSnapshotSchema.parse(JSON.parse(rawEnvironment))
       : undefined;
+  const desktop = formData.get("desktop");
   try {
     await prepareAgentRevisionMcpDeployments(ctx.ws.id, agentId);
-    return await db.$transaction(
+    const prepared = await db.$transaction(
       async (tx) => {
         const agent = await tx.agent.findFirstOrThrow({
           where: { id: agentId, workspaceId: ctx.ws.id },
@@ -684,17 +689,29 @@ export async function prepareAgentRevisionAction(formData: FormData) {
           agentId,
           environment,
         );
-        // Flight text chunks decode a leading BOM; JSON keeps it inside the payload.
-        return {
-          expectedRevisionId: current?.id ?? null,
-          configJson: JSON.stringify(config),
-        };
+        return { expectedRevisionId: current?.id ?? null, config };
       },
       { timeout: 120_000 },
     );
+    const config =
+      desktop === "on" || desktop === "off"
+        ? {
+            ...prepared.config,
+            environment: await environmentWithDesktop(
+              prepared.config.environment,
+              desktop === "on",
+            ),
+          }
+        : prepared.config;
+    // Flight text chunks decode a leading BOM; JSON keeps it inside the payload.
+    return {
+      expectedRevisionId: prepared.expectedRevisionId,
+      configJson: JSON.stringify(config),
+    };
   } catch (error) {
     if (error instanceof McpRecipePinError || error instanceof McpPinningError)
       return { error: error.code };
+    if (error instanceof AgentDesktopError) return { error: error.code };
     throw error;
   }
 }

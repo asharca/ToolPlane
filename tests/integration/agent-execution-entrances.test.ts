@@ -787,6 +787,20 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
         models: ["alternate"],
       },
     });
+    await db.sandbox.update({
+      where: { id: sandbox.id },
+      data: {
+        config: {
+          managedBy: "agent-conversation",
+          scope: "session",
+          agentId: agent.id,
+          sourceSandboxId: "revision",
+          ownerKind: "conversation",
+          ownerId: conversation.id,
+          agentRevisionId: revision.id,
+        },
+      },
+    });
     await db.conversation.update({
       where: { id: conversation.id },
       data: { sandboxId: sandbox.id },
@@ -1051,6 +1065,20 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
   });
   it("rechecks live provider authorization against the exact persisted sandbox and revision", async () => {
     const { agent, sandbox, revision, conversation } = await fixture();
+    await db.sandbox.update({
+      where: { id: sandbox.id },
+      data: {
+        config: {
+          managedBy: "agent-conversation",
+          scope: "session",
+          agentId: agent.id,
+          ownerKind: "conversation",
+          ownerId: conversation.id,
+          agentRevisionId: revision.id,
+          sourceSandboxId: "revision",
+        },
+      },
+    });
     await db.conversation.update({
       where: { id: conversation.id },
       data: { sandboxId: sandbox.id },
@@ -1097,11 +1125,13 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
       await db.conversation.findUnique({ where: { id: conversation.id } }),
     ).toMatchObject({ agentRevisionId: revision.id, sandboxId: sandbox.id });
   });
-  it("keeps distinct immutable session grants valid on one compatible environment and revokes archived or incompatible mappings", async () => {
+  it("revokes runtime grants for archived, sibling, and mismatched revision mappings", async () => {
     const { agent, sandbox, revision, conversation } = await fixture();
     const sharedConfig = {
       managedBy: "agent-conversation",
-      scope: "agent",
+      scope: "session",
+      ownerKind: "conversation",
+      ownerId: conversation.id,
       agentId: agent.id,
       sourceSandboxId: "revision",
       agentRevisionId: revision.id,
@@ -1141,18 +1171,10 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
       agentRevisionId: future.id,
     };
     expect(await isAgentRuntimeGrantCurrent(token)).toBe(true);
-    expect(await isAgentRuntimeGrantCurrent(secondToken)).toBe(true);
+    expect(await isAgentRuntimeGrantCurrent(secondToken)).toBe(false);
     expect(
       await isAgentRuntimeGrantCurrent({ ...token, conversationId: second.id }),
     ).toBe(false);
-    await db.sandbox.update({
-      where: { id: sandbox.id },
-      data: {
-        config: { ...sharedConfig, pendingWorkspaceDeletes: [conversation.id] },
-      },
-    });
-    expect(await isAgentRuntimeGrantCurrent(token)).toBe(false);
-    expect(await isAgentRuntimeGrantCurrent(secondToken)).toBe(true);
     await db.sandbox.update({
       where: { id: sandbox.id },
       data: { config: { ...sharedConfig, readOnly: true } },

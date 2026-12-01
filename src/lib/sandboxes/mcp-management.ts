@@ -11,12 +11,17 @@ import {
   sandboxMcpExportable,
 } from "./mcp-policy";
 import { privateJson, readSandboxJson, RequestBodyError } from "./http-body";
+import { toolOAuthScope } from "./oauth-policy";
 import { isSameOriginRequest } from "@/lib/http/origin";
 
 const CreateToken = z
   .object({
     name: z.string().trim().min(1).max(80),
-    allowedTools: z.array(z.enum(SANDBOX_MCP_TOOLS)).min(1).max(8).optional(),
+    allowedTools: z
+      .array(z.enum(SANDBOX_MCP_TOOLS))
+      .min(1)
+      .max(SANDBOX_MCP_TOOLS.length)
+      .optional(),
     expiresInDays: z.number().int().min(1).max(90).default(7),
     acknowledgeExecutionAccess: z.boolean().default(false),
   })
@@ -102,7 +107,7 @@ export function handleSandboxMcpTokens(
       const allowedTools = normalizeSandboxMcpTools(input.allowedTools);
       if (
         allowedTools.some(
-          (name) => name === "shell_exec" || name === "process_exec",
+          (name) => toolOAuthScope(name) === "sandbox:execute",
         ) &&
         !input.acknowledgeExecutionAccess
       ) {

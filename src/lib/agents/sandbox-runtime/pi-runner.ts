@@ -38,6 +38,7 @@ import {
   waitForSandboxRuntimeInstall,
   httpUrl,
   buildPiModelsConfig,
+  piModelInput,
   PI_SDK_RUNTIME,
   type AgentPromptInvocation,
   TURN_TIMEOUT_MS,
@@ -218,15 +219,6 @@ export async function runPiSdk(
     hostSources.update(source).update(digest);
     hostFiles.push({ path: `${privateRoot}/${source}`, content });
   }
-  const browserNetwork = options.optionalBuiltinTools?.includes("browser")
-    ? ((
-        await db.sandbox.findFirst({
-          where: { id: options.sandboxId, workspaceId: options.workspaceId },
-          select: { network: true },
-        })
-      )?.network ?? "none")
-    : "none";
-  hostSources.update(`browser-network:${browserNetwork}`);
   const optionalBuiltinExtensions: string[] = [];
   for (const { name, content } of await piOptionalBuiltinExtensionSources(
     options.optionalBuiltinTools,
@@ -266,7 +258,12 @@ export async function runPiSdk(
           (path) => `${item.root}/${path}`,
         ),
       );
-  const models = JSON.parse(buildPiModelsConfig(options)).providers.toolplane;
+  const models = JSON.parse(
+    buildPiModelsConfig({
+      ...options,
+      input: await piModelInput(options.provider.id, options.modelId),
+    }),
+  ).providers.toolplane;
   const sessionModel = {
     ...models.models[0],
     ...(options.reasoningEffort && options.reasoningEffort !== "default"
@@ -316,6 +313,7 @@ export async function runPiSdk(
             provider,
             modelId: selected.model,
             modelProxyBase: runtimeModelProxyBase(provider.id),
+            input: await piModelInput(provider.id, selected.model),
           }),
         ).providers.toolplane;
         advisor = {
@@ -410,7 +408,6 @@ export async function runPiSdk(
       lspPackageRoot: lspRuntime?.directory,
       cwd: workdir,
       workspaceRoot,
-      sharedDir: "/workspace/shared",
       agentDir: stateRoot,
       sessionsDir: `${stateRoot}/sessions/${runtimeSessionId}`,
       statePath: `${stateRoot}/sessions/${runtimeSessionId}.json`,
@@ -438,7 +435,6 @@ export async function runPiSdk(
       ],
       optionalBuiltinExtensions,
       nativeSubagentPolicy: options.nativeSubagentPolicy,
-      browserNetwork,
       resources,
       packages: packages.map(({ manifest: _manifest, ...item }) => item),
       packageVerifierPath: verifierPath,

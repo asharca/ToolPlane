@@ -9,6 +9,10 @@ import {
   StreamRuleTriggerSchema,
   type StreamRuleTrigger,
 } from "@/lib/agents/stream-rules";
+import {
+  parseTodoBlockItems,
+  type TodoBlockItem,
+} from "@/lib/conversation/content-blocks";
 import { createWorkCompletionTransition } from "./completion-transition";
 import type { WorkActivity } from "./work-types";
 
@@ -25,6 +29,7 @@ function mergeStreamRuleTriggers(
 }
 
 const EMPTY_WORK_ACTIVITIES: WorkActivity[] = [];
+const EMPTY_WORK_TODOS: TodoBlockItem[] = [];
 
 /** The selected Work session's live turn, read from its SSE output stream. */
 export function useWorkSessionStream({
@@ -48,6 +53,7 @@ export function useWorkSessionStream({
     workSessionId: string;
     text: string;
     activities: WorkActivity[];
+    todos?: TodoBlockItem[];
     budgetWarning?: BudgetWarning;
     streamRuleTriggers?: StreamRuleTrigger[];
     startedAt?: number;
@@ -63,6 +69,10 @@ export function useWorkSessionStream({
     streamOutput.workSessionId === selectedWorkSessionId
       ? streamOutput.activities
       : EMPTY_WORK_ACTIVITIES;
+  const streamTodos =
+    streamOutput.workSessionId === selectedWorkSessionId
+      ? (streamOutput.todos ?? EMPTY_WORK_TODOS)
+      : EMPTY_WORK_TODOS;
   const streamBudgetWarning =
     streamOutput.workSessionId === selectedWorkSessionId
       ? streamOutput.budgetWarning
@@ -142,6 +152,7 @@ export function useWorkSessionStream({
       const next = payload<{
         text?: string;
         activities?: WorkActivity[];
+        todos?: unknown;
         budgetWarning?: unknown;
         streamRuleTriggers?: unknown[];
         active?: boolean;
@@ -157,10 +168,12 @@ export function useWorkSessionStream({
       observeMessageQueue(
         next.messageQueue ?? { messages: [], pendingMessageCount: 0 },
       );
+      const todos = parseTodoBlockItems(next.todos);
       setStreamOutput({
         workSessionId: selectedWorkSessionId,
         text: next.text ?? "",
         activities: Array.isArray(next.activities) ? next.activities : [],
+        ...(todos?.length ? { todos } : {}),
         streamRuleTriggers: mergeStreamRuleTriggers(
           [],
           Array.isArray(next.streamRuleTriggers) ? next.streamRuleTriggers : [],
@@ -248,6 +261,7 @@ export function useWorkSessionStream({
       const next = payload<{
         text: string;
         activities: WorkActivity[];
+        todos?: unknown;
         executionStage?: AgentExecutionStage;
         messageQueue?: AgentMessageQueue;
       }>(event);
@@ -255,16 +269,43 @@ export function useWorkSessionStream({
       observeMessageQueue(
         next.messageQueue ?? { messages: [], pendingMessageCount: 0 },
       );
+      const todos = parseTodoBlockItems(next.todos);
       setStreamOutput((current) => ({
         ...(current.workSessionId === selectedWorkSessionId
           ? current
           : { workSessionId: selectedWorkSessionId }),
         text: next.text,
         activities: next.activities,
+        ...(todos?.length
+          ? { todos }
+          : current.workSessionId === selectedWorkSessionId && current.todos
+            ? { todos: current.todos }
+            : {}),
         executionStage: next.executionStage,
       }));
       // Stage snapshots also carry consumption boundaries, not just stage labels.
       void refreshSelected();
+    });
+    source.addEventListener("todos", (event) => {
+      const next = payload<{ todos?: unknown; startedAt?: number }>(event);
+      if (!next) return;
+      const todos = parseTodoBlockItems(next.todos) ?? [];
+      setStreamOutput((current) => {
+        const sameSession = current.workSessionId === selectedWorkSessionId;
+        return {
+          ...(sameSession
+            ? current
+            : {
+                workSessionId: selectedWorkSessionId,
+                text: "",
+                activities: [],
+                ...(typeof next.startedAt === "number"
+                  ? { startedAt: next.startedAt }
+                  : {}),
+              }),
+          todos,
+        };
+      });
     });
     source.addEventListener("delta", (event) => {
       receiveBudgetWarning(event);
@@ -280,6 +321,9 @@ export function useWorkSessionStream({
           current.workSessionId === selectedWorkSessionId
             ? current.activities
             : [],
+        ...(current.workSessionId === selectedWorkSessionId && current.todos
+          ? { todos: current.todos }
+          : {}),
         budgetWarning:
           current.workSessionId === selectedWorkSessionId
             ? current.budgetWarning
@@ -307,13 +351,21 @@ export function useWorkSessionStream({
     });
     source.addEventListener("activity", (event) => {
       receiveBudgetWarning(event);
-      const next = payload<{ activities?: WorkActivity[] }>(event);
+      const next = payload<{ activities?: WorkActivity[]; todos?: unknown }>(
+        event,
+      );
       if (!Array.isArray(next?.activities)) return;
+      const incomingTodos = parseTodoBlockItems(next?.todos);
       setStreamOutput((current) => ({
         workSessionId: selectedWorkSessionId,
         text:
           current.workSessionId === selectedWorkSessionId ? current.text : "",
         activities: next.activities ?? [],
+        ...(incomingTodos?.length
+          ? { todos: incomingTodos }
+          : current.workSessionId === selectedWorkSessionId && current.todos
+            ? { todos: current.todos }
+            : {}),
         budgetWarning:
           current.workSessionId === selectedWorkSessionId
             ? current.budgetWarning
@@ -406,6 +458,7 @@ export function useWorkSessionStream({
   return {
     streamText,
     streamActivities,
+    streamTodos,
     streamBudgetWarning,
     streamRuleTriggers,
     streamStartedAt,

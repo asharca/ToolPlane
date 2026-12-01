@@ -64,6 +64,28 @@ describe("typed lazy payload policy", () => {
     expect(detail).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.detail).toBeUndefined();
   });
+  it("retains only allowlisted VM diagnostics during credential payload suppression", async () => {
+    await withLogContext(
+      { workspaceId: "ws", suppressPayload: true },
+      async () => {
+        for (const operation of ["virsh.start", "private argv"])
+          await recordEvent({
+            domain: "runtime",
+            eventName: "runtime.vm.provision_failed",
+            errorCode: "VM_PROVISION_FAILED",
+            attributes: {
+              operation,
+              detail: "permission_denied",
+              stderr: "private path",
+            },
+          });
+      },
+    );
+    expect(
+      mocks.create.mock.calls.map(([entry]) => entry.data.attributes.data),
+    ).toEqual([{ operation: "virsh.start", detail: "permission_denied" }, {}]);
+    expect(JSON.stringify(mocks.create.mock.calls)).not.toContain("private");
+  });
   it("Agent errors never serialize business text through the default metadata policy", async () => {
     await recordEvent({
       ...event,

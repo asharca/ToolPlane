@@ -211,10 +211,9 @@ function toView(
 export async function listAgentChannelConnections(
   workspaceId: string,
   agentId?: string,
-  sandboxId?: string,
 ) {
   const rows = await db.agentChannelConnection.findMany({
-    where: { workspaceId, agentId, sandboxId },
+    where: { workspaceId, agentId },
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
   });
   return channelViews(rows, workspaceId);
@@ -234,10 +233,10 @@ export async function getAgentChannelConnectionRaw(connectionId: string) {
   return db.agentChannelConnection.findUnique({ where: { id: connectionId } });
 }
 
+/** Channels belong to an Agent; their sandbox link is derived from it, never chosen. */
 export async function createAgentChannelConnection(params: {
   workspaceId: string;
-  agentId?: string | null;
-  sandboxId?: string | null;
+  agentId: string;
   platform: string;
   name?: string;
   credentials: Record<string, string>;
@@ -245,23 +244,12 @@ export async function createAgentChannelConnection(params: {
 }) {
   const platform = getMessagingPlatform(params.platform);
   if (!platform) return { error: `Unsupported platform: ${params.platform}` };
-  if (
-    params.agentId &&
-    !(await hasChannelAgent(params.workspaceId, params.agentId))
-  ) {
+  if (!(await hasChannelAgent(params.workspaceId, params.agentId)))
     return { error: "Agent not found." };
-  }
-  const sandboxId =
-    params.sandboxId ??
-    (params.agentId
-      ? await agentChannelSandboxId(params.workspaceId, params.agentId)
-      : null);
-  const sandbox = sandboxId
-    ? await getChannelSandbox(params.workspaceId, sandboxId)
-    : null;
-  if (sandboxId && !sandbox) return { error: "Sandbox not found." };
-  if (sandbox && params.agentId && params.agentId !== sandbox.agentId)
-    return { error: "Agent is not assigned to this sandbox." };
+  const sandboxId = await agentChannelSandboxId(
+    params.workspaceId,
+    params.agentId,
+  );
 
   const cleaned = cleanCredentials(
     platformCredentials(platform, params.credentials),
@@ -276,7 +264,7 @@ export async function createAgentChannelConnection(params: {
     const row = await db.agentChannelConnection.create({
       data: {
         workspaceId: params.workspaceId,
-        agentId: sandbox ? sandbox.agentId : params.agentId,
+        agentId: params.agentId,
         sandboxId,
         platform: platform.slug,
         name,

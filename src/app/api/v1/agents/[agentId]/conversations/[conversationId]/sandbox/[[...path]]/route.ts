@@ -4,9 +4,15 @@ import { resolveRequestUser } from "@/lib/auth/request-user";
 import { db } from "@/lib/db";
 import { livePort } from "@/lib/process/supervisor";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
-import { proxyConversationWorkspace } from "@/lib/agents/conversation-workspace-proxy";
+import {
+  proxyConversationWorkspace,
+  wakeConversationWorkspace,
+} from "@/lib/agents/conversation-workspace-proxy";
 import { resolvePinnedAgent } from "@/lib/agents/revisions";
-import { serveHistoricalSandboxFiles } from "@/lib/agents/historical-sandbox";
+import {
+  archivedSandbox,
+  serveHistoricalSandboxFiles,
+} from "@/lib/agents/historical-sandbox";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +48,12 @@ async function proxy(req: Request, { params }: Params) {
     conversation.legacyRevisionUnresolved ||
     !conversation.agentRevisionId;
   if (historical)
-    return serveHistoricalSandboxFiles(req, path, conversation.sandbox);
+    return serveHistoricalSandboxFiles(
+      req,
+      path,
+      conversation.sandbox,
+      conversationId,
+    );
   try {
     await resolvePinnedAgent(agent, conversation.agentRevisionId);
   } catch {
@@ -51,6 +62,19 @@ async function proxy(req: Request, { params }: Params) {
       { status: 403 },
     );
   }
+  if (archivedSandbox(conversation.sandbox))
+    return serveHistoricalSandboxFiles(
+      req,
+      path,
+      conversation.sandbox,
+      conversationId,
+    );
+  if (path.length === 1 && path[0] === "wake")
+    return wakeConversationWorkspace(req, {
+      workspaceId: agent.workspaceId,
+      agentId,
+      conversationId,
+    });
   return proxyConversationWorkspace(req, path, async () => {
     const currentUser = await resolveRequestUser(req);
     if (!currentUser || currentUser.id !== user.id) return null;
@@ -74,7 +98,7 @@ async function proxy(req: Request, { params }: Params) {
       agentId,
       conversationId,
     });
-    if (!mapping) return null;
+    if (!mapping || mapping.readOnly) return null;
     const port = livePort(mapping.deploymentId);
     return port
       ? {

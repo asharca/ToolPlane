@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { listWorkspacesForUser } from "@/lib/workspace/queries";
-import { getUserQuotaSummary } from "@/lib/storage/user-quota";
+import { getWorkspaceQuota } from "@/lib/workspace/quotas";
 import { DashboardChrome } from "@/components/dashboard/DashboardChrome";
 import { UserTimeZoneProvider } from "@/components/timezone/UserTimeZoneProvider";
 import { NextIntlClientProvider } from "next-intl";
@@ -32,7 +32,7 @@ export default async function WorkspaceLayout({
     listWorkspacesForUser(user.id),
     getMessages(),
     cookies(),
-    getUserQuotaSummary(user.id),
+    getWorkspaceQuota(user.id),
   ]);
   const initialSidebarCollapsed =
     cookieStore.get(dashboardSidebarCookieName(ws.id))?.value === "true";
@@ -41,6 +41,7 @@ export default async function WorkspaceLayout({
     <NextIntlClientProvider
       messages={{
         common: messages.common,
+        errors: messages.errors,
         filePreview: messages.filePreview,
         console: messages.console,
         auth: messages.auth,
@@ -57,10 +58,7 @@ export default async function WorkspaceLayout({
           workspaceId={ws.id}
           workspaceName={ws.name}
           userLabel={user.name ?? user.email}
-          quota={{
-            ownedWorkspaces: quota.ownedWorkspaces,
-            maxOwnedWorkspaces: quota.maxOwnedWorkspaces,
-          }}
+          quota={quota}
           workspaces={workspaces.filter(
             (workspace) => workspace.status === "active",
           )}
