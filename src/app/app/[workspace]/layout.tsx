@@ -41,6 +41,7 @@ export default async function WorkspaceLayout({
     <NextIntlClientProvider
       messages={{
         common: messages.common,
+        errors: messages.errors,
         filePreview: messages.filePreview,
         console: messages.console,
         auth: messages.auth,

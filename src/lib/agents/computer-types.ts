@@ -1,3 +1,4 @@
+import type { VmFailureCode } from "@/components/dashboard/sandboxes/vm";
 import type {
   SetupRunStatus,
   SetupTemplateId,
@@ -9,6 +10,8 @@ export type AgentComputer = {
   name: string;
   /** Deployment status of the VM sandbox (provisioning, running, stopped, failed, ...). */
   status: string;
+  /** Why the last create or boot failed, while the status is `error`. */
+  failureCode: VmFailureCode | null;
   cpus: number;
   memoryGiB: number;
   diskGiB: number;
@@ -34,6 +37,8 @@ export type AgentComputerState = {
   canManage: boolean;
   /** The viewer may create the first computer (workspace owner or admin). */
   canCreate: boolean;
+  /** The viewer may watch and control its screen (workspace owner or admin). */
+  canViewScreen: boolean;
   /** Null until the first enable creates it. */
   computer: AgentComputer | null;
 };

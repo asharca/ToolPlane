@@ -1,12 +1,20 @@
 import "server-only";
-import { sandboxDisplayStatus } from "@/components/dashboard/sandboxes/vm";
+import {
+  sandboxDisplayStatus,
+  vmFromConfig,
+} from "@/components/dashboard/sandboxes/vm";
 import { getAgentComputerDefaults } from "@/lib/admin/settings";
 import { db } from "@/lib/db";
 import { effectiveStatus } from "@/lib/process/supervisor";
-import { RuntimeUnavailableError } from "@/lib/runtime/ownership-state";
+import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
+import {
+  RuntimeUnavailableError,
+  runtimeCanOperate,
+} from "@/lib/runtime/ownership-state";
 import type { SetupRunStatus } from "@/lib/sandboxes/vm/computer-contract";
 import { storedVmResources, VmError } from "@/lib/sandboxes/vm/config";
 import { vmHostConfigured } from "@/lib/sandboxes/vm/libvirt";
+import { runVmLifecycle } from "@/lib/sandboxes/vm/lifecycle";
 import {
   createVmSandbox,
   VmCreationError,
@@ -66,12 +74,19 @@ export async function agentComputerView(
   const config = sandbox.config as { vm?: unknown } | null;
   const vm = storedVmResources.safeParse(config?.vm);
   if (!vm.success) return null;
+  const status = sandboxDisplayStatus(
+    "vm",
+    sandbox.deployment.status,
+    (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
+  );
   return {
     sandboxId: sandbox.id,
     name: sandbox.name,
-    status: sandboxDisplayStatus("vm", sandbox.deployment.status, (dbStatus) =>
-      effectiveStatus(sandbox.deploymentId, dbStatus),
-    ),
+    status,
+    failureCode:
+      status === "error"
+        ? (vmFromConfig(sandbox.config)?.failureCode ?? null)
+        : null,
     cpus: vm.data.cpus,
     memoryGiB: vm.data.memoryMiB / 1024,
     diskGiB: vm.data.diskGiB,
@@ -93,9 +108,12 @@ async function viewerAccess(scope: WorkspaceScope, agentId: string) {
   ]);
   const canManage =
     Boolean(manage) && (await isManageableAgent(scope.id, agentId));
+  const manager = Boolean(resources && resources.role !== "member");
   return {
     canManage,
-    resources: canManage && resources?.role !== "member" ? resources : null,
+    resources: canManage && manager ? resources : null,
+    // The VM screen route admits workspace owners and admins only.
+    screen: manager,
   };
 }
 
@@ -111,6 +129,7 @@ export async function getAgentComputerState(
     available: vmHostConfigured(),
     canManage: access.canManage,
     canCreate: Boolean(access.resources),
+    canViewScreen: access.screen,
     computer,
   };
 }
@@ -118,8 +137,8 @@ export async function getAgentComputerState(
 /**
  * Turn "work in the dedicated computer" on or off. It is a live full-access
  * attachment, not a revision pin, so every session sees the change on its next
- * turn. The first enable creates the computer from the admin defaults;
- * turning it off keeps the computer and its disks.
+ * turn. Turning it on boots the computer (the first enable creates it from the
+ * admin defaults); turning it off keeps the computer and its disks.
  */
 export async function setAgentComputerEnabled(
   scope: WorkspaceScope,
@@ -129,7 +148,9 @@ export async function setAgentComputerEnabled(
   const access = await viewerAccess(scope, agentId);
   if (!access.canManage)
     throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
-  await withAgentDraftLease(agentId, async () => {
+  if (enabled && !runtimeCanOperate())
+    throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+  const started = await withAgentDraftLease(agentId, async () => {
     const agent = await db.agent.findFirst({
       where: {
         id: agentId,
@@ -146,7 +167,7 @@ export async function setAgentComputerEnabled(
         await db.agentExternalSandbox.deleteMany({
           where: { agentId, sandboxId: computerId },
         });
-      return;
+      return null;
     }
     if (!computerId) {
       if (!access.resources)
@@ -198,6 +219,24 @@ export async function setAgentComputerEnabled(
       create: { agentId, sandboxId: computerId, access: "full" },
       update: { access: "full" },
     });
+    return computerId;
   });
+  if (started) startStoppedComputer(scope.id, started);
   return getAgentComputerState(scope, agentId);
+}
+
+/**
+ * Boot a stopped computer, or retry a failed one, in the background; a new
+ * one is already provisioning.
+ */
+function startStoppedComputer(workspaceId: string, sandboxId: string) {
+  void enqueueSandboxOperation(workspaceId, sandboxId, async () => {
+    const sandbox = await db.sandbox.findFirst({
+      where: { id: sandboxId, workspaceId, kind: "vm" },
+      include: { deployment: true },
+    });
+    if (sandbox && ["stopped", "error"].includes(sandbox.deployment.status))
+      await runVmLifecycle(sandbox, "start");
+    // runVmLifecycle records its own failure outcome and event.
+  }).catch(() => undefined);
 }
