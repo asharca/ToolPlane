@@ -619,6 +619,19 @@ it("enforces official preset rules, workspace isolation, strict no-fallback prox
       legacyRevisionUnresolved: false,
     },
   });
+  await db.sandbox.update({
+    where: { id: sandbox.id },
+    data: {
+      config: {
+        managedBy: "agent-conversation",
+        scope: "session",
+        ownerKind: "conversation",
+        ownerId: conversation.id,
+        agentId: agent.id,
+        agentRevisionId: revision.id,
+      },
+    },
+  });
   await resolvePiSessionPackages({
     workspaceId: wsAId,
     agentId: agent.id,

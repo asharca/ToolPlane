@@ -26,6 +26,7 @@ function childResult(stdout = "", stderr = "", code: number | null = 0) {
     child.stdout.emit("data", Buffer.from(stdout));
     child.stderr.emit("data", Buffer.from(stderr));
     child.emit("exit", code, null);
+    child.emit("close", code, null);
   });
   return child;
 }
@@ -127,7 +128,7 @@ describe("Docker image pinning", () => {
     await vi.advanceTimersByTimeAsync(50);
     await result;
     expect(child.kill).toHaveBeenCalledWith("SIGKILL");
-    child.emit("exit", 0, null);
+    child.emit("close", 0, null);
   });
 
   it("propagates spawn errors and bounds daemon error output", async () => {

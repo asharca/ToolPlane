@@ -113,6 +113,15 @@
 - **约束层（结构）**：会话沙箱只注册 [`pi-desktop-tools.mjs`](scripts/pi-desktop-tools.mjs) 的 `browser`／`desktop_request_takeover`；`computer` 只出现在 `vm` 沙箱的 [`sandbox-tool-catalog.mjs`](scripts/sandbox-tool-catalog.mjs)。模型输入能力由 [`model.ts`](src/lib/agents/model.ts) 的 `modelImageInputSupported` 决定，并经 `buildPiModelsConfig` 传给 Pi。
 - **确认日期**：2026-12-01。
 
+### TP-L073：改会话沙箱或 Docker 进程契约后，合并前跑完整测试，不能只靠普通 PR 的 `validate`
+
+**规则**：收紧会话沙箱归属（`Sandbox.config` 的 `managedBy`／`scope`／`ownerKind`／`ownerId`）或改变 Docker 子进程的结束事件时，合并前在本地跑完整 `pnpm test`，或用 `workflow_dispatch` 的 `full` 跑 CI。普通 PR 的 `validate` 只运行 `pnpm check`，不会执行这些测试。
+
+- **错误与原因（2026-12-01）**：会话独占沙箱的分支经普通 PR 合并后，0.47.0 的发版 PR 在完整测试中失败 41 例。授权与 composer 改为要求沙箱配置写明会话归属，几个测试手写的沙箱没有这份配置，返回 403/404；`runDocker` 改为等待 `close`，测试里的假子进程只发 `exit`，每例都等到 5 秒超时。代码契约是对的，问题在测试夹具。
+- **下次怎么验证**：涉及这两类契约的分支，合并前确认完整测试已经通过。手写沙箱的测试夹具要使用 `conversation-sandbox.ts` 实际写入的配置结构；模拟子进程时依次发出 `exit` 和 `close`。
+- **约束层（检查）**：发版 PR 的 `full-validation` 会拦下这类失败，见 [`ci.yml`](.github/workflows/ci.yml)；但它要到发版时才运行，合并前仍需自己跑完整测试。
+- **确认日期**：2026-12-01。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文
