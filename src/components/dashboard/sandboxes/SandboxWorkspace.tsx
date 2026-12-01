@@ -9,7 +9,6 @@ import {
   Globe2,
   ListChecks,
   Monitor,
-  Radio,
   TerminalIcon,
 } from "lucide-react";
 import type {
@@ -21,9 +20,8 @@ import { SandboxScreen, type SandboxDisplay } from "./SandboxScreen";
 import { ComputerScreen } from "./ComputerScreen";
 import { ComputerSetupPanel } from "./ComputerSetupPanel";
 import { ComputerEgressPanel } from "./ComputerEgressPanel";
-import { AgentMessagingPanel } from "../agents/AgentMessagingPanel";
 
-type View = "terminal" | "files" | "screen" | "setup" | "network" | "channels";
+type View = "terminal" | "files" | "screen" | "setup" | "network";
 type ConsoleProps = Omit<
   ComponentProps<typeof SandboxConsole>,
   "compact" | "filesOnly" | "terminalOnly"
@@ -64,7 +62,6 @@ export function SandboxWorkspace({
     ...(computer?.egress
       ? [{ id: "network" as const, label: t("networkTab"), icon: Globe2 }]
       : []),
-    { id: "channels" as const, label: t("channels"), icon: Radio },
   ];
   const [view, setView] = useState<View>(
     () => tabs.find((tab) => tab.id === initialView)?.id ?? "terminal",
@@ -102,13 +99,6 @@ export function SandboxWorkspace({
         <div className={view === "files" ? "h-full" : "hidden h-full"}>
           <SandboxConsole {...consoleProps} filesOnly compact />
         </div>
-        {view === "channels" ? (
-          <AgentMessagingPanel
-            slug={workspace}
-            sandboxId={sandboxId}
-            connections={[]}
-          />
-        ) : null}
         {view === "screen" && displays.length ? (
           computer ? (
             <ComputerScreen

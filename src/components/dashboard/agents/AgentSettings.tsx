@@ -351,7 +351,6 @@ export function AgentSettings({
                 <AgentMessagingPanel
                   slug={slug}
                   agentId={agentId}
-                  sandboxId={settings.ownSandbox?.id}
                   connections={channelSettings.connections}
                   ready={ready}
                 />

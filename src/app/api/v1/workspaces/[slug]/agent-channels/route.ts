@@ -15,10 +15,7 @@ import {
   updateAgentChannelConnectionCredentials,
   moveAgentChannelConnection,
 } from "@/lib/agents/channel-connections";
-import {
-  getChannelSandbox,
-  listChannelSandboxes,
-} from "@/lib/agents/channel-sandboxes";
+import { listChannelSandboxes } from "@/lib/agents/channel-sandboxes";
 import { toAgentChannelConnectionClientView } from "@/lib/agents/channel-connection-client";
 import {
   liveAgentChannelStatus,
@@ -98,6 +95,7 @@ const commandSchema = z
   })
   .strict()
   .refine((input) => input.action !== "move" || Boolean(input.sandboxId))
+  .refine((input) => input.action !== "create" || Boolean(input.agentId))
   .refine(
     (input) =>
       !["approvePairing", "dismissPairing"].includes(input.action) ||
@@ -120,19 +118,15 @@ async function authorize(req: Request, slug: string, manage = false) {
   return { ...workspace, actorId: user.id };
 }
 
-async function channelList(
-  workspaceId: string,
-  agentId?: string,
-  sandboxId?: string,
-) {
-  return (
-    await listAgentChannelConnections(workspaceId, agentId, sandboxId)
-  ).map((channel) => ({
-    ...toAgentChannelConnectionClientView(channel),
-    status: ["running", "starting"].includes(channel.status)
-      ? liveAgentChannelStatus(channel.id)
-      : channel.status,
-  }));
+async function channelList(workspaceId: string, agentId?: string) {
+  return (await listAgentChannelConnections(workspaceId, agentId)).map(
+    (channel) => ({
+      ...toAgentChannelConnectionClientView(channel),
+      status: ["running", "starting"].includes(channel.status)
+        ? liveAgentChannelStatus(channel.id)
+        : channel.status,
+    }),
+  );
 }
 
 export const GET = withRequestLogging(
@@ -159,17 +153,13 @@ export const GET = withRequestLogging(
         headers: { "Cache-Control": "no-store" },
       });
     }
-    const sandboxId = query.get("sandboxId") || undefined;
-    if (sandboxId && !(await getChannelSandbox(workspace.id, sandboxId))) {
-      return Response.json({ error: "Sandbox not found" }, { status: 404 });
-    }
     const historyId = query.get("history");
     if (historyId) {
       const channel = await db.agentChannelConnection.findFirst({
         where: { id: historyId, workspaceId: workspace.id },
-        select: { id: true, agentId: true, sandboxId: true },
+        select: { id: true, agentId: true },
       });
-      if (!channel || (sandboxId && channel.sandboxId !== sandboxId)) {
+      if (!channel) {
         return Response.json({ error: "Channel not found" }, { status: 404 });
       }
       const scope = {
@@ -259,7 +249,7 @@ export const GET = withRequestLogging(
       );
     }
     const [connections, agents, sandboxes] = await Promise.all([
-      channelList(workspace.id, query.get("agentId") || undefined, sandboxId),
+      channelList(workspace.id, query.get("agentId") || undefined),
       db.agent.findMany({
         where: { workspaceId: workspace.id, ...ORDINARY_AGENT_FILTER },
         select: { id: true, name: true },
@@ -365,12 +355,11 @@ export const POST = withRequestLogging(
       if (input.action === "create") {
         const created = await createAgentChannelConnection({
           workspaceId: workspace.id,
-          agentId: input.agentId,
+          agentId: input.agentId ?? "",
           platform: platform.slug,
           name: input.name,
           credentials: input.credentials,
           draft: true,
-          sandboxId: input.sandboxId,
         });
         result = created;
         connectionId = created.connection?.id;

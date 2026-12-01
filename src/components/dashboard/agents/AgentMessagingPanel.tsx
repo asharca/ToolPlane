@@ -654,14 +654,12 @@ function ChannelEditor({
 export function AgentMessagingPanel({
   slug,
   agentId,
-  sandboxId,
   connections: initialConnections,
   ready = true,
   showHeader = true,
 }: {
   slug: string;
-  agentId?: string;
-  sandboxId?: string;
+  agentId: string;
   connections: Channel[];
   ready?: boolean;
   showHeader?: boolean;
@@ -723,11 +721,8 @@ export function AgentMessagingPanel({
     async function refresh() {
       const version = revision.current;
       if (!busy.current && !document.hidden) {
-        const query = sandboxId
-          ? `?sandboxId=${encodeURIComponent(sandboxId)}`
-          : "";
         const result = await apiRequest<ChannelResponse>(
-          `${endpoint}${query}`,
+          `${endpoint}?agentId=${encodeURIComponent(agentId)}`,
           { cache: "no-store", signal: controller.signal },
         );
         if (cancelled) return;
@@ -748,7 +743,7 @@ export function AgentMessagingPanel({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [endpoint, requestFailed, sandboxId]);
+  }, [agentId, endpoint, requestFailed]);
 
   const editing = connections.find((channel) => channel.id === editingId);
   const pairingStatus = editing?.pairing?.status;
@@ -774,11 +769,7 @@ export function AgentMessagingPanel({
     };
   }, [editingId, pairingStatus, pairingInterval, send]);
 
-  const visible = connections.filter(
-    (channel) =>
-      (!agentId || channel.agentId === agentId) &&
-      (!sandboxId || channel.sandboxId === sandboxId),
-  );
+  const visible = connections.filter((channel) => channel.agentId === agentId);
   const platforms = [
     ...PLATFORMS,
     ...new Set(
@@ -843,8 +834,7 @@ export function AgentMessagingPanel({
       action: "create",
       platform: platformSlug,
       name,
-      agentId: agentId ?? null,
-      sandboxId,
+      agentId,
       credentials: Object.fromEntries(
         platform.credentials.flatMap((field) =>
           field.defaultValue ? [[field.name, field.defaultValue]] : [],
@@ -1148,14 +1138,6 @@ export function AgentMessagingPanel({
                     </div>
                     <p className="mt-1 truncate text-xs text-muted-foreground">
                       {platformName(channel.platform)}
-                      {!agentId && (
-                        <>
-                          {" "}
-                          ·{" "}
-                          {agents.find((agent) => agent.id === channel.agentId)
-                            ?.name ?? t("noAgent")}
-                        </>
-                      )}
                     </p>
                     {channel.lastError && (
                       <p className="mt-1 break-words text-xs text-destructive">
