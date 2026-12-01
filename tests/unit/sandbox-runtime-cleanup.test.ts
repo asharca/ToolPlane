@@ -30,6 +30,7 @@ describe("strict Docker sandbox cleanup", () => {
           mocks.failContainer !== null && args.includes(mocks.failContainer);
         if (failed) child.stderr.emit("data", Buffer.from("cleanup denied"));
         child.emit("exit", failed ? 1 : 0, null);
+        child.emit("close", failed ? 1 : 0, null);
       });
       return child;
     });

@@ -321,6 +321,20 @@ beforeAll(async () => {
     (await createSandbox("previous-task")).id,
   );
   excludedConversationId = await createSession("Current task", sandboxId);
+  await db.sandbox.update({
+    where: { id: sandboxId },
+    data: {
+      config: {
+        managedBy: "agent-conversation",
+        scope: "session",
+        ownerKind: "conversation",
+        ownerId: excludedConversationId,
+        agentId,
+        agentRevisionId,
+        layout: "flat",
+      },
+    },
+  });
   foreignConversationId = await createSession(
     "Other sandbox task",
     otherSandboxId,

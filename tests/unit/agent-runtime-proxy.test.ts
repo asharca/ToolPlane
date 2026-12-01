@@ -97,7 +97,16 @@ describe("pinned Agent runtime proxy authorization", () => {
       externalSandboxes: [],
     });
     mocks.conversation.mockResolvedValue({ id: "conversation-1" });
-    mocks.sandbox.mockResolvedValue({ config: {} });
+    mocks.sandbox.mockResolvedValue({
+      config: {
+        managedBy: "agent-conversation",
+        scope: "session",
+        agentId: "agent-1",
+        agentRevisionId: "revision-1",
+        ownerKind: "conversation",
+        ownerId: "conversation-1",
+      },
+    });
     mocks.grantProvider.mockResolvedValue({ apiKey: "real-provider-key" });
     mocks.provider.mockResolvedValue({
       name: "OpenAI",
