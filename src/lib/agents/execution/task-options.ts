@@ -433,7 +433,7 @@ export async function localTaskOptions(
             "Install system packages, runtimes and dependencies there. Run builds, tests and services there. The computer runs Ubuntu 24.04 as user toolplane with passwordless sudo. Use tool paths relative to /home/toolplane. Absolute paths are rejected.",
             "The computer wakes automatically on the first tool call, which may take about 15 seconds. Its disk persists and is shared by all sessions of this agent. Check before reinstalling software, use a per-task directory, and leave other sessions' work intact.",
             "Baseline tooling comes from setup scripts that the user edits in ToolPlane. Suggest adding repeated installs there. HTTP(S) may use an environment-configured proxy and policy may block some hosts.",
-            "The computer's screen is the one the user watches in the dedicated computer panel. To see or operate it, use that sandbox's computer tool (screenshot, click, type, key, scroll) and start GUI apps on DISPLAY=:1. The browser tool, when present, controls a separate browser inside the local session sandbox, never this computer.",
+            "The computer's screen is the one the user watches in the dedicated computer panel. To see or operate it, use that sandbox's computer tool (screenshot, click, type, key, scroll) and start GUI apps on DISPLAY=:1; its web browser is Firefox. The browser tool, when present, controls a separate browser inside the local session sandbox, never this computer.",
             ...(seesImages
               ? []
               : [
