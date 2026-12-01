@@ -608,6 +608,11 @@ export function WorkspaceWork({
         )
       : desktopActivity(stream.streamActivities, running),
     controlSandbox,
+    sandboxApiBase: sessionReadOnly
+      ? undefined
+      : selected
+        ? `/api/v1/work-sessions/${selected.id}/sandbox`
+        : conversationWorkspaceApiBase,
     composerScope: viewingA2A
       ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
       : composerScope,

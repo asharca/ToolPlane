@@ -1,6 +1,41 @@
 import { posix } from "node:path";
-import { beginAgentConversationSandboxAccess } from "@/lib/agents/conversation-sandbox";
+import {
+  beginAgentConversationSandboxAccess,
+  ensureAgentConversationSandbox,
+} from "@/lib/agents/conversation-sandbox";
+import { logSystemEvent } from "@/lib/observability/system";
+import { runtimeCanOperate } from "@/lib/runtime/ownership-state";
 import { withSandboxResponseLifetime } from "@/lib/sandboxes/response-access";
+
+/**
+ * `POST …/sandbox/wake`: start the session's own sandbox after it idled out,
+ * so its files, terminal and browser panels can attach. The route has already
+ * authorized the caller and the session's pinned revision; starting rechecks
+ * the revision, mapping and environment credentials exactly as a turn does.
+ */
+export async function wakeConversationWorkspace(
+  req: Request,
+  identity: { workspaceId: string; agentId: string; conversationId: string },
+) {
+  if (req.method !== "POST")
+    return Response.json({ error: "Method not allowed" }, { status: 405 });
+  if (!runtimeCanOperate())
+    return Response.json(
+      { error: "SANDBOX_RUNTIME_UNAVAILABLE" },
+      { status: 503 },
+    );
+  try {
+    await ensureAgentConversationSandbox(identity);
+    return Response.json({ running: true });
+  } catch (error) {
+    logSystemEvent("work.sandbox_wake_failed", {
+      domain: "agent",
+      workspaceId: identity.workspaceId,
+      error,
+    });
+    return Response.json({ error: "SANDBOX_WAKE_FAILED" }, { status: 409 });
+  }
+}
 
 export async function proxyConversationWorkspace(
   req: Request,

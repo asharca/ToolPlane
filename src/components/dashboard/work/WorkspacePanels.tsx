@@ -90,6 +90,8 @@ export type WorkspacePanelsState = {
   computer: AgentComputerControl;
   /** The desktop image switch, shown in the screen panel when `desktop.visible`. */
   desktop: AgentDesktopControl;
+  /** An open files, terminal or browser panel is starting its idle session sandbox. */
+  sandboxWake: "starting" | "failed" | null;
 } & DesktopActivity;
 
 /**
@@ -107,6 +109,7 @@ export function useWorkspacePanels({
   refreshSandbox,
   desktopActivity = IDLE_DESKTOP_ACTIVITY,
   controlSandbox,
+  sandboxApiBase,
   composerScope,
   sessionScope = composerScope,
   artifacts: sessionArtifacts = EMPTY_ARTIFACTS,
@@ -127,6 +130,8 @@ export function useWorkspacePanels({
   /** Whether the live turn is using desktop tools. */
   desktopActivity?: DesktopActivity;
   controlSandbox: ControlSandbox;
+  /** The session's `…/sandbox` API; given only when the viewer may start its sandbox. */
+  sandboxApiBase?: string;
   composerScope: string;
   /** Session-only key so open panels bind to the active conversation and close when switching sessions. */
   sessionScope?: string;
@@ -360,6 +365,46 @@ export function useWorkspacePanels({
     [sessionScope, setDesktopPanelForSession, setMobilePanelForSession],
   );
 
+  // Opening files, terminal or the browser wakes a session sandbox that idled
+  // out, through the same start path a turn uses; nothing else starts it.
+  const openPanel = desktopPanel ?? mobilePanel;
+  const wakeKey =
+    sandboxApiBase &&
+    controlSandbox &&
+    !controlSandbox.running &&
+    !controlSandbox.readOnly &&
+    (openPanel === "files" ||
+      openPanel === "terminal" ||
+      (openPanel === "screen" && desktop.checked))
+      ? `${sandboxApiBase}:${controlSandbox.id}`
+      : null;
+  const [wake, setWake] = useState<{
+    key: string;
+    state: "starting" | "failed";
+  } | null>(null);
+  const sandboxWake = wakeKey && wake?.key === wakeKey ? wake.state : null;
+  useEffect(() => {
+    if (!wakeKey || !sandboxApiBase) {
+      setWake(null);
+      return;
+    }
+    if (wake?.key === wakeKey) return;
+    setWake({ key: wakeKey, state: "starting" });
+    void apiRequest(`${sandboxApiBase}/wake`, { method: "POST" }).then(
+      (result) => {
+        if (!result.ok) {
+          setWake((current) =>
+            current?.key === wakeKey
+              ? { ...current, state: "failed" }
+              : current,
+          );
+          return;
+        }
+        refreshSandboxRef.current?.();
+      },
+    );
+  }, [wakeKey, sandboxApiBase, wake?.key]);
+
   function togglePanel(panel: WorkPanel) {
     if (panel === "screen") {
       setScreenControlRequest({ scope: composerScope, value: 0 });
@@ -396,6 +441,7 @@ export function useWorkspacePanels({
     togglePanel,
     computer,
     desktop,
+    sandboxWake,
     aiActive: desktopActivity.aiActive,
     aiActing: desktopActivity.aiActing,
   };
@@ -776,9 +822,15 @@ function PanelBody({
           </div>
         ) : (
           <p className="px-4 py-3 text-xs text-muted-foreground">
-            {tAgents(
-              panels.desktop.checked ? "desktop.starting" : "desktop.off",
-            )}
+            {panels.sandboxWake
+              ? t(
+                  panels.sandboxWake === "failed"
+                    ? "sandboxWakeFailed"
+                    : "sandboxWaking",
+                )
+              : tAgents(
+                  panels.desktop.checked ? "desktop.starting" : "desktop.off",
+                )}
           </p>
         )}
       </div>
@@ -788,7 +840,8 @@ function PanelBody({
   if (sandbox && !workspace.pending)
     return (
       <SandboxConsole
-        key={`${workspace.sessionKey}:${sandbox.id}`}
+        // Remount once the woken sandbox runs so the terminal and tree connect.
+        key={`${workspace.sessionKey}:${sandbox.id}:${sandbox.running}`}
         compact
         filesOnly={panel === "files"}
         readOnly={workspace.readOnly}
@@ -802,6 +855,13 @@ function PanelBody({
         workspaceRoot="/workspace"
         rpcApiBase={workspace.rpcApiBase}
         terminalApiBase={workspace.terminalApiBase}
+        offlineHint={
+          panels.sandboxWake === "starting"
+            ? t("sandboxWaking")
+            : panels.sandboxWake === "failed"
+              ? t("sandboxWakeFailed")
+              : undefined
+        }
       />
     );
   return (

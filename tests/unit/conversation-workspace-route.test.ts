@@ -12,6 +12,8 @@ const m = vi.hoisted(() => ({
   begin: vi.fn(),
   release: vi.fn(),
   readHistorical: vi.fn(),
+  ensure: vi.fn(),
+  canOperate: vi.fn(),
 }));
 vi.mock("@/lib/observability/http", () => ({
   withRequestLogging: (_path: string, fn: unknown) => fn,
@@ -34,7 +36,13 @@ vi.mock("@/lib/sandboxes/runtime", async (importOriginal) => ({
 vi.mock("@/lib/agents/conversation-sandbox", () => ({
   findAgentConversationSandbox: m.mapping,
   beginAgentConversationSandboxAccess: m.begin,
+  ensureAgentConversationSandbox: m.ensure,
 }));
+vi.mock("@/lib/runtime/ownership-state", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runtimeCanOperate: m.canOperate,
+}));
+vi.mock("@/lib/observability/system", () => ({ logSystemEvent: vi.fn() }));
 import {
   GET,
   POST,
@@ -106,6 +114,8 @@ beforeEach(() => {
     workspaceRoot: "/workspace",
   });
   m.port.mockReturnValue(4312);
+  m.canOperate.mockReturnValue(true);
+  m.ensure.mockResolvedValue({});
   m.begin.mockReturnValue(m.release);
 });
 const context = (path = ["rpc"]) => ({
@@ -379,4 +389,24 @@ describe("conversation workspace authorization and activity", () => {
       }
     },
   );
+  it("wakes only an authorized session's own sandbox, reporting a fixed code on failure", async () => {
+    const wake = () =>
+      POST(
+        new Request("http://localhost/wake", { method: "POST" }),
+        context(["wake"]),
+      );
+    m.agent.mockResolvedValueOnce(null);
+    expect((await wake()).status).toBe(404);
+    expect(m.ensure).not.toHaveBeenCalled();
+    expect((await wake()).status).toBe(200);
+    expect(m.ensure).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      agentId: "agent",
+      conversationId: "conversation",
+    });
+    m.ensure.mockRejectedValueOnce(new Error("raw docker failure"));
+    const failed = await wake();
+    expect(failed.status).toBe(409);
+    expect(await failed.json()).toEqual({ error: "SANDBOX_WAKE_FAILED" });
+  });
 });

@@ -4,7 +4,10 @@ import { resolveRequestUser } from "@/lib/auth/request-user";
 import { db } from "@/lib/db";
 import { livePort } from "@/lib/process/supervisor";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
-import { proxyConversationWorkspace } from "@/lib/agents/conversation-workspace-proxy";
+import {
+  proxyConversationWorkspace,
+  wakeConversationWorkspace,
+} from "@/lib/agents/conversation-workspace-proxy";
 import { resolvePinnedAgent } from "@/lib/agents/revisions";
 import {
   archivedSandbox,
@@ -61,6 +64,12 @@ async function proxy(req: Request, { params }: Params) {
       work.conversation.sandbox,
       work.conversationId,
     );
+  if (path.length === 1 && path[0] === "wake")
+    return wakeConversationWorkspace(req, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      conversationId: work.conversationId,
+    });
   return proxyConversationWorkspace(req, path, async () => {
     const current = await db.workSession.findFirst({
       where: {
