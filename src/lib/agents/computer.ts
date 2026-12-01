@@ -135,10 +135,11 @@ export async function getAgentComputerState(
 }
 
 /**
- * Turn "work in the dedicated computer" on or off. It is a live full-access
- * attachment, not a revision pin, so every session sees the change on its next
- * turn. Turning it on boots the computer (the first enable creates it from the
- * admin defaults); turning it off keeps the computer and its disks.
+ * The "start dedicated computer" switch. It is a live full-access attachment,
+ * not a revision pin, so every session sees the change on its next turn.
+ * Turning it on attaches and boots the computer (the first enable creates it
+ * from the admin defaults); turning it off detaches and shuts it down, keeping
+ * the computer and its disks.
  */
 export async function setAgentComputerEnabled(
   scope: WorkspaceScope,
@@ -148,9 +149,9 @@ export async function setAgentComputerEnabled(
   const access = await viewerAccess(scope, agentId);
   if (!access.canManage)
     throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
-  if (enabled && !runtimeCanOperate())
+  if (!runtimeCanOperate())
     throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
-  const started = await withAgentDraftLease(agentId, async () => {
+  const target = await withAgentDraftLease(agentId, async () => {
     const agent = await db.agent.findFirst({
       where: {
         id: agentId,
@@ -167,7 +168,7 @@ export async function setAgentComputerEnabled(
         await db.agentExternalSandbox.deleteMany({
           where: { agentId, sandboxId: computerId },
         });
-      return null;
+      return computerId;
     }
     if (!computerId) {
       if (!access.resources)
@@ -221,22 +222,34 @@ export async function setAgentComputerEnabled(
     });
     return computerId;
   });
-  if (started) startStoppedComputer(scope.id, started);
+  if (target) setComputerPower(scope.id, target, enabled);
   return getAgentComputerState(scope, agentId);
 }
 
 /**
- * Boot a stopped computer, or retry a failed one, in the background; a new
- * one is already provisioning.
+ * In the background, boot a stopped computer (or retry a failed one) when
+ * switched on, or shut a running one down when switched off. A new computer is
+ * already provisioning; one still provisioning is left to finish.
  */
-function startStoppedComputer(workspaceId: string, sandboxId: string) {
-  void enqueueSandboxOperation(workspaceId, sandboxId, async () => {
-    const sandbox = await db.sandbox.findFirst({
-      where: { id: sandboxId, workspaceId, kind: "vm" },
-      include: { deployment: true },
-    });
-    if (sandbox && ["stopped", "error"].includes(sandbox.deployment.status))
-      await runVmLifecycle(sandbox, "start");
-    // runVmLifecycle records its own failure outcome and event.
-  }).catch(() => undefined);
+function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
+  // Like the sandbox page's own start/stop, wait briefly for open streams (the
+  // panel's screen closes as the switch turns off) instead of rejecting.
+  void enqueueSandboxOperation(
+    workspaceId,
+    sandboxId,
+    async () => {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: sandboxId, workspaceId, kind: "vm" },
+        include: { deployment: true },
+      });
+      if (!sandbox) return;
+      const status = sandbox.deployment.status;
+      if (on && (status === "stopped" || status === "error"))
+        await runVmLifecycle(sandbox, "start");
+      else if (!on && status === "running")
+        await runVmLifecycle(sandbox, "stop");
+      // runVmLifecycle records its own failure outcome and event.
+    },
+    "drain",
+  ).catch(() => undefined);
 }

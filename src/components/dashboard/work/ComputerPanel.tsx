@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Button } from "@/components/motion/button";
 import { Switch } from "@/components/motion/switch";
 import { notify } from "@/components/dashboard/Toaster";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
@@ -18,8 +17,8 @@ import {
 } from "@/lib/agents/computer-types";
 
 const POLL_MS = 3000;
-/** How long a requested boot may leave a stopped or failed status unchanged. */
-const BOOT_WAIT_MS = 120_000;
+/** How long a requested boot or shutdown may leave the status unchanged. */
+const POWER_WAIT_MS = 120_000;
 type AgentComputerError = (typeof AGENT_COMPUTER_ERRORS)[number];
 
 function isAgentComputerError(code: string | null): code is AgentComputerError {
@@ -33,16 +32,16 @@ export type AgentComputerControl = {
   /** A KVM host exists and the viewer can switch the computer or it is on. */
   visible: boolean;
   pending: boolean;
-  /** Asked to boot and still waiting for the stopped or failed computer to change. */
-  booting: boolean;
+  /** A requested boot or shutdown the computer's status does not show yet. */
+  transition: "starting" | "stopping" | null;
   setEnabled: (enabled: boolean) => void;
-  /** Boot a switched-on computer that is stopped, or retry one that failed. */
-  start: () => void;
 };
 
 /**
- * The Agent's live dedicated-computer switch. Changes apply to every session
- * of the Agent at once; a computer still booting is polled until it settles.
+ * The Agent's live "start dedicated computer" switch: on attaches and boots
+ * the computer, off detaches and shuts it down. Changes apply to every session
+ * of the Agent at once; a computer changing power state is polled until it
+ * settles.
  */
 export function useAgentComputer(
   slug: string,
@@ -56,7 +55,7 @@ export function useAgentComputer(
     at: number;
   } | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
-  const [bootUntil, setBootUntil] = useState<{
+  const [power, setPower] = useState<{
     key: string;
     until: number;
     from: string;
@@ -66,19 +65,22 @@ export function useAgentComputer(
   const state = current?.state ?? null;
   const fetchedAt = current?.at ?? 0;
   const status = state?.computer?.status;
-  // Until the boot changes the status, keep showing it as starting.
-  const booting =
-    (status === "stopped" || status === "error") &&
-    Boolean(state?.computer?.enabled) &&
-    bootUntil?.key === key &&
-    bootUntil.from === status &&
-    fetchedAt < bootUntil.until;
-  // A new, restarting or just switched-on computer, or one still running its
+  const enabled = Boolean(state?.computer?.enabled);
+  // Until the lifecycle changes the status, show the requested power change.
+  const waiting =
+    power?.key === key && power.from === status && fetchedAt < power.until;
+  const transition =
+    waiting && enabled && (status === "stopped" || status === "error")
+      ? "starting"
+      : waiting && !enabled && status === "running"
+        ? "stopping"
+        : null;
+  // A new, restarting, booting or stopping computer, or one still running its
   // setup scripts (the desktop may not exist yet), is polled until it settles.
   const settling =
     status === "provisioning" ||
     status === "starting" ||
-    booting ||
+    transition !== null ||
     (status === "running" && state?.computer?.setup.latestStatus === "running");
 
   useEffect(() => {
@@ -110,25 +112,22 @@ export function useAgentComputer(
   }, [agentId, slug, key, fetchedAt, settling]);
 
   const request = useCallback(
-    async (
-      enabled: boolean,
-      success: "computerTurnedOn" | "computerTurnedOff" | "computerStarting",
-      from: string | undefined,
-    ) => {
+    async (on: boolean) => {
       if (!agentId || inFlight.current) return;
       inFlight.current = true;
       setPendingKey(key);
       const result = await apiRequest<AgentComputerState>(
         `/api/v1/agents/${encodeURIComponent(agentId)}/computer`,
-        { method: "PUT", json: { workspace: slug, enabled } },
+        { method: "PUT", json: { workspace: slug, enabled: on } },
       );
       inFlight.current = false;
       setPendingKey(null);
       if (result.ok && result.data) {
-        setLoaded({ key, state: result.data, at: Date.now() });
-        if (enabled && from)
-          setBootUntil({ key, until: Date.now() + BOOT_WAIT_MS, from });
-        notify(t(success));
+        const at = Date.now();
+        setLoaded({ key, state: result.data, at });
+        const from = result.data.computer?.status;
+        if (from) setPower({ key, until: at + POWER_WAIT_MS, from });
+        notify(t(on ? "computerStarting" : "computerStopping"));
         return;
       }
       const code = result.ok ? null : result.message;
@@ -141,25 +140,16 @@ export function useAgentComputer(
 
   return {
     state,
-    visible: Boolean(
-      state?.available && (state.canManage || state.computer?.enabled),
-    ),
+    visible: Boolean(state?.available && (state.canManage || enabled)),
     pending: pendingKey !== null && pendingKey === key,
-    booting,
-    setEnabled: (enabled) =>
-      void request(
-        enabled,
-        enabled ? "computerTurnedOn" : "computerTurnedOff",
-        status,
-      ),
-    start: () => void request(true, "computerStarting", status),
+    transition,
+    setEnabled: (on) => void request(on),
   };
 }
 
 /**
- * The computer panel: the on/off switch and, while it runs, its screen;
- * otherwise its status. A switched-on computer that is stopped or failed can
- * be started or retried here.
+ * The computer panel: the power switch and, while the computer runs, its
+ * screen; otherwise its status and what to do next.
  */
 export function ComputerPanelBody({
   slug,
@@ -175,20 +165,23 @@ export function ComputerPanelBody({
     () => [{ id: "vm", label: desktopLabel, transport: "rfb", control: true }],
     [desktopLabel],
   );
-  const { state, pending, booting } = control;
+  const { state, pending, transition } = control;
   if (!state) return null;
   const computer = state.computer;
   const enabled = computer?.enabled ?? false;
   const locked = !computer && !state.canCreate;
-  // Show the requested boot before the lifecycle changes the status.
-  const shown =
-    computer && booting ? { ...computer, status: "starting" } : computer;
-  const screen = computer?.status === "running" && state.canViewScreen;
-  const failed = computer?.status === "error" && !booting;
-  const startable =
-    enabled &&
-    state.canManage &&
-    (computer?.status === "stopped" || computer?.status === "error");
+  const status = transition ?? computer?.status;
+  const screen =
+    computer && enabled && status === "running" && state.canViewScreen
+      ? computer
+      : null;
+  const note = !enabled
+    ? null
+    : status === "error"
+      ? t("computerRetryHint")
+      : status === "stopped"
+        ? t("computerSleeping")
+        : null;
   return (
     <div
       data-ui="workspace-computer-panel"
@@ -208,47 +201,37 @@ export function ComputerPanelBody({
         </div>
         {locked ? (
           <p className="text-xs text-muted-foreground">{t("computerLocked")}</p>
-        ) : enabled ? (
+        ) : (
           <p className="text-xs text-muted-foreground">{t("computerHint")}</p>
-        ) : null}
+        )}
       </div>
-      {shown && !screen ? (
+      {computer && status && !screen ? (
         <div className="self-start">
-          <StatusBadge status={shown.status} />
+          <StatusBadge status={status} />
         </div>
       ) : null}
-      {failed ? (
+      {status === "error" ? (
         <p role="alert" className="text-xs text-destructive">
-          {computer.failureCode
+          {computer?.failureCode
             ? s(VM_FAILURE_MESSAGES[computer.failureCode])
             : t("computerFailed")}
         </p>
       ) : null}
-      {screen && computer.setup.latestStatus === "running" ? (
+      {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+      {screen?.setup.latestStatus === "running" ? (
         <p className="text-xs text-muted-foreground">
           {t("computerSetupRunning")}
         </p>
       ) : screen ? (
         <div className="min-h-80 flex-1 overflow-hidden rounded-xl border border-border">
           <SandboxScreen
-            key={computer.sandboxId}
+            key={screen.sandboxId}
             workspace={slug}
-            sandboxId={computer.sandboxId}
+            sandboxId={screen.sandboxId}
             displays={displays}
             running
           />
         </div>
-      ) : startable && !booting ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="self-start"
-          disabled={pending}
-          onClick={control.start}
-        >
-          {failed ? t("computerRetry") : s("start")}
-        </Button>
       ) : null}
     </div>
   );

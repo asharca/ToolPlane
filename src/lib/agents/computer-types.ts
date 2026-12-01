@@ -15,7 +15,7 @@ export type AgentComputer = {
   cpus: number;
   memoryGiB: number;
   diskGiB: number;
-  /** The saved draft attaches it with full access ("work in this computer" is on). */
+  /** Attached with full access: the "start dedicated computer" switch is on. */
   enabled: boolean;
   /** Number of setup script entries and the latest run's status. */
   setup: { entries: number; latestStatus: SetupRunStatus | null };

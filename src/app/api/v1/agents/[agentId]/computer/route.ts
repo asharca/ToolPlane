@@ -23,7 +23,7 @@ const ERROR_STATUS = {
 
 const noStore = { "Cache-Control": "private, no-store" };
 
-/** The Agent's dedicated computer switch; the computer itself is managed on its sandbox page. */
+/** The Agent's "start dedicated computer" power switch; the computer itself is managed on its sandbox page. */
 async function handle(
   req: Request,
   { params }: { params: Promise<{ agentId: string }> },
