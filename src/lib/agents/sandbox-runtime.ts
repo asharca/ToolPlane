@@ -18,7 +18,7 @@ import { posix } from "node:path";
 import { readFile } from "node:fs/promises";
 import { db } from "@/lib/db";
 import { attachmentHardLimit } from "./attachment-limits";
-import { modelReasoningSupported } from "./model";
+import { modelImageInputSupported, modelReasoningSupported } from "./model";
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
 import {
   sandboxContainerName,
@@ -562,10 +562,27 @@ export function sandboxRuntimeExecWrapper(controlPrefix: string): string {
   return `pid_file=$1; shift; umask 077; printf '%s\\n' "$$" > "$pid_file"; trap 'rm -f -- "$pid_file"' EXIT; printf '${controlPrefix}%s\\n' "$$"; "$@"`;
 }
 
+export type PiModelInput = ("text" | "image")[];
+
+/** Screenshots reach the model only when its record (or the catalog) accepts images. */
+export async function piModelInput(
+  providerId: string,
+  modelId: string,
+): Promise<PiModelInput> {
+  const record = await db.providerModel.findUnique({
+    where: { providerId_modelId: { providerId, modelId } },
+    select: { inputModalities: true },
+  });
+  return modelImageInputSupported(modelId, record)
+    ? ["text", "image"]
+    : ["text"];
+}
+
 export function buildPiModelsConfig(options: {
   provider: SandboxRuntimeProvider;
   modelId: string;
   modelProxyBase: string;
+  input: PiModelInput;
 }): string {
   return JSON.stringify(
     {
@@ -580,7 +597,7 @@ export function buildPiModelsConfig(options: {
               id: options.modelId,
               name: options.modelId,
               reasoning: false,
-              input: ["text"],
+              input: options.input,
               contextWindow: 128_000,
               maxTokens: 16_384,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

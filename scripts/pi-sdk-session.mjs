@@ -1062,12 +1062,15 @@ function toolPayload(value, toolName) {
   if (value === undefined) return undefined;
   const text =
     typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  // Keep a single desktop screenshot within the bound below as its native image
+  // Keep a single desktop screenshot (the session desktop's tools, or a KVM
+  // computer's MCP `desktop` tool) within the bound below as its native image
   // block for realtime UI and persisted tool history, not base64 text cut in half
   // by the ordinary textual-output budget.
   const image = value?.content?.[0];
   if (
-    (toolName === "desktop_browser" || toolName === "desktop_computer") &&
+    /^(desktop_browser|desktop_computer|mcp__s\d+_t\d+__desktop)$/.test(
+      toolName,
+    ) &&
     text.length <= 206_000 &&
     value.content.length === 1 &&
     image?.type === "image" &&

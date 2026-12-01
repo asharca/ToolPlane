@@ -38,6 +38,7 @@ import {
   waitForSandboxRuntimeInstall,
   httpUrl,
   buildPiModelsConfig,
+  piModelInput,
   PI_SDK_RUNTIME,
   type AgentPromptInvocation,
   TURN_TIMEOUT_MS,
@@ -257,7 +258,12 @@ export async function runPiSdk(
           (path) => `${item.root}/${path}`,
         ),
       );
-  const models = JSON.parse(buildPiModelsConfig(options)).providers.toolplane;
+  const models = JSON.parse(
+    buildPiModelsConfig({
+      ...options,
+      input: await piModelInput(options.provider.id, options.modelId),
+    }),
+  ).providers.toolplane;
   const sessionModel = {
     ...models.models[0],
     ...(options.reasoningEffort && options.reasoningEffort !== "default"
@@ -307,6 +313,7 @@ export async function runPiSdk(
             provider,
             modelId: selected.model,
             modelProxyBase: runtimeModelProxyBase(provider.id),
+            input: await piModelInput(provider.id, selected.model),
           }),
         ).providers.toolplane;
         advisor = {

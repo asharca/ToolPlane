@@ -18,7 +18,11 @@ import { enqueueSandboxOperation } from "./lifecycle";
 import { beginAgentConversationSandboxAccess } from "./activity";
 import { runVmLifecycle } from "./vm/lifecycle";
 import { computerSetupProgress } from "./vm/setup";
-import { TOOLS } from "../../../scripts/sandbox-tool-catalog.mjs";
+import { sandboxToolCatalog } from "../../../scripts/sandbox-tool-catalog.mjs";
+import { vmScreenUserControlled } from "./connector-broker";
+
+/** Below the agent runtime's sandbox proxy timeout, so the wait reports itself. */
+const USER_CONTROL_WAIT_MS = 150_000;
 
 /** Sandbox row shape needed to list or invoke its runtime tools. */
 export type DispatchableSandbox = {
@@ -69,7 +73,9 @@ export async function listSandboxTools(
       sandbox.kind === "vm" &&
       ["stopped", "provisioning"].includes(sandbox.deployment.status)
     )
-      return TOOLS.filter((tool) => permitted(sandbox, allowed, tool.name));
+      return sandboxToolCatalog(sandbox.kind).filter((tool) =>
+        permitted(sandbox, allowed, tool.name),
+      );
     return [];
   }
   // Sandbox runtime catalogs are fixed code, never persisted per deployment.
@@ -102,6 +108,21 @@ export async function callSandboxTool(
     return sandboxToolError(
       "Sandbox is stopped, unavailable or under maintenance. No command was submitted.",
     );
+  // Agent input waits while a person drives the computer's screen.
+  if (
+    sandbox.kind === "vm" &&
+    name === "desktop" &&
+    args.action !== "screenshot"
+  ) {
+    const deadline = Date.now() + USER_CONTROL_WAIT_MS;
+    while (vmScreenUserControlled(sandbox.id)) {
+      if (Date.now() >= deadline)
+        return sandboxToolError(
+          "The user is still controlling the computer's screen. No input was sent; take a screenshot and retry after they hand it back.",
+        );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
   const release = beginWorkspaceOperation(sandbox.workspaceId);
   if (!release)
     return sandboxToolError(

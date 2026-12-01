@@ -21,6 +21,7 @@ import {
   resolveSandboxMcpToolOrigin,
   displayValue,
   buildPiModelsConfig,
+  piModelInput,
   sandboxRuntimeStateRoot,
   buildSandboxTranscript,
   waitForSandboxRuntimeInstall,
@@ -189,6 +190,7 @@ export async function runNativeSessionExec(
           provider: selected.provider,
           modelId: selected.model,
           modelProxyBase: runtimeModelProxyBase(selected.provider.id),
+          input: await piModelInput(selected.provider.id, selected.model),
         }),
       ).providers.toolplane;
       return {

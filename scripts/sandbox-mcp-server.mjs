@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import pty from "node-pty";
 import { createSshSandbox } from "./ssh-sandbox-adapter.mjs";
-import { TOOLS } from "./sandbox-tool-catalog.mjs";
+import { sandboxToolCatalog } from "./sandbox-tool-catalog.mjs";
 
 const NAME = process.env.MCP_NAME || "sandbox";
 const KIND =
@@ -67,10 +67,11 @@ const CONTAINER = `toolplane-sandbox-${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_
 const USER_ENV = parseEnvJson(process.env.SANDBOX_ENV_JSON || "{}");
 const SSH =
   KIND === "ssh"
-    ? createSshSandbox(JSON.parse(process.env.SANDBOX_SSH_CONFIG || "{}"), {
-        id: SANDBOX_ID,
-        name: NAME,
-      })
+    ? createSshSandbox(
+        JSON.parse(process.env.SANDBOX_SSH_CONFIG || "{}"),
+        { id: SANDBOX_ID, name: NAME },
+        { desktop: process.env.SANDBOX_KIND === "vm" },
+      )
     : null;
 const WORKSPACE_ROOT = "/workspace";
 // Keep in sync with SANDBOX_AGENT_HOME in src/lib/agents/sandbox-runtime.ts.
@@ -1633,7 +1634,7 @@ function handleRpc(msg) {
     case "ping":
       return ok({});
     case "tools/list":
-      return ok({ tools: TOOLS });
+      return ok({ tools: sandboxToolCatalog(process.env.SANDBOX_KIND) });
     case "tools/call":
       return Promise.resolve(callTool(params?.name, params?.arguments)).then(
         (result) =>

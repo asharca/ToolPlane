@@ -118,7 +118,7 @@ export function parseSandboxScopes(raw: string | null): SandboxOAuthScope[] {
   return scopes as SandboxOAuthScope[];
 }
 export function toolOAuthScope(name: string): SandboxOAuthScope {
-  if (name === "shell_exec" || name === "process_exec")
+  if (name === "shell_exec" || name === "process_exec" || name === "desktop")
     return "sandbox:execute";
   if (name === "write_file" || name === "delete_file") return "sandbox:write";
   return "sandbox:read";

@@ -28,9 +28,10 @@ apt_install update`;
 export const setupTemplates: SetupTemplate[] = [
   {
     id: "desktop",
-    check: "systemctl is-active --quiet toolplane-desktop",
+    check:
+      "systemctl is-active --quiet toolplane-desktop && command -v xdotool >/dev/null && command -v import >/dev/null",
     setup: `${apt}
-apt_install install -y --no-install-recommends xfce4 tigervnc-standalone-server dbus-x11 xfce4-terminal x11-utils xfonts-base
+apt_install install -y --no-install-recommends xfce4 tigervnc-standalone-server dbus-x11 xfce4-terminal x11-utils xfonts-base xdotool imagemagick
 sudo -n install -d /usr/local/libexec
 sudo -n tee /usr/local/libexec/toolplane-desktop >/dev/null <<'DESKTOP'
 #!/bin/bash

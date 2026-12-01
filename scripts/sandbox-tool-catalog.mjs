@@ -128,3 +128,48 @@ export const TOOLS = [
     },
   },
 ];
+
+/** Computer use on a KVM computer's own X display (`:1`), not any other desktop. */
+export const DESKTOP_TOOL = {
+  name: "desktop",
+  description:
+    'See and operate this computer\'s graphical desktop (X display :1). The user watches it live in the dedicated computer panel and can take over. Screenshots are scaled to at most 1280 px wide; coordinates are pixels in the latest screenshot, from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "super"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. While the user controls the screen, input actions wait until they hand it back; take a fresh screenshot afterwards. Start GUI programs from shell_exec with DISPLAY=:1.',
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "screenshot",
+          "click",
+          "double_click",
+          "right_click",
+          "middle_click",
+          "move",
+          "drag",
+          "type",
+          "key",
+          "scroll",
+          "wait",
+        ],
+      },
+      x: { type: "integer", minimum: 0 },
+      y: { type: "integer", minimum: 0 },
+      to_x: { type: "integer", minimum: 0 },
+      to_y: { type: "integer", minimum: 0 },
+      text: { type: "string", maxLength: 4000 },
+      keys: { type: "string", maxLength: 200 },
+      direction: { type: "string", enum: ["up", "down", "left", "right"] },
+      amount: { type: "integer", minimum: 1, maximum: 50 },
+      seconds: { type: "number", minimum: 0, maximum: 30 },
+      screenshot: { type: "boolean" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
+/** The live catalog of one sandbox kind; only KVM computers have a desktop tool. */
+export function sandboxToolCatalog(kind) {
+  return kind === "vm" ? [...TOOLS, DESKTOP_TOOL] : TOOLS;
+}

@@ -1247,6 +1247,19 @@ export async function setScreenSessionControl(
   return state().screenSessions.get(sessionId) === session;
 }
 
+/** A person is driving this KVM computer's screen through an open viewer. */
+export function vmScreenUserControlled(sandboxId: string): boolean {
+  for (const session of state().screenSessions.values())
+    if (
+      session.kind === "vm" &&
+      session.sandboxId === sandboxId &&
+      session.control &&
+      session.viewer?.readyState === WebSocket.OPEN
+    )
+      return true;
+  return false;
+}
+
 export function connectorStatus(sandboxId: string): {
   connected: boolean;
   connectedAt: string | null;

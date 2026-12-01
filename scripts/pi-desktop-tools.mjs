@@ -136,7 +136,7 @@ function createComputerTool(env) {
   return {
     name: "desktop_computer",
     label: "Desktop",
-    description: `Operate the sandbox's graphical desktop (${env.size}, X display ${env.display}) that the user can watch live and take over. Coordinates are screen pixels from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "Escape"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. Prefer desktop_browser for web pages. While the user has taken over the screen, actions wait until they hand it back; take a fresh screenshot afterwards because the screen may have changed.`,
+    description: `Operate the session sandbox's own graphical desktop (${env.size}, X display ${env.display}) that the user can watch live and take over; it is not an attached computer, which has its own desktop tool. Coordinates are screen pixels from the top-left. Actions: screenshot; click, double_click, right_click, middle_click, move (x, y); drag (x, y → to_x, to_y); type (text); key (keys in xdotool syntax, e.g. "ctrl+l", "Return", "Escape"); scroll (x, y, direction, amount); wait (seconds). Mutating actions return a fresh screenshot unless screenshot is false. Prefer desktop_browser for web pages. While the user has taken over the screen, actions wait until they hand it back; take a fresh screenshot afterwards because the screen may have changed.`,
     parameters: {
       type: "object",
       properties: {

@@ -15,6 +15,7 @@ import {
   normalizeReasoningLevel,
 } from "@/lib/agents/constants";
 import {
+  piModelInput,
   sandboxTurnTimeoutMs,
   type RunSandboxAgentTurnOptions,
 } from "@/lib/agents/sandbox-runtime";
@@ -262,6 +263,8 @@ export async function localTaskOptions(
     a2aLeaseToken: row.leaseToken,
   });
   const modelContext = resolveModelContext(provider, model);
+  const seesImages =
+    !computer || (await piModelInput(provider.id, model)).includes("image");
   const chat =
     grant.entryPolicy?.kind === "chat" && !grant.ancestorTaskIds.length
       ? await db.conversation.findFirst({
@@ -429,7 +432,13 @@ export async function localTaskOptions(
             `Work in your dedicated computer ${JSON.stringify(computer.name)} using the MCP tools labelled external sandbox ${JSON.stringify(computer.name)}.`,
             "Install system packages, runtimes and dependencies there. Run builds, tests and services there. The computer runs Ubuntu 24.04 as user toolplane with passwordless sudo. Use tool paths relative to /home/toolplane. Absolute paths are rejected.",
             "The computer wakes automatically on the first tool call, which may take about 15 seconds. Its disk persists and is shared by all sessions of this agent. Check before reinstalling software, use a per-task directory, and leave other sessions' work intact.",
-            "Baseline tooling comes from setup scripts that the user edits in ToolPlane. Suggest adding repeated installs there. HTTP(S) may use an environment-configured proxy and policy may block some hosts. If a desktop is installed, run GUI apps on DISPLAY=:1 so the user can watch or take over.",
+            "Baseline tooling comes from setup scripts that the user edits in ToolPlane. Suggest adding repeated installs there. HTTP(S) may use an environment-configured proxy and policy may block some hosts.",
+            "The computer's screen is the one the user watches in the dedicated computer panel. To see or operate it, use that sandbox's desktop tool (screenshot, click, type, key, scroll) and start GUI apps on DISPLAY=:1. desktop_browser and desktop_computer, when present, drive a separate browser desktop inside the local session sandbox, never this computer: do not use them for the computer's screen.",
+            ...(seesImages
+              ? []
+              : [
+                  "Your current model cannot view images: desktop screenshots are shown to the user but not to you. When a task depends on seeing the screen, say so and suggest switching to an image-capable model instead of guessing coordinates or reconstructing the screen with OCR.",
+                ]),
             "Use the local gVisor session sandbox only for uploaded inputs and deliverables. Use sandbox_file_transfer to push inputs into the computer and pull deliverables into outputs/ before calling a2a_publish_artifact.",
           ].join("\n")
         : undefined,

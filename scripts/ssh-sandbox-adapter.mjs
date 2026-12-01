@@ -179,7 +179,9 @@ export function sshTerminalSpec(raw, cwd = ".") {
   };
 }
 
-export function createSshSandbox(raw, identity = {}) {
+/** `desktop` exposes the guest X display; only ToolPlane KVM computers enable it. */
+export function createSshSandbox(raw, identity = {}, options = {}) {
+  const tools = options.desktop ? new Set([...TOOLS, "desktop"]) : TOOLS;
   const target = validateSshTarget(raw);
   const active = new Set();
   for (const [filename, secret] of [
@@ -200,11 +202,13 @@ export function createSshSandbox(raw, identity = {}) {
   const remoteWorker = `/usr/bin/python3 -u -c ${quote(worker)}`;
 
   async function request(tool, args = {}, env = {}) {
-    if (!TOOLS.has(tool)) throw new Error("Unknown SSH sandbox tool.");
+    if (!tools.has(tool)) throw new Error("Unknown SSH sandbox tool.");
     const timeout =
       tool === "shell_exec" || tool === "process_exec"
         ? (args.timeoutMs ?? 30000)
-        : 30000;
+        : tool === "desktop"
+          ? 120000
+          : 30000;
     if (
       typeof timeout !== "number" ||
       !Number.isFinite(timeout) ||
@@ -276,9 +280,10 @@ export function createSshSandbox(raw, identity = {}) {
       await request("sandbox_info");
     },
     async callTool(tool, args, env) {
-      if (!TOOLS.has(tool)) return null;
+      if (!tools.has(tool)) return null;
       try {
         const response = await request(tool, args, env);
+        if (tool === "desktop") return desktopResult(response.result);
         const result =
           tool === "sandbox_info"
             ? { ...response.result, ...identity }
@@ -304,5 +309,19 @@ export function createSshSandbox(raw, identity = {}) {
       }
       active.clear();
     },
+  };
+}
+
+/** A fresh screenshot stands alone as one image block, as the session UI renders it. */
+function desktopResult(result) {
+  if (typeof result.error === "string")
+    return { content: [{ type: "text", text: result.error }], isError: true };
+  return {
+    content: [
+      typeof result.image === "string"
+        ? { type: "image", data: result.image, mimeType: "image/jpeg" }
+        : { type: "text", text: String(result.text ?? "done") },
+    ],
+    isError: false,
   };
 }
