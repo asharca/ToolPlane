@@ -41,16 +41,11 @@ import type {
 import type { PiPackageManifestV1 } from "@/lib/pi-packages/manifest";
 import { z } from "zod";
 import type { ReasoningEffort } from "./constants";
-import {
-  agentSessionWorkingDirectory,
-  agentSessionWorkspaceRoot,
-  type AgentSessionIdentity,
-} from "./session-paths";
+import { agentSessionWorkingDirectory } from "./session-paths";
 import type { AgentExecutionStage } from "./execution-stages";
 import {
   isSupportedPiVersion,
   PI_SDK_VERSION,
-  PI_SDK_VERSIONS,
   PI_SDK_RUNTIME_DIRECTORY,
 } from "./pi-version";
 import type {
@@ -311,7 +306,7 @@ function safeSegment(value: string, fallback: string): string {
 
 function runtimeFilePath(
   part: SandboxRuntimeMessage["parts"][number],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string | null {
   if (!part.providerMetadata || typeof part.providerMetadata !== "object")
     return null;
@@ -321,8 +316,8 @@ function runtimeFilePath(
   const value = (toolplane as Record<string, unknown>).runtimePath;
   if (typeof value !== "string") return null;
   try {
-    return identity
-      ? agentSessionWorkingDirectory(identity, value)
+    return workspaceRoot
+      ? agentSessionWorkingDirectory(workspaceRoot, value)
       : normalizeSandboxWorkingDirectory(value);
   } catch {
     return null;
@@ -331,7 +326,7 @@ function runtimeFilePath(
 
 function messagePartText(
   part: SandboxRuntimeMessage["parts"][number],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string | null {
   if (part.type === "text" && typeof part.text === "string") return part.text;
   if (part.type === "work-tool" && part.toolName) {
@@ -345,7 +340,7 @@ function messagePartText(
   const filename =
     (typeof part.filename === "string" ? part.filename.trim() : "") ||
     "attachment";
-  const path = runtimeFilePath(part, identity);
+  const path = runtimeFilePath(part, workspaceRoot);
   if (path) return attachedFileText(filename, path);
   return `[Attached ${part.type === "image" ? "image" : "file"}: ${filename.replace(/\s+/g, " ").slice(0, 240)}; bytes are not mounted in this sandbox turn]`;
 }
@@ -376,14 +371,14 @@ export function normalizeSandboxWorkingDirectory(value: unknown): string {
 
 export function buildSandboxTranscript(
   messages: readonly SandboxRuntimeMessage[],
-  identity?: AgentSessionIdentity,
+  workspaceRoot?: string,
 ): string {
   return messages
     .flatMap((message) => {
       if (message.role !== "user" && message.role !== "assistant") return [];
       const text = message.parts
         .flatMap((part) => {
-          const value = messagePartText(part, identity);
+          const value = messagePartText(part, workspaceRoot);
           return value?.trim() ? [value] : [];
         })
         .join("\n")
@@ -712,49 +707,6 @@ export function recoverPiSdkPackageReferences(value: unknown) {
   return proof.data.packages;
 }
 
-/** Read before overwriting private config; a checksum alone cannot recover a preimage. */
-export async function readLegacyPiSdkPackageReferences(input: {
-  sandboxId: string;
-  agentId: string;
-  runtimeSessionId: string;
-  conversationId?: string;
-  a2aContextId?: string;
-}) {
-  const workspaceRoot =
-    input.conversationId || input.a2aContextId
-      ? agentSessionWorkspaceRoot(input)
-      : "/workspace";
-  const root = sandboxRuntimeStateRoot("pi-sdk", input.agentId, workspaceRoot);
-  const output = await runTrackedDockerExec({
-    container: sandboxContainerName(input.sandboxId),
-    workdir: "/workspace",
-    executable: "node",
-    args: [
-      "-e",
-      `
-      const fs = require('node:fs');
-      const [statePath, configPath] = process.argv.slice(1);
-      if (!fs.existsSync(statePath)) {
-        throw Error('PI_SDK_LEGACY_RECOVERY_REQUIRED');
-      } else {
-        const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        if (saved.runtimeKind !== 'pi-sdk' || !${JSON.stringify(PI_SDK_VERSIONS)}.includes(saved.sdkVersion)) throw Error('PI_SDK_LEGACY_RECOVERY_REQUIRED');
-        const config = saved.packageReferences ? null : JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        const refs = (saved.packageReferences ?? config.packages).map(({marketInstallId, releaseId, checksum, mcpBindingsChecksum}) => ({marketInstallId, releaseId, checksum, ...(mcpBindingsChecksum ? {mcpBindingsChecksum} : {})}));
-        process.stdout.write(JSON.stringify({ packageSetChecksum: saved.packageSetChecksum, packages: refs }));
-      }
-    `,
-      `${root}/sessions/${safeSegment(input.runtimeSessionId, "runtime session")}.json`,
-      `${root}/host/${safeSegment(input.runtimeSessionId, "runtime session")}.json`,
-    ],
-    timeoutMs: 10_000,
-    maxStdoutBytes: 32_000,
-  }).catch(() => {
-    throw new Error("PI_SDK_LEGACY_RECOVERY_REQUIRED");
-  });
-  const refs: unknown = JSON.parse(output);
-  return recoverPiSdkPackageReferences(refs);
-}
 /** Read-only export runs beside an active turn, never through the model/broker queue. */
 export async function runSandboxSessionExport(input: {
   sandboxId: string;
@@ -871,13 +823,9 @@ async function runSessionSandboxAgentTurn(
   const sandboxDeploymentId = assigned.deploymentId;
   const container = sandboxContainerName(options.sandboxId);
   const workspaceRoot = assigned.workspaceRoot ?? "/workspace";
-  const workdir =
-    assigned.identity && workspaceRoot !== "/workspace"
-      ? agentSessionWorkingDirectory(
-          assigned.identity,
-          options.workingDirectory,
-        )
-      : normalizeSandboxWorkingDirectory(options.workingDirectory);
+  const workdir = assigned.identity
+    ? agentSessionWorkingDirectory(workspaceRoot, options.workingDirectory)
+    : normalizeSandboxWorkingDirectory(options.workingDirectory);
   const prompt = buildSandboxTranscript(options.messages);
   if (!prompt && !options.command)
     throw new Error("The sandbox runtime turn has no user-visible message.");

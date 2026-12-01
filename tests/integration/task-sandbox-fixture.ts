@@ -102,10 +102,13 @@ export async function mapTaskSandbox(row: A2ATask) {
   const mapping = {
     sandboxId,
     conversationId: conversationId ?? undefined,
-    workspaceRoot: agentSessionWorkspaceRoot({
-      conversationId: conversationId ?? undefined,
-      a2aContextId: row.contextId,
-    }),
+    workspaceRoot: agentSessionWorkspaceRoot(
+      {
+        conversationId: conversationId ?? undefined,
+        a2aContextId: row.contextId,
+      },
+      false,
+    ),
   };
   mappings.set(row.contextId, mapping);
   return mapping;

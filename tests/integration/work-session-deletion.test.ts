@@ -406,7 +406,7 @@ describe.sequential("Work conversation deletion", () => {
       const sibling = await sandboxFixture(peer);
       liveSandboxes.push(sandbox.id, sibling.id);
       const directory = (id: string) =>
-        agentSessionWorkspaceRoot({ conversationId: id }).slice(
+        agentSessionWorkspaceRoot({ conversationId: id }, false).slice(
           "/workspace/".length,
         );
       const volume = sandboxVolumeName(sandbox.id);

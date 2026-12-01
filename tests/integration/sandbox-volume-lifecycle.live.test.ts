@@ -117,12 +117,14 @@ async function alpine(volume: string, script: string): Promise<string> {
 
     it("migrates complete legacy workspaces idempotently without replacing edits or source history", async () => {
       await createDockerVolume(sharedVolume);
-      const first = agentSessionWorkspaceRoot({
-        conversationId: "first",
-      }).slice("/workspace/".length);
-      const second = agentSessionWorkspaceRoot({
-        conversationId: "second",
-      }).slice("/workspace/".length);
+      const first = agentSessionWorkspaceRoot(
+        { conversationId: "first" },
+        false,
+      ).slice("/workspace/".length);
+      const second = agentSessionWorkspaceRoot(
+        { conversationId: "second" },
+        false,
+      ).slice("/workspace/".length);
       const checksum = await digestDockerVolume(sourceVolume);
       const source = {
         volumeName: sourceVolume,
@@ -164,9 +166,10 @@ async function alpine(volume: string, script: string): Promise<string> {
       expect(
         await alpine(sharedVolume, `cat '/data/${first}/file with spaces.txt'`),
       ).toBe("retained-edit");
-      const failed = agentSessionWorkspaceRoot({
-        a2aContextId: "failed",
-      }).slice("/workspace/".length);
+      const failed = agentSessionWorkspaceRoot(
+        { a2aContextId: "failed" },
+        false,
+      ).slice("/workspace/".length);
       await expect(
         initializeDockerSessionWorkspace(sharedVolume, failed, {
           ...source,

@@ -409,12 +409,14 @@ export async function localTaskOptions(
       work
         ? workSystemPrompt(
             agentSessionWorkingDirectory(
-              mapped,
+              mapped.workspaceRoot,
               grant.entryPolicy?.workingDirectory,
             ),
           )
         : undefined,
-      `Your session workspace is ${mapped.workspaceRoot}. Resolve historical /workspace/... file references beneath this directory.`,
+      mapped.workspaceRoot === "/workspace"
+        ? "Your session workspace is /workspace."
+        : `Your session workspace is ${mapped.workspaceRoot}. Resolve historical /workspace/... file references beneath this directory.`,
       !agent.disabledBuiltinTools.includes("todo")
         ? TASK_WORKFLOW_INSTRUCTIONS
         : undefined,

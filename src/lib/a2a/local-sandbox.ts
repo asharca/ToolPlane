@@ -251,9 +251,7 @@ async function fileProcess(
       "-e",
       source + command,
       sandboxFilePath(
-        mapping.workspaceRoot === "/workspace"
-          ? path
-          : agentSessionWorkingDirectory(mapping, path),
+        agentSessionWorkingDirectory(mapping.workspaceRoot, path),
       ),
     ],
     { stdio: ["pipe", "pipe", "pipe"], signal: combined },

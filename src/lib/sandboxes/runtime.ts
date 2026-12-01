@@ -351,6 +351,7 @@ export async function readHistoricalSandboxVolume(
     operation: "list_dir" | "read_file" | "download_file";
     path: string;
     root?: "workspace";
+    /** Session subtree, or "" for a flat session; private runtime state stays hidden. */
     sessionDirectory?: string;
   },
 ): Promise<unknown> {
@@ -362,17 +363,18 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 (async () => {
   const input = JSON.parse(process.argv[1]);
-  const root = path.join('/history', input.sessionDirectory || (input.root ? 'workspace' : ''));
+  const session = input.sessionDirectory !== undefined;
+  const root = path.join('/history', session ? input.sessionDirectory : (input.root ? 'workspace' : ''));
   if (await fs.realpath(root) !== root) throw Error('Invalid root');
   const target = await fs.realpath(path.resolve(root, input.path || '.'));
   if (target !== root && !target.startsWith(root + '/')) throw Error('Invalid path');
   const privatePath = name => name.startsWith('.toolplane');
-  if (input.sessionDirectory && path.relative(root, target).split(path.sep).some(privatePath)) throw Error('Invalid path');
+  if (session && path.relative(root, target).split(path.sep).some(privatePath)) throw Error('Invalid path');
   const stat = await fs.stat(target);
   let result;
   if (input.operation === 'list_dir') {
     if (!stat.isDirectory()) throw Error('Not a directory');
-    const names = (await fs.readdir(target)).filter(name => !input.sessionDirectory || !privatePath(name));
+    const names = (await fs.readdir(target)).filter(name => !session || !privatePath(name));
     const entries = await Promise.all(names.sort().map(async name => {
       const info = await fs.lstat(path.join(target, name));
       return { name, type: info.isDirectory() ? 'dir' : 'file', size: info.size };
@@ -507,21 +509,26 @@ type SessionWorkspaceSource = {
   directory?: string;
 };
 
-/** Publish a complete session subtree once; retries never merge into live files. */
+/**
+ * Publish a complete session workspace once; retries never merge into live
+ * files. An empty directory publishes a flat session at the volume root.
+ */
 export async function initializeDockerSessionWorkspace(
   destinationVolume: string,
   directory: string,
   source?: SessionWorkspaceSource,
 ): Promise<void> {
-  if (!SESSION_DIRECTORY.test(directory))
+  const flat = directory === "";
+  if (!flat && !SESSION_DIRECTORY.test(directory))
     throw new Error("Invalid session workspace directory.");
   await assertDockerVolumeExists(destinationVolume);
   if (source) {
     await assertDockerVolumeExists(source.volumeName);
     if (
       (source.directory
-        ? !SESSION_DIRECTORY.test(source.directory)
+        ? flat || !SESSION_DIRECTORY.test(source.directory)
         : !/^[a-f0-9]{64}$/.test(source.checksum ?? "")) ||
+      (flat && source.sourceSandboxId) ||
       source.volumeName === destinationVolume
     )
       throw new Error("Invalid session workspace source.");
@@ -535,7 +542,32 @@ export async function initializeDockerSessionWorkspace(
     legacyWorkspaceRoot: source?.sourceSandboxId ? "/workspace" : null,
   });
   const helperName = `toolplane-volume-copy-${randomUUID()}`;
-  const script = `set -euo pipefail
+  // The volume is unbound until the marker exists, so a failed flat attempt is discarded.
+  const flatScript = `set -euo pipefail
+marker="$2"
+checksum="$3"
+if test -e /to/.toolplane-session-init.json || test -L /to/.toolplane-session-init.json; then
+  test ! -L /to/.toolplane-session-init.json
+  test "$(cat /to/.toolplane-session-init.json)" = "$marker"
+  exit 0
+fi
+find /to -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+chmod 0777 /to
+if test -n "$checksum"; then
+  stage="$(mktemp -d /to/.toolplane-stage-XXXXXXXX)"
+  trap 'rm -rf -- "$stage"' EXIT
+  digest() { tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$1" -cf - . | sha256sum | cut -d ' ' -f 1; }
+  tar -C /from -cf - . | tar -C "$stage" -xpf -
+  test "$(digest "$stage")" = "$checksum"
+  # Template runtime state, logins and markers never enter a new session.
+  rm -rf -- "$stage/.toolplane" "$stage/.toolplane-session-init.json" "$stage/.toolplane-shared-migration.json"
+  find "$stage" -mindepth 1 -maxdepth 1 -exec mv -t /to -- {} +
+fi
+printf '%s' "$marker" > /to/.toolplane-session-init.json
+`;
+  const script = flat
+    ? flatScript
+    : `set -euo pipefail
 root="/to/$1"
 marker="$2"
 checksum="$3"
@@ -642,9 +674,16 @@ mv -T -- "$stage" "$root"
   if (copyError) throw copyError;
 }
 
+/** Fork sources mount here; a flat target already owns /workspace. */
+export const FORK_SOURCE_MOUNT = "/toolplane-fork-source";
+
 /** Run trusted SDK maintenance with only the selected session subdirectories mounted. */
 export async function runOfflinePiSession(input: {
-  source: { sandboxId: string; workspaceRoot: string };
+  source: {
+    sandboxId: string;
+    workspaceRoot: string;
+    mountAt?: typeof FORK_SOURCE_MOUNT;
+  };
   target?: { sandboxId: string; workspaceRoot: string };
   script: string;
 }) {
@@ -668,7 +707,7 @@ export async function runOfflinePiSession(input: {
       [
         "type=volume",
         `src=${volume}`,
-        `dst=${session.workspaceRoot}`,
+        `dst=${"mountAt" in session && session.mountAt ? session.mountAt : session.workspaceRoot}`,
         ...(directory ? [`volume-subpath=${directory}`] : []),
         ...(writable ? [] : ["readonly"]),
       ].join(","),
@@ -719,7 +758,7 @@ async function piCheckpointCommand(
 ) {
   await assertDockerVolumeExists(volumeName);
   if (
-    !/^\/workspace\/conversations\/(?:conversation|context)-[a-f0-9]{64}\/\.toolplane\/runtimes\/pi-sdk\/agents\/[A-Za-z0-9_.-]+$/.test(
+    !/^\/workspace(?:\/conversations\/(?:conversation|context)-[a-f0-9]{64})?\/\.toolplane\/runtimes\/pi-sdk\/agents\/[A-Za-z0-9_.-]+$/.test(
       stateRoot,
     ) ||
     stateRoot.endsWith("/..")

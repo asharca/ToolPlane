@@ -925,6 +925,10 @@ async function listDir({ root, ...args } = {}) {
             size: Number(size) || null,
           };
         })
+        // Session views (rooted) never show runtime state or Agent HOME.
+        .filter(
+          (entry) => root === undefined || !entry.name.startsWith(".toolplane"),
+        )
     : [];
   return textResult({
     path: safeRel(args.path ?? ".") || ".",

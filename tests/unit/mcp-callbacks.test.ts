@@ -7,18 +7,24 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { sessionHttp, closeSessions } from "../../scripts/mcp-session-http.mjs";
 import { callWithCallbacks } from "@/lib/process/mcp-session-client";
 import { sample, elicit, sessionRoots } from "@/lib/process/mcp-callbacks";
-import { agentSessionWorkingDirectory } from "@/lib/agents/session-paths";
+import { agentSessionWorkspaceRoot } from "@/lib/agents/session-paths";
 
 const mocks = vi.hoisted(() => ({
   deployment: vi.fn(),
   model: vi.fn(),
   ui: vi.fn(),
   event: vi.fn(),
+  conversation: vi.fn(),
+  sandbox: vi.fn(),
+  checkpoint: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
   db: {
     deployment: { findFirst: mocks.deployment },
     modelProvider: { findFirst: mocks.model },
+    conversation: { findFirst: mocks.conversation },
+    sandbox: { findFirst: mocks.sandbox },
+    piSessionCheckpoint: { findUnique: mocks.checkpoint },
   },
 }));
 vi.mock("@/lib/observability/events", () => ({ recordEvent: mocks.event }));
@@ -44,8 +50,20 @@ describe("MCP client callback authority", () => {
   });
   it("returns only the authorized session directory, never a host path or shared sandbox root", async () => {
     const session = { conversationId: "a" };
+    mocks.conversation.mockResolvedValue({ sandboxId: "sandbox" });
+    mocks.sandbox.mockResolvedValue({
+      config: { scope: "session", layout: "flat" },
+    });
     expect(await sessionRoots({ ...context, session })).toEqual({
-      roots: [{ uri: `file://${agentSessionWorkingDirectory(session)}` }],
+      roots: [{ uri: "file:///workspace" }],
+    });
+    mocks.sandbox.mockResolvedValue({ config: { scope: "session" } });
+    expect(await sessionRoots({ ...context, session })).toEqual({
+      roots: [
+        {
+          uri: `file://${agentSessionWorkspaceRoot(session, false)}`,
+        },
+      ],
     });
     expect(await sessionRoots(context)).toEqual({ roots: [] });
   });

@@ -4,7 +4,12 @@ import type { ComposerReference } from "@/lib/work/composer-types";
 import { db } from "@/lib/db";
 import { sandboxVolumeName } from "@/lib/sandboxes/runtime";
 import { posix } from "node:path";
-import { agentSessionWorkingDirectory } from "@/lib/agents/session-paths";
+import {
+  agentSessionWorkingDirectory,
+  agentSessionWorkspaceRoot,
+  isFlatSessionLayout,
+} from "@/lib/agents/session-paths";
+import { resolveAgentSessionWorkspaceRoot } from "@/lib/agents/session-root";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import {
   copyWorkspaceAttachmentToDockerVolume,
@@ -156,13 +161,17 @@ export async function prepareWorkAttachments(input: {
       )
         throw new WorkAttachmentError(409, "Conversation workspace changed.");
       volumeName = sandboxVolumeName(sandbox.id);
-      workingDirectory = posix.relative(
-        "/workspace",
-        agentSessionWorkingDirectory(
-          { conversationId: input.conversationId },
-          input.workingDirectory,
-        ),
-      );
+      workingDirectory =
+        posix.relative(
+          "/workspace",
+          agentSessionWorkingDirectory(
+            agentSessionWorkspaceRoot(
+              { conversationId: input.conversationId },
+              isFlatSessionLayout(sandboxConfig),
+            ),
+            input.workingDirectory,
+          ),
+        ) || ".";
     }
   }
   const prepared: PreparedWorkAttachment[] = [];
@@ -227,6 +236,7 @@ export async function stageConversationAttachments(input: {
     select: { id: true, name: true, mimeType: true },
   });
   const byId = new Map(records.map((record) => [record.id, record]));
+  const workspaceRoot = await resolveAgentSessionWorkspaceRoot(input);
   return ids.map((id) => {
     const record = byId.get(id);
     if (!record)
@@ -237,7 +247,7 @@ export async function stageConversationAttachments(input: {
     return {
       ...record,
       runtimePath: agentSessionWorkingDirectory(
-        input,
+        workspaceRoot,
         destinationPath(".", id, record.name),
       ),
     };
@@ -311,7 +321,7 @@ export async function materializeConversationAttachments(input: {
     if (!original.endsWith(suffix))
       throw new WorkAttachmentError(409, "Invalid attachment destination.");
     const destination = agentSessionWorkingDirectory(
-      { conversationId: input.conversationId },
+      input.workspaceRoot,
       original,
     );
     if (!destination.startsWith(`${input.workspaceRoot}/`))

@@ -241,9 +241,8 @@ export async function runNativeSessionExec(
       navigateBeforeEntryId: options.navigateBeforeEntryId,
       message: buildSandboxTranscript(
         options.messages.slice(-1),
-        workspaceRoot !== "/workspace" &&
-          (options.conversationId || options.a2aContextId)
-          ? options
+        options.conversationId || options.a2aContextId
+          ? workspaceRoot
           : undefined,
       ),
       context: {

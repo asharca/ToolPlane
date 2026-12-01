@@ -227,9 +227,10 @@ const idleSandbox = () => ({
     updatedAt: new Date(0),
   },
 });
-const workspaceRoot = agentSessionWorkspaceRoot({
-  conversationId: input.conversationId,
-});
+const workspaceRoot = agentSessionWorkspaceRoot(
+  { conversationId: input.conversationId },
+  false,
+);
 const expectedMapping = {
   sandboxId: "isolated",
   deploymentId: "deployment",
@@ -703,16 +704,17 @@ describe("durable conversation sandbox bindings", () => {
     expect(mocks.createVolume).toHaveBeenCalledWith(
       `volume-${result.sandboxId}`,
     );
+    expect(result.workspaceRoot).toBe("/workspace");
     expect(mocks.copy).toHaveBeenCalledWith(
       `volume-${result.sandboxId}`,
-      workspaceRoot.slice("/workspace/".length),
+      "",
       undefined,
     );
     expect(mocks.hydrate).toHaveBeenCalledWith({
       workspaceId: input.workspaceId,
       conversationId: input.conversationId,
       volumeName: `volume-${result.sandboxId}`,
-      workspaceRoot,
+      workspaceRoot: "/workspace",
     });
     expect(mocks.snapshot).not.toHaveBeenCalled();
     expect(mocks.createDeployment).toHaveBeenCalledWith({
@@ -727,7 +729,10 @@ describe("durable conversation sandbox bindings", () => {
     expect(mocks.createSandbox).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          config: expect.objectContaining({ agentRevisionId: revision.id }),
+          config: expect.objectContaining({
+            agentRevisionId: revision.id,
+            layout: "flat",
+          }),
         }),
       }),
     );
@@ -935,7 +940,12 @@ describe("durable conversation sandbox bindings", () => {
       ensureAgentConversationSandbox({ ...input, conversationId: "second" }),
     ]);
     expect(first.sandboxId).not.toBe(second.sandboxId);
-    expect(first.workspaceRoot).not.toBe(second.workspaceRoot);
+    expect(mocks.createVolume.mock.calls.map(([name]) => name)).toEqual(
+      expect.arrayContaining([
+        `volume-${first.sandboxId}`,
+        `volume-${second.sandboxId}`,
+      ]),
+    );
     expect(mocks.createSandbox).toHaveBeenCalledTimes(2);
     expect(mocks.createDeployment).toHaveBeenCalledTimes(2);
     expect(mocks.copy).toHaveBeenCalledTimes(2);
@@ -1052,13 +1062,18 @@ describe("durable conversation sandbox bindings", () => {
     expect(mocks.saveCheckpoint.mock.calls[0][0].create).toEqual({
       conversationId: input.conversationId,
       archive,
+      flatWorkspace: false,
     });
     expect(mocks.saveCheckpoint.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.removeRuntime.mock.invocationCallOrder[0],
     );
     expect(mocks.deleteConversations).not.toHaveBeenCalled();
     expect(mocks.deleteContexts).not.toHaveBeenCalled();
-    mocks.checkpoint.mockResolvedValue({ id: "checkpoint", archive });
+    mocks.checkpoint.mockResolvedValue({
+      id: "checkpoint",
+      archive,
+      flatWorkspace: false,
+    });
     mocks.conversation.mockResolvedValue({
       id: input.conversationId,
       sandboxId: null,

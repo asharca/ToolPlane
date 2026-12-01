@@ -470,8 +470,9 @@ describe("durable channel sessions", () => {
           }),
         )
         .parse((messages[0].parts as unknown[]).slice(1));
+      // A new channel conversation gets a flat session workspace.
       expect(prompt).toContain(
-        "[Attached file: data.csv at /workspace/conversations/",
+        "[Attached file: data.csv at /workspace/.toolplane/attachments/",
       );
       for (const { filename, providerMetadata } of staged) {
         expect(prompt).toContain(

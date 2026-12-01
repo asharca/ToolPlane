@@ -43,7 +43,12 @@ import { sandboxExecutionBusy } from "./sandbox-execution-gate";
 import { requireAgentRevision } from "./revisions";
 import { resolveAgentEnvironmentCredentials } from "./environment-credentials";
 import { stopSessionMcp } from "@/lib/process/session-mcp";
-import { agentSessionWorkspaceRoot } from "./session-paths";
+import {
+  agentSessionWorkspaceRoot,
+  FLAT_SESSION_LAYOUT,
+  isFlatSessionLayout,
+  newSessionWorkspaceIsFlat,
+} from "./session-paths";
 import { materializeConversationAttachments } from "@/lib/attachments/work";
 import { sandboxRuntimeStateRoot } from "./sandbox-runtime";
 import { logSystemEvent } from "@/lib/observability/system";
@@ -175,13 +180,16 @@ async function binding(
 function mapping(
   input: AgentConversationSandboxInput,
   found: AgentSessionBinding,
-  sandbox: { id: string; deploymentId: string },
+  sandbox: { id: string; deploymentId: string; config: Prisma.JsonValue },
 ): AgentConversationSandbox {
   const identity = {
     conversationId: found.conversation?.id,
     a2aContextId: found.context?.id ?? input.contextId,
   };
-  const workspaceRoot = agentSessionWorkspaceRoot(identity);
+  const workspaceRoot = agentSessionWorkspaceRoot(
+    identity,
+    isFlatSessionLayout(sandbox.config),
+  );
   return {
     sandboxId: sandbox.id,
     deploymentId: sandbox.deploymentId,
@@ -301,6 +309,13 @@ export async function ensureAgentConversationSandbox(
       return existing;
     }
     const id = randomUUID();
+    const flat = newSessionWorkspaceIsFlat({
+      hasSandbox: Boolean(current.sandbox),
+      checkpoint: await tx.piSessionCheckpoint.findUnique({
+        where: checkpointOwner,
+        select: { flatWorkspace: true },
+      }),
+    });
     const deployment = await tx.deployment.create({
       data: {
         workspaceId: input.workspaceId,
@@ -336,6 +351,7 @@ export async function ensureAgentConversationSandbox(
           agentId: input.agentId,
           sourceSandboxId: revision.config.sandboxTemplateId ?? "revision",
           agentRevisionId: revision.id,
+          ...(flat ? { layout: FLAT_SESSION_LAYOUT } : {}),
         },
       },
       include: { deployment: true },
@@ -794,7 +810,7 @@ async function removeManagedSandbox(
           sandboxRuntimeStateRoot(
             "pi-sdk",
             config.agentId,
-            agentSessionWorkspaceRoot(identity),
+            agentSessionWorkspaceRoot(identity, isFlatSessionLayout(config)),
           ),
         );
         await db.$transaction(async (tx) => {
@@ -810,8 +826,12 @@ async function removeManagedSandbox(
             throw new Error("Session sandbox binding changed during reclaim.");
           await tx.piSessionCheckpoint.upsert({
             where: checkpointOwner,
-            create: { ...checkpointOwner, archive },
-            update: { archive },
+            create: {
+              ...checkpointOwner,
+              archive,
+              flatWorkspace: isFlatSessionLayout(config),
+            },
+            update: { archive, flatWorkspace: isFlatSessionLayout(config) },
           });
           await tx.deployment.update({
             where: { id: sandbox.deploymentId },

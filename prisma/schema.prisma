@@ -1114,6 +1114,8 @@ model PiSessionCheckpoint {
   contextId      String?       @unique
   context        A2AContext?   @relation(fields: [contextId], references: [id], onDelete: Cascade)
   archive        Bytes
+  /// The session state was captured from a flat /workspace session sandbox.
+  flatWorkspace  Boolean       @default(false)
 }
 
 model PiSessionPackage {

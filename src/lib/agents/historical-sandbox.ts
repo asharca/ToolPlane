@@ -6,7 +6,10 @@ import {
   readHistoricalSandboxVolume,
   sandboxVolumeName,
 } from "@/lib/sandboxes/runtime";
-import { agentSessionWorkspaceRoot } from "./session-paths";
+import {
+  agentSessionWorkspaceRoot,
+  isFlatSessionLayout,
+} from "./session-paths";
 
 export type HistoricalSandboxFileSource = {
   id: string;
@@ -85,9 +88,10 @@ export async function serveHistoricalSandboxFiles(
       !Array.isArray(sandbox.config) &&
       ["agent", "session"].includes(String(sandbox.config.scope))
         ? {
-            sessionDirectory: agentSessionWorkspaceRoot({
-              conversationId,
-            }).slice("/workspace/".length),
+            sessionDirectory: agentSessionWorkspaceRoot(
+              { conversationId },
+              isFlatSessionLayout(sandbox.config),
+            ).slice("/workspace/".length),
           }
         : {}),
       ...(config &&
