@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 // Desktop tools for sandboxes built from the ToolPlane desktop image. The image
@@ -611,7 +611,6 @@ function createBrowser(port, downloadPath) {
       const target = tabs.find((tab) => tab.id === currentId) ?? tabs[0];
       if (!target)
         throw fail("DESKTOP_BROWSER_UNAVAILABLE", "No Chromium tab is open.");
-      await mkdir(downloadPath, { recursive: true });
       // Remember a tab that fails to attach so close_tab can still target it.
       currentId = target.id;
       page = await attach(target, downloadPath);

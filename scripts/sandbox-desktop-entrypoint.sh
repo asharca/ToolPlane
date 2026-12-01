@@ -53,6 +53,7 @@ supervise chromium sh -c '
     --no-first-run \
     --no-default-browser-check \
     --disable-features=Translate \
+    --hide-crash-restore-bubble \
     --test-type \
     --password-store=basic \
     --start-maximized \
