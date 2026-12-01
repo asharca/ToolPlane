@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.47.0](https://github.com/asharca/ToolPlane/compare/v0.46.2...v0.47.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sandboxes:** Docker daemon 必须注册 runsc 运行时，Docker socket 代理需放行 INFO；部署前备份数据库与卷并应用 session_sandboxes 迁移。
+
+### Features
+
+* **agents:** 浏览器改由桌面镜像提供并支持随时接管 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **browser:** 用 browser 工具取代桌面坐标工具，电脑屏幕工具改名 computer ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **computer:** 专属电脑开关改为启动开关，打开即开机、关闭即关机 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **computer:** 专属电脑桌面预装 Firefox 并设为默认浏览器 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **computer:** 为专属电脑提供 desktop 屏幕操作工具 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **computer:** 打开专属电脑即开机并在工作面板显示桌面 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **console:** 优化侧边栏与设置弹窗交互并支持报错反馈自动采集 ([#331](https://github.com/asharca/ToolPlane/issues/331)) ([62d41d5](https://github.com/asharca/ToolPlane/commit/62d41d54117a32321cc0f94b6e994ea6b3c5511a))
+* **sandboxes:** 新会话直接以 /workspace 为工作目录 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **sandboxes:** 新增可挂给多个智能体的 KVM 外挂电脑 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **sandboxes:** 智能体专属电脑与工作区限额 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **sandboxes:** 每个会话改用独立的 gVisor 沙箱 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **work:** 打开文件、终端或浏览器面板时唤醒空闲的会话沙箱 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **work:** 输入时预热新会话 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+
+
+### Bug Fixes
+
+* **agents:** 能力预检脚本改经 stdin 传入捕获容器 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **browser:** 隐藏桌面 Chromium 的崩溃恢复提示 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **channels:** 频道只能在智能体中创建 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+* **mcp:** 配置文档型 MCP 的已保存变量恢复查看按钮 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+
+
+### Performance Improvements
+
+* **agents:** 会话沙箱共享只读 Pi SDK 卷并加快安装校验 ([e8ae0a3](https://github.com/asharca/ToolPlane/commit/e8ae0a335de860b2bf9f84ca129d6bed7663418e))
+
 ## [0.46.2](https://github.com/asharca/ToolPlane/compare/v0.46.1...v0.46.2) (2026-11-26)
 
 
