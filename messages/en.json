@@ -2940,7 +2940,7 @@
         "configSaved": "Saved as revision #{revision}.",
         "configSavedSetupRequired": "Saved as revision #{revision}. Configure required variables before starting.",
         "variablesTitle": "Sealed variables",
-        "variablesDescription": "Credentials and environment values referenced as $'{'KEY'}' in the configuration document. Stored values remain sealed and are never returned.",
+        "variablesDescription": "Credentials and environment values referenced as $'{'KEY'}' in the configuration document. Stored values stay encrypted and are decrypted only when you choose to show one.",
         "addVariable": "Add variable",
         "noVariables": "No variables are referenced or stored yet.",
         "variableKeyPlaceholder": "e.g. API_KEY",

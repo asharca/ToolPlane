@@ -2940,7 +2940,7 @@
         "configSaved": "已保存为修订 #{revision}。",
         "configSavedSetupRequired": "已保存为修订 #{revision}，请补齐必填变量后启动。",
         "variablesTitle": "加密变量",
-        "variablesDescription": "配置文档中通过 $'{'KEY'}' 引用的凭据与环境变量。存储值始终加密且不会明文返回。",
+        "variablesDescription": "配置文档中通过 $'{'KEY'}' 引用的凭据与环境变量。存储值加密保存，仅在点击查看时解密显示。",
         "addVariable": "添加变量",
         "noVariables": "当前配置未引用任何变量。",
         "variableKeyPlaceholder": "例如 API_KEY",

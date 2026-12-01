@@ -4,6 +4,7 @@ import type { Deployment, McpConfigRevision, Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { getTransportSettings } from "@/lib/admin/transport-settings";
 import { db } from "@/lib/db";
+import { logSystemEvent } from "@/lib/observability/system";
 import {
   resolveMcpConnectionSpawnSpec,
   resolveMcpEnvironment,
@@ -714,6 +715,41 @@ export async function setMcpVariablesAction(input: Target & Variables) {
     values: input.values,
     remove: input.remove,
   });
+}
+/** Decrypts one stored variable on explicit request; the view itself ships keys only. */
+export async function revealMcpVariableAction(
+  input: Target & { key: string },
+): Promise<{ ok: true; value: string } | McpConfigFailure> {
+  try {
+    const ctx = await actionScope({
+      slug: input.workspace,
+      capability: "resources",
+    });
+    if (!ctx) fail("notAuthorized");
+    if (typeof input.key !== "string" || !variableKey(input.key))
+      fail("notFound");
+    const dep = await load(ctx.ws, input.deploymentId);
+    let env: Record<string, string>;
+    try {
+      env = previousEnvironment(dep, ctx.ws.id);
+    } catch (error) {
+      logSystemEvent("mcp.environment.reveal_failed", {
+        domain: "mcp",
+        error,
+        workspaceId: ctx.ws.id,
+        deploymentId: dep.id,
+        actorId: ctx.user.id,
+        payloadPolicy: "forbidden",
+      });
+      // Corrupt or differently scoped ciphertext must not reach the browser.
+      fail("notFound");
+    }
+    return Object.hasOwn(env, input.key)
+      ? { ok: true, value: env[input.key] }
+      : fail("notFound");
+  } catch (e) {
+    return failure(e);
+  }
 }
 export async function rollbackMcpConfigAction(
   input: Target & { revisionId: string },
