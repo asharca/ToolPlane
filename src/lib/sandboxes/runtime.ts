@@ -50,6 +50,23 @@ export function sandboxSyncContainerName(sandboxId: string): string {
   return `${sandboxContainerName(sandboxId)}-sync`;
 }
 
+/** The uid:gid the sandbox's processes run as, so session-volume MCPs match file ownership. */
+export async function dockerSandboxRuntimeUser(
+  sandboxId: string,
+): Promise<string> {
+  const user = (
+    await runDocker([
+      "exec",
+      sandboxContainerName(sandboxId),
+      "sh",
+      "-c",
+      'printf "%s:%s" "$(id -u)" "$(id -g)"',
+    ])
+  ).trim();
+  if (!/^\d+:\d+$/.test(user)) throw new Error("MCP_SANDBOX_UNAVAILABLE");
+  return user;
+}
+
 /** Whether the Docker daemon has a runtime registered under this name. */
 export async function dockerRuntimeRegistered(name: string): Promise<boolean> {
   const runtimes: unknown = JSON.parse(

@@ -287,9 +287,8 @@ export function describeRuntimeFailure(
   )
     return null;
   if (code === "PI_MCP_TOOLS_UNAVAILABLE") {
-    const reason =
-      failureReason(code, detail.trim().split(/\s+/, 1)[0]) ??
-      "MCP_UNREACHABLE";
+    const token = /^([A-Z][A-Z0-9_]*)(?=[\s.]|$)/.exec(detail.trim())?.[1];
+    const reason = failureReason(code, token) ?? "MCP_UNREACHABLE";
     return {
       code,
       text: t("PI_MCP_TOOLS_UNAVAILABLE", {

@@ -11,8 +11,15 @@ import {
   mcpDefinitionChecksum,
   assertSessionMcpRecipePinned,
   mcpRuntimeFilesChecksum,
+  mcpRuntimeFilesIdentity,
   mcpRunsInAgentSandbox,
 } from "./mcp-definition";
+import { agentSandboxWorkspaceArgs } from "./sandbox";
+import {
+  dockerSandboxRuntimeUser,
+  sandboxVolumeName,
+} from "@/lib/sandboxes/runtime";
+import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import {
   startProcess,
   stopProcess,
@@ -141,11 +148,11 @@ async function resolveSessionMcp(
   if (!binding || !deployment) throw new Error("MCP_GRANT_REVOKED");
   if (grant.definitionChecksum !== mcpDefinitionChecksum(deployment))
     throw new Error("MCP_DEFINITION_CHANGED");
-  if (
-    grant.runtimeFilesChecksum !==
-    (await mcpRuntimeFilesChecksum(db, deploymentId))
-  )
+  const runtimeFilesChecksum = await mcpRuntimeFilesChecksum(db, deploymentId);
+  if (grant.runtimeFilesChecksum !== runtimeFilesChecksum)
     throw new Error("MCP_RUNTIME_FILES_CHANGED");
+  const hasRuntimeConfigFiles =
+    runtimeFilesChecksum !== mcpRuntimeFilesIdentity([]);
   const allowed = new Set(
     grant.allowedToolNames.filter(
       (name) =>
@@ -159,8 +166,6 @@ async function resolveSessionMcp(
     (requestedToolName !== undefined && !allowed.has(requestedToolName))
   )
     throw new Error("MCP_TOOL_FORBIDDEN");
-  if (mcpRunsInAgentSandbox(deployment))
-    throw new Error("MCP_AGENT_SANDBOX_UNSUPPORTED");
   const { spec } = await resolveMcpConnectionSpawnSpec({
     workspaceId: context.workspaceId,
     deploymentId,
@@ -173,6 +178,8 @@ async function resolveSessionMcp(
       spec.args[0] !== "run")
   )
     throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
+  const inAgentSandbox =
+    spec.kind === "bridge" && mcpRunsInAgentSandbox(deployment);
   if (spec.kind === "bridge") {
     assertSessionMcpRecipePinned(deployment);
     if (!grant.runtimeImageDigest)
@@ -192,15 +199,40 @@ async function resolveSessionMcp(
         spec.args.length - imageIndex - 1,
         ...launch.args,
       );
+    if (inAgentSandbox) {
+      const sandbox = await ensureAgentConversationSandbox({
+        workspaceId: context.workspaceId,
+        agentId: context.agentId,
+        conversationId: context.conversationId,
+        contextId: context.a2aContextId,
+      });
+      if (sandbox.readOnly) throw new Error("MCP_SANDBOX_UNAVAILABLE");
+      spec.args = agentSandboxWorkspaceArgs(
+        spec.args,
+        imageIndex,
+        {
+          volume: sandboxVolumeName(sandbox.sandboxId),
+          user: await dockerSandboxRuntimeUser(sandbox.sandboxId),
+          workspaceRoot: sandbox.workspaceRoot,
+        },
+        hasRuntimeConfigFiles && spec.configWorkingDirectory === true,
+      );
+    }
   }
   const processId =
     spec.kind === "remote"
       ? deploymentId
-      : sessionMcpProcessId(context, deploymentId);
+      : sessionMcpProcessId(context, deploymentId, inAgentSandbox);
   if (spec.kind === "bridge") {
-    // Retire any companion surviving from before the session sandbox cutover.
-    const oldCompanion = sessionMcpProcessId(context, deploymentId, true);
-    if (liveMcpRuntimeSnapshot(oldCompanion)) await stopProcess(oldCompanion);
+    // Placement is a live deployment setting: retire the sidecar from the other
+    // placement so a toggle takes effect on the next request.
+    const otherPlacement = sessionMcpProcessId(
+      context,
+      deploymentId,
+      !inAgentSandbox,
+    );
+    if (liveMcpRuntimeSnapshot(otherPlacement))
+      await stopProcess(otherPlacement);
   }
   await startProcess(processId, spec, {
     workspaceId: context.workspaceId,

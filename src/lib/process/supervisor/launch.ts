@@ -146,6 +146,8 @@ function bridgeImage(spec: Extract<SpawnSpec, { kind: "bridge" }>): string {
     "-e",
     "--mount",
     "--workdir",
+    "--user",
+    "--cap-add",
   ]);
   for (let index = 1; index < spec.args.length; index += 1) {
     const value = spec.args[index];

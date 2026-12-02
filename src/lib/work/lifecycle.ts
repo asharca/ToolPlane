@@ -1,7 +1,11 @@
 import "server-only";
 import type { Prisma, WorkSessionStatus } from "@prisma/client";
 import { recordSystemFailureFeedback } from "@/lib/feedback/service";
-import { workFailures, type WorkFailureCode } from "./failures";
+import {
+  formatWorkFailure,
+  parseWorkFailure,
+  type WorkFailureValue,
+} from "./failures";
 import { allowedWorkSessionSources } from "./state-machine";
 
 type WorkSessionWriter = Pick<Prisma.TransactionClient, "workSession"> &
@@ -33,7 +37,7 @@ type TransitionFields = Pick<
 >;
 type Transition = TransitionFields &
   (
-    | { status: "failed"; error: WorkFailureCode }
+    | { status: "failed"; error: WorkFailureValue }
     | { status: Exclude<WorkSessionStatus, "failed">; error?: null }
   );
 
@@ -43,7 +47,9 @@ export function updateWorkSessionStatus(
   where: Prisma.WorkSessionWhereInput,
   transition: Transition,
 ) {
-  if (transition.status === "failed" && !workFailures.is(transition.error)) {
+  const failure =
+    transition.status === "failed" ? parseWorkFailure(transition.error) : null;
+  if (transition.status === "failed" && !failure) {
     throw new Error("Unregistered Work failure code");
   }
   const matchWhere: Prisma.WorkSessionWhereInput = {
@@ -52,12 +58,13 @@ export function updateWorkSessionStatus(
       { status: { in: allowedWorkSessionSources(transition.status) } },
     ],
   };
-  if (transition.status !== "failed") {
+  if (transition.status !== "failed" || !failure) {
     return writer.workSession.updateMany({
       where: matchWhere,
       data: transition,
     });
   }
+  const persistedError = formatWorkFailure(failure);
   return (async () => {
     const canRecordFeedback = Boolean(
       writer.feedback && writer.feedbackOccurrence,
@@ -79,7 +86,7 @@ export function updateWorkSessionStatus(
       : [];
     const updated = await writer.workSession.updateMany({
       where: matchWhere,
-      data: transition,
+      data: { ...transition, error: persistedError },
     });
     if (updated.count > 0 && canRecordFeedback && sessions.length > 0) {
       try {
@@ -87,7 +94,8 @@ export function updateWorkSessionStatus(
           await recordSystemFailureFeedback(
             writer as Prisma.TransactionClient,
             {
-              code: transition.error,
+              code: failure.code,
+              reason: failure.reason ?? null,
               stage: "work",
               runtimeKind: session.runtimeKind,
               sourceKind: "work",

@@ -102,7 +102,7 @@ export function mcpDefinitionChecksum(deployment: DeploymentForSpawn): string {
     .digest("hex");
 }
 
-/** Opt-in placement: session runtimes run inside the Agent's own sandbox. */
+/** Opt-in placement: isolated session MCP containers mount the Agent session's /workspace volume. */
 export function mcpRunsInAgentSandbox(deployment: {
   installCfg: unknown;
 }): boolean {
@@ -116,7 +116,7 @@ export function mcpRunsInAgentSandbox(deployment: {
   );
 }
 
-/** Only Docker-launched (stdio) recipes can join an Agent sandbox. */
+/** Only Docker-launched (stdio) recipes can mount an Agent session's /workspace volume. */
 export function supportsAgentSandboxPlacement(
   deployment: DeploymentForSpawn,
 ): boolean {

@@ -81,8 +81,11 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   through an explicitly attached external sandbox. The only common mount is the
   read-only, credential-free Pi SDK volume (`src/lib/agents/pi-runtime.ts`); never
   put session state, configuration or secrets in it. Legacy Agent-wide sandboxes are read-only
-  archives. An MCP configured with `installCfg.runInAgentSandbox` is rejected with
-  `MCP_AGENT_SANDBOX_UNSUPPORTED`. Keep secrets out of public responses,
+  archives. An MCP configured with `installCfg.runInAgentSandbox` runs in its own
+  isolated container (never joining the gVisor sandbox's network or PID namespaces,
+  so MCP credentials stay out of Agent reach) and mounts only that session's
+  `/workspace` volume with `/workspace/.toolplane` masked read-only; it never
+  mounts another session's volume or a read-only archive. Keep secrets out of public responses,
   Deployment/Sandbox JSON and Docker inspect environment. See
   `src/lib/agents/runtime-grant.ts`, `src/lib/process/session-mcp.ts` and
   [runtime operations](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS). Retired runtime history is read-only; do not restore
