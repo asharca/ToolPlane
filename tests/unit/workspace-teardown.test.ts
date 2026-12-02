@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   removeWorkspaceAttachmentVolume: vi.fn(),
   disconnectConnector: vi.fn(),
   closeWorkspaceOperations: vi.fn(),
+  stopAgentSandboxSessionMcp: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -55,6 +56,9 @@ vi.mock("@/lib/sandboxes/connector-broker", () => ({
 vi.mock("@/lib/workspace/operation-gate", () => ({
   closeWorkspaceOperations: mocks.closeWorkspaceOperations,
 }));
+vi.mock("@/lib/agents/conversation-sandbox", () => ({
+  stopAgentSandboxSessionMcp: mocks.stopAgentSandboxSessionMcp,
+}));
 
 import { killWorkspaceProcesses } from "@/lib/workspace/teardown";
 
@@ -70,6 +74,7 @@ describe("workspace process teardown", () => {
     mocks.removeDeploymentConfigVolume.mockResolvedValue(undefined);
     mocks.removeWorkspaceAttachmentVolume.mockResolvedValue(undefined);
     mocks.closeWorkspaceOperations.mockResolvedValue(undefined);
+    mocks.stopAgentSandboxSessionMcp.mockResolvedValue(undefined);
   });
 
   it("disconnects connectors and strictly removes snapshots before the Docker runtime", async () => {
@@ -155,6 +160,15 @@ describe("workspace process teardown", () => {
       ["vol-snapshot-1"],
       ["vol-snapshot-2"],
     ]);
+    expect(mocks.stopAgentSandboxSessionMcp).toHaveBeenCalledWith(
+      "sb-docker",
+      "ws1",
+    );
+    expect(
+      mocks.stopAgentSandboxSessionMcp.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      mocks.removeDockerSandboxRuntimeStrict.mock.invocationCallOrder[0],
+    );
     expect(mocks.removeDockerSandboxRuntimeStrict).toHaveBeenCalledWith(
       "sb-docker",
       "vol-docker",
