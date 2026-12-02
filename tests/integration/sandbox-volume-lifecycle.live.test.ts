@@ -10,6 +10,7 @@ import {
   initializeDockerSessionWorkspace,
   capturePiSessionState,
   restorePiSessionState,
+  removeDockerSandboxRuntimeStrict,
   removeDockerVolumeStrict,
   sandboxContainerName,
 } from "@/lib/sandboxes/runtime";
@@ -304,6 +305,7 @@ async function alpine(volume: string, script: string): Promise<string> {
           baseArgs,
           imageIndex,
           {
+            sandboxId,
             volume: liveVolume,
             user,
             workspaceRoot: "/workspace",
@@ -329,6 +331,83 @@ async function alpine(volume: string, script: string): Promise<string> {
         await docker(["rm", "-f", sandboxContainer]).catch(() => undefined);
       }
       await removeDockerVolumeStrict(liveVolume);
+    }, 120_000);
+
+    it("removes running labeled and legacy-named session-mcp containers before deleting the sandbox volume", async () => {
+      const sandboxId = `live-mcp-cleanup-${suffix}`;
+      const sandboxContainer = sandboxContainerName(sandboxId);
+      const legacyContainer = `toolplane-mcp-session-mcp-${"d".repeat(64)}`;
+      const labeledContainer = `toolplane-mcp-labeled-${suffix}`;
+      const liveVolume = `toolplane_test_live_cleanup_${suffix}`;
+      volumes.push(liveVolume);
+      await createDockerVolume(liveVolume);
+      try {
+        await docker([
+          "run",
+          "-d",
+          "--runtime",
+          "runsc",
+          "--name",
+          sandboxContainer,
+          "--network",
+          "none",
+          "--mount",
+          `type=volume,src=${liveVolume},dst=/workspace`,
+          "alpine:3.20",
+          "sleep",
+          "infinity",
+        ]);
+        const user = await dockerSandboxRuntimeUser(sandboxId);
+        const labeledArgs = agentSandboxWorkspaceArgs(
+          [
+            "run",
+            "-d",
+            "--name",
+            labeledContainer,
+            "--network",
+            "none",
+            "alpine:3.20",
+            "sleep",
+            "infinity",
+          ],
+          4,
+          {
+            sandboxId,
+            volume: liveVolume,
+            user,
+            workspaceRoot: "/workspace",
+          },
+          false,
+        );
+        await docker(labeledArgs);
+        await docker([
+          "run",
+          "-d",
+          "--name",
+          legacyContainer,
+          "--network",
+          "none",
+          "--mount",
+          `type=volume,src=${liveVolume},dst=/workspace`,
+          "alpine:3.20",
+          "sleep",
+          "infinity",
+        ]);
+
+        await removeDockerSandboxRuntimeStrict(sandboxId, liveVolume);
+
+        const remaining = await docker([
+          "ps",
+          "-aq",
+          "--filter",
+          `volume=${liveVolume}`,
+        ]);
+        expect(remaining).toBe("");
+      } finally {
+        await docker(["rm", "-f", labeledContainer]).catch(() => undefined);
+        await docker(["rm", "-f", legacyContainer]).catch(() => undefined);
+        await docker(["rm", "-f", sandboxContainer]).catch(() => undefined);
+      }
     }, 120_000);
   },
 );

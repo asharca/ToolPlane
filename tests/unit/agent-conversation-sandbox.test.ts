@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
   pause: vi.fn(),
   sandboxFindMany: vi.fn(),
   kill: vi.fn(),
+  stopProcess: vi.fn(),
   stopContainer: vi.fn(),
+  listAttachedMcpContainers: vi.fn(),
+  removeAttachedMcpContainers: vi.fn(),
   removeRuntime: vi.fn(),
   liveStatus: vi.fn(),
   loadSandbox: vi.fn(),
@@ -109,6 +112,7 @@ vi.mock("@/lib/process/supervisor", () => ({
   livePort: () => 4321,
   liveStatus: mocks.liveStatus,
   startProcess: mocks.start,
+  stopProcess: mocks.stopProcess,
 }));
 vi.mock("@/lib/process/spawn-spec", () => ({
   resolveSpawnSpec: () => ({ kind: "sandbox" }),
@@ -122,8 +126,10 @@ vi.mock("@/lib/sandboxes/runtime", () => ({
   initializeDockerSessionWorkspace: mocks.copy,
   createDockerVolume: mocks.createVolume,
   digestDockerVolume: mocks.digest,
+  listDockerSandboxSessionMcpContainers: mocks.listAttachedMcpContainers,
   stopDockerSandboxContainer: mocks.stopContainer,
   removeDockerSandboxRuntimeStrict: mocks.removeRuntime,
+  removeDockerSandboxSessionMcpContainers: mocks.removeAttachedMcpContainers,
   capturePiSessionState: mocks.capture,
   restorePiSessionState: mocks.restore,
   removeDockerVolumeStrict: vi.fn(),
@@ -252,6 +258,9 @@ describe("durable conversation sandbox bindings", () => {
     mocks.work.mockResolvedValue(null);
     mocks.copy.mockResolvedValue(undefined);
     mocks.hydrate.mockResolvedValue(undefined);
+    mocks.listAttachedMcpContainers.mockResolvedValue([]);
+    mocks.removeAttachedMcpContainers.mockResolvedValue(undefined);
+    mocks.stopProcess.mockResolvedValue(undefined);
     mocks.loadSandbox.mockImplementation(
       () => mocks.createSandbox.mock.results.at(-1)?.value ?? mocks.sandbox(),
     );
@@ -406,6 +415,37 @@ describe("durable conversation sandbox bindings", () => {
       agentRevisionId: revision.id,
       a2aContextId: "context",
     });
+    expect(mocks.listAttachedMcpContainers).toHaveBeenCalledWith("isolated");
+  });
+  it("stops and removes orphaned session-mcp containers from previous revisions attached to the sandbox volume", async () => {
+    const staleProcessId = `session-mcp-${"e".repeat(64)}`;
+    mocks.conversationFindMany.mockResolvedValue([
+      { id: "conversation", agentId: "agent", agentRevisionId: "revision-2" },
+    ]);
+    mocks.contextFindMany.mockResolvedValue([
+      {
+        id: "context",
+        workspaceId: "workspace",
+        agentId: "agent",
+        agentRevisionId: "revision-2",
+      },
+    ]);
+    mocks.listAttachedMcpContainers.mockResolvedValue([
+      {
+        id: "container-stale",
+        name: `toolplane-mcp-${staleProcessId}`,
+        processId: staleProcessId,
+      },
+    ]);
+    const { stopAgentSandboxSessionMcp } = await import(
+      "@/lib/agents/conversation-sandbox"
+    );
+    await stopAgentSandboxSessionMcp("isolated", "workspace");
+    expect(mocks.stopProcess).toHaveBeenCalledWith(staleProcessId);
+    expect(mocks.removeAttachedMcpContainers).toHaveBeenCalledWith("isolated");
+    expect(mocks.stopProcess.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.removeAttachedMcpContainers.mock.invocationCallOrder[0],
+    );
   });
   it("reads persisted auto-stop policy again on the next cycle without restarting", async () => {
     const candidate = idleSandbox();

@@ -11,6 +11,7 @@ import { logSystemEvent } from "@/lib/observability/system";
 
 import { DEFAULT_SANDBOX_IMAGE } from "./images";
 import { PI_PACKAGE_CAPTURE_IMAGE } from "@/lib/agents/pi-version";
+import { AGENT_SANDBOX_SESSION_MCP_LABEL } from "@/lib/process/sandbox";
 export { DEFAULT_SANDBOX_IMAGE } from "./images";
 
 /** Only new templates use this override; captured revision digests never change. */
@@ -162,7 +163,7 @@ function runDocker(
   stdin?: Uint8Array,
 ): Promise<string> {
   const cleanup =
-    ["stop", "rm", "inspect"].includes(args[0]) ||
+    ["stop", "rm", "inspect", "ps"].includes(args[0]) ||
     (args[0] === "volume" && ["rm", "inspect"].includes(args[1]));
   return trackRuntimeOperation(
     () => runDockerOwned(args, timeoutMs, maxOutputBytes, stdin),
@@ -937,13 +938,129 @@ export async function removeDockerVolumeStrict(
   );
 }
 
+const SESSION_MCP_CONTAINER_PATTERN =
+  /^toolplane-mcp-(session-mcp-[a-f0-9]{64})$/;
+
+export type DockerSandboxSessionMcpContainer = {
+  id: string;
+  name: string;
+  processId?: string;
+};
+
+async function removeDockerContainerStrict(
+  container: string,
+  timeoutMs = 30_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      markRuntimeUncertain("DOCKER_CLEANUP_TIMEOUT");
+      throw new Error(
+        `Docker container cleanup timed out after ${timeoutMs}ms.`,
+      );
+    }
+    try {
+      await runDocker(["rm", "-f", container], remaining);
+      return;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        /no such (object|container)/i.test(error.message)
+      ) {
+        return;
+      }
+      if (
+        error instanceof Error &&
+        /removal of container .+ is already in progress/i.test(error.message)
+      ) {
+        await new Promise((resolve) =>
+          setTimeout(
+            resolve,
+            Math.min(100, Math.max(0, deadline - Date.now())),
+          ),
+        );
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+export async function listDockerSandboxSessionMcpContainers(
+  sandboxId: string,
+  volumeName?: string | null,
+  timeoutMs?: number,
+): Promise<DockerSandboxSessionMcpContainer[]> {
+  const volume = volumeName || sandboxVolumeName(sandboxId);
+  if (!validVolumeName(volume)) throw new Error("Invalid Docker volume name.");
+  const output = await runDocker(
+    [
+      "ps",
+      "-a",
+      "--filter",
+      `volume=${volume}`,
+      "--format",
+      `{{.ID}}\t{{.Names}}\t{{.Label "${AGENT_SANDBOX_SESSION_MCP_LABEL}"}}`,
+    ],
+    timeoutMs,
+  );
+  const containers: DockerSandboxSessionMcpContainer[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [rawId = "", rawName = "", rawLabel = ""] = line.split("\t");
+    const id = rawId.trim();
+    const name = rawName.trim().replace(/^\/+/, "");
+    const label = rawLabel.trim();
+    const matched = SESSION_MCP_CONTAINER_PATTERN.exec(name);
+    if (label !== sandboxId && !matched) continue;
+    if (!id && !name) continue;
+    containers.push({
+      id,
+      name,
+      ...(matched ? { processId: matched[1] } : {}),
+    });
+  }
+  return containers;
+}
+
+export async function removeDockerSandboxSessionMcpContainers(
+  sandboxId: string,
+  volumeName?: string | null,
+  timeoutMs?: number,
+): Promise<void> {
+  const containers = await listDockerSandboxSessionMcpContainers(
+    sandboxId,
+    volumeName,
+    timeoutMs,
+  );
+  for (const container of containers) {
+    await removeDockerContainerStrict(
+      container.name || container.id,
+      timeoutMs,
+    );
+  }
+}
+
 export async function removeDockerSandboxRuntime(
   sandboxId: string,
   volumeName?: string | null,
 ): Promise<void> {
+  const volume = volumeName || sandboxVolumeName(sandboxId);
   await dockerBestEffort(["rm", "-f", sandboxSyncContainerName(sandboxId)]);
   await dockerBestEffort(["rm", "-f", sandboxContainerName(sandboxId)]);
-  await removeDockerVolume(volumeName || sandboxVolumeName(sandboxId));
+  await removeDockerSandboxSessionMcpContainers(sandboxId, volume).catch(
+    (error) => {
+      logSystemEvent("runtime.docker.best_effort_failed", {
+        domain: "runtime",
+        level: "warn",
+        error,
+        errorCode: "DOCKER_CLEANUP_FAILED",
+        attributes: { sandboxId },
+      });
+    },
+  );
+  await removeDockerVolume(volume);
 }
 
 /**
@@ -1000,6 +1117,7 @@ export async function removeDockerSandboxRuntimeStrict(
   volumeName?: string | null,
   options: { timeoutMs?: number } = {},
 ): Promise<void> {
+  const volume = volumeName || sandboxVolumeName(sandboxId);
   await runDockerIdempotent(
     ["rm", "-f", sandboxSyncContainerName(sandboxId)],
     /no such container/i,
@@ -1010,10 +1128,12 @@ export async function removeDockerSandboxRuntimeStrict(
     /no such container/i,
     options.timeoutMs,
   );
-  await removeDockerVolumeStrict(
-    volumeName || sandboxVolumeName(sandboxId),
+  await removeDockerSandboxSessionMcpContainers(
+    sandboxId,
+    volume,
     options.timeoutMs,
   );
+  await removeDockerVolumeStrict(volume, options.timeoutMs);
 }
 
 export async function stopDockerSandboxContainer(

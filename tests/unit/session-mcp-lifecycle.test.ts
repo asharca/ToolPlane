@@ -215,6 +215,8 @@ it("mounts only the session /workspace volume with .toolplane masked when runInA
         "--read-only",
         "--network",
         "mcp-sandbox",
+        "--label",
+        "toolplane.session-sandbox=sandbox-1",
         "--mount",
         "type=volume,src=toolplane_sandbox_sandbox-1,dst=/workspace",
         "--mount",

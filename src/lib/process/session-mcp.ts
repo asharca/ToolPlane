@@ -211,6 +211,7 @@ async function resolveSessionMcp(
         spec.args,
         imageIndex,
         {
+          sandboxId: sandbox.sandboxId,
           volume: sandboxVolumeName(sandbox.sandboxId),
           user: await dockerSandboxRuntimeUser(sandbox.sandboxId),
           workspaceRoot: sandbox.workspaceRoot,

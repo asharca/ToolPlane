@@ -72,7 +72,10 @@ export function envFlags(env: Record<string, string>): string[] {
   return Object.keys(env).flatMap((key) => ["-e", key]);
 }
 
+export const AGENT_SANDBOX_SESSION_MCP_LABEL = "toolplane.session-sandbox";
+
 export type AgentSandboxWorkspaceMount = {
+  sandboxId: string;
   volume: string;
   user: string;
   workspaceRoot: string;
@@ -97,6 +100,7 @@ export function agentSandboxWorkspaceArgs(
   )
     throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
   if (
+    !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(companion.sandboxId) ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(companion.volume) ||
     !/^\d+:\d+$/.test(companion.user)
   )
@@ -109,6 +113,8 @@ export function agentSandboxWorkspaceArgs(
   return [
     "run",
     ...prefixFlags,
+    "--label",
+    `${AGENT_SANDBOX_SESSION_MCP_LABEL}=${companion.sandboxId}`,
     "--mount",
     `type=volume,src=${companion.volume},dst=/workspace`,
     "--mount",

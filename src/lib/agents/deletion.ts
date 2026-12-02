@@ -5,6 +5,7 @@ import {
   workspaceAccessWhere,
 } from "@/lib/workspace/scope";
 import { db } from "@/lib/db";
+import { stopAgentSandboxSessionMcp } from "@/lib/agents/conversation-sandbox";
 import { deleteAgent, getAgentDeleteTargets } from "@/lib/agents/mutations";
 import { cleanupAgentEndpointRuntimesForSource } from "@/lib/agents/public-api/maintenance";
 import { isAgentEndpointRuntimeSandboxConfig } from "@/lib/agents/public-api/tool-policy";
@@ -73,6 +74,7 @@ export async function deleteManagedAgent(input: {
   await deleteAgent(input.workspaceId, input.agentId, async () => {
     for (const sandbox of targets.sandboxes) {
       if (sandbox.kind !== "docker") continue;
+      await stopAgentSandboxSessionMcp(sandbox.id, input.workspaceId);
       await killProcess(sandbox.deploymentId, {
         preventRestart: true,
         finalStatus: "deleting",

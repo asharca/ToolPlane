@@ -147,7 +147,14 @@ function rememberProcessSource(
 
 async function releaseProcessSource(processId: string): Promise<void> {
   const sourceId = g.__mcpSupervisorProcessSources?.get(processId);
-  if (!sourceId) return;
+  if (!sourceId) {
+    if (processId.startsWith("session-mcp-")) {
+      await removeDeploymentContainer(processId);
+      // Session-private secret projections only, never Agent work volumes.
+      await removeDeploymentConfigVolume(processId);
+    }
+    return;
+  }
   if (!g.__mcpSupervisorRemoteSourceProcesses?.has(processId)) {
     await removeDeploymentContainer(processId);
     // Session-private secret projections only, never Agent work volumes.
@@ -244,7 +251,11 @@ function enqueueLifecycle<T>(
 }
 
 async function persist(deploymentId: string, status: string) {
-  if (g.__mcpSupervisorProcessSources?.has(deploymentId)) return;
+  if (
+    g.__mcpSupervisorProcessSources?.has(deploymentId) ||
+    deploymentId.startsWith("session-mcp-")
+  )
+    return;
   const queues = persistQueues();
   const previous = queues.get(deploymentId) ?? Promise.resolve();
   const write = previous
