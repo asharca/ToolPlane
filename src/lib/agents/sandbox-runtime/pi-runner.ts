@@ -5,7 +5,9 @@ import { hasNativeConversationHistory } from "../conversation-context";
 import { parseRuntimeFailure, runtimeFailureText } from "../runtime-failure";
 import { ContextMaintenanceSchema } from "../context-maintenance";
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { db } from "@/lib/db";
 import { modelReasoningSupported } from "../model";
 import { AgentRevisionConfigSchema } from "../revision-types";
@@ -46,11 +48,14 @@ import {
   buildPiMcpConfig,
 } from "../sandbox-runtime";
 import {
+  dockerEnv,
   runTrackedDockerExec,
   PACKAGE_INSTALL_TIMEOUT_MS,
   redact,
   SANDBOX_NODE_FLAG,
 } from "./docker-exec";
+import { sessionMcpContextFromIdentity } from "@/lib/process/session-mcp-context";
+import { warmSessionMcp } from "@/lib/process/session-mcp";
 import {
   piOptionalBuiltinExtensionSources,
   prepareDebugpyArtifact,
@@ -70,10 +75,46 @@ import {
 } from "./pi-host-files";
 
 const MAX_PI_EVENT_BYTES = 8 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 const hostFileCache = new Map<
   string,
   { content: string; digest: string; mtimeMs?: number }
 >();
+
+async function containerHasReadOnlyLspMount(
+  container: string,
+  sha256: string,
+  directory: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const expectedVolume = `toolplane-lsp-tools-${sha256.slice(0, 32)}`;
+  try {
+    const { stdout } = await execFileAsync(
+      "docker",
+      ["inspect", "--format", "{{json .Mounts}}", container],
+      { env: dockerEnv(), timeout: 10_000, signal },
+    );
+    const mounts: unknown = JSON.parse(stdout);
+    if (!Array.isArray(mounts)) return false;
+    return mounts.some((mount) => {
+      if (!mount || typeof mount !== "object") return false;
+      const entry = mount as {
+        Type?: unknown;
+        Name?: unknown;
+        Destination?: unknown;
+        RW?: unknown;
+      };
+      return (
+        entry.Type === "volume" &&
+        entry.Name === expectedVolume &&
+        entry.Destination === directory &&
+        entry.RW === false
+      );
+    });
+  } catch {
+    return false;
+  }
+}
 
 async function readPiHostFile(path: string) {
   const mtimeMs =
@@ -171,46 +212,76 @@ export async function runPiSdk(
     .digest("hex");
   const hostSources = createHash("sha256");
   const hostFiles: { path: string; content: string }[] = [];
+  if (
+    options.agentRevisionId &&
+    (options.a2aContextId || options.conversationId)
+  ) {
+    const sessionMcpContext = sessionMcpContextFromIdentity({
+      workspaceId: options.workspaceId,
+      agentId: options.agentId,
+      agentRevisionId: options.agentRevisionId,
+      conversationId: options.conversationId,
+      a2aContextId: options.a2aContextId,
+    });
+    for (const server of mcpServers) {
+      if (server.sandboxId || server.deploymentId === "toolplane-runtime")
+        continue;
+      void warmSessionMcp(sessionMcpContext, server.deploymentId).catch(
+        () => undefined,
+      );
+    }
+  }
   const lspRuntime = options.optionalBuiltinTools?.includes("lsp")
     ? await waitForSandboxRuntimeInstall(prepareLspRuntime(), options.signal)
     : undefined;
+  let lspMountDirectory: string | undefined;
   if (lspRuntime) {
     hostSources.update(lspRuntime.sha256).update(lspRuntime.installer);
-    await waitForSandboxRuntimeInstall(
-      serializeSandboxStep(`lsp:${container}`, async () => {
-        const ready = await runTrackedDockerExec({
-          container,
-          workdir: "/workspace",
-          executable: "node",
-          args: [
-            "--input-type=module",
-            "-e",
-            `${lspRuntime.installer}\nprocess.stdout.write(await verifyLspArtifact(process.argv[1]) ? 'ready' : 'missing');`,
-            lspRuntime.sha256,
-          ],
-          signal: options.signal,
-          timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
-        });
-        if (ready === "ready") return;
-        await runTrackedDockerExec({
-          container,
-          workdir: "/workspace",
-          executable: "node",
-          args: [
-            "--input-type=module",
-            "-e",
-            `${lspRuntime.installer}\nawait installLspArtifact(process.argv[1]);`,
-            lspRuntime.sha256,
-          ],
-          stdinFile: lspRuntime.path,
-          signal: options.signal,
-          timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
-        });
-      }),
+    const hasReadOnlyMount = await containerHasReadOnlyLspMount(
+      container,
+      lspRuntime.sha256,
+      lspRuntime.directory,
       options.signal,
-    ).catch(() => {
-      throw new Error("PI_LSP_ARTIFACT_INVALID");
-    });
+    );
+    if (hasReadOnlyMount) {
+      lspMountDirectory = lspRuntime.directory;
+    } else {
+      await waitForSandboxRuntimeInstall(
+        serializeSandboxStep(`lsp:${container}`, async () => {
+          const ready = await runTrackedDockerExec({
+            container,
+            workdir: "/workspace",
+            executable: "node",
+            args: [
+              "--input-type=module",
+              "-e",
+              `${lspRuntime.installer}\nprocess.stdout.write(await verifyLspArtifact(process.argv[1]) ? 'ready' : 'missing');`,
+              lspRuntime.sha256,
+            ],
+            signal: options.signal,
+            timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
+          });
+          if (ready === "ready") return;
+          await runTrackedDockerExec({
+            container,
+            workdir: "/workspace",
+            executable: "node",
+            args: [
+              "--input-type=module",
+              "-e",
+              `${lspRuntime.installer}\nawait installLspArtifact(process.argv[1]);`,
+              lspRuntime.sha256,
+            ],
+            stdinFile: lspRuntime.path,
+            signal: options.signal,
+            timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
+          });
+        }),
+        options.signal,
+      ).catch(() => {
+        throw new Error("PI_LSP_ARTIFACT_INVALID");
+      });
+    }
   }
   for (const source of PI_HOST_FILES) {
     const { content, digest } = await readPiHostFile(
@@ -671,6 +742,7 @@ export async function runPiSdk(
         directory: PI_SDK_RUNTIME.directory,
         installerPath: `${privateRoot}/pi-sdk-install.mjs`,
       },
+      ...(lspMountDirectory ? { lspMountDirectory } : {}),
     },
   );
   if (pendingLine.trim()) await consume(pendingLine.trim());

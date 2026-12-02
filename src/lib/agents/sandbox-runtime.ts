@@ -122,6 +122,32 @@ function write(file) {
     const installer = await import(pathToFileURL(input.runtime.installerPath).href);
     runtimeReady = await installer.verifyPiSdkRuntime(input.runtime.directory);
   }
+  if (input.lspMountDirectory) {
+    const dir = input.lspMountDirectory;
+    if (
+      !fs.lstatSync(dir).isDirectory() ||
+      fs.realpathSync(dir) !== dir ||
+      !fs.lstatSync(path.join(dir, ".artifact.json")).isFile()
+    )
+      throw Error("PI_LSP_ARTIFACT_INVALID");
+    const nodeModules = path.join(dir, "node_modules");
+    for (const rel of [
+      "node_modules/typescript-language-server/lib/cli.mjs",
+      "node_modules/pyright/langserver.index.js",
+    ]) {
+      const target = path.join(dir, rel);
+      const actual = fs.realpathSync(target);
+      if (!fs.lstatSync(target).isFile()) throw Error("PI_LSP_ARTIFACT_INVALID");
+      const relToModules = path.relative(nodeModules, actual);
+      if (
+        !relToModules ||
+        relToModules === ".." ||
+        relToModules.startsWith("../") ||
+        path.isAbsolute(relToModules)
+      )
+        throw Error("PI_LSP_ARTIFACT_INVALID");
+    }
+  }
   process.stdout.write(JSON.stringify({ runtimeReady }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `;

@@ -10,6 +10,7 @@ import {
   listSessionMcpTools,
   callSessionMcpTool,
 } from "@/lib/process/session-mcp";
+import { sessionMcpContextFromIdentity } from "@/lib/process/session-mcp-context";
 import { z } from "zod";
 import { parseJson } from "@/lib/agents/public-api/body";
 import { PluginError } from "@/lib/plugins/catalog";
@@ -77,14 +78,13 @@ export const POST = withRequestLogging(
     }
 
     bindRuntimeLogContext(token);
-    const context = {
+    const context = sessionMcpContextFromIdentity({
       workspaceId: token.workspaceId,
       agentId: token.agentId,
       agentRevisionId: token.agentRevisionId,
-      ...(token.a2aContextId
-        ? { a2aContextId: token.a2aContextId }
-        : { conversationId: token.conversationId }),
-    };
+      conversationId: token.conversationId,
+      a2aContextId: token.a2aContextId,
+    });
     const parsed = await parseJson(req, runtimeRpc, 1_048_576);
     if (!parsed.ok) {
       return NextResponse.json(

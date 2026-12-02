@@ -42,6 +42,7 @@ export type SandboxTurnPreparation = {
   packages: unknown[];
   verifierPath: string;
   runtime: { kind: "pi-sdk"; directory: string; installerPath: string };
+  lspMountDirectory?: string;
 };
 
 export async function prepareSandboxTurn(
@@ -82,6 +83,9 @@ export async function prepareSandboxTurn(
       packages: preparation.packages,
       verifierPath: preparation.verifierPath,
       runtime: preparation.runtime,
+      ...(preparation.lspMountDirectory
+        ? { lspMountDirectory: preparation.lspMountDirectory }
+        : {}),
     }),
     signal,
     timeoutMs: 120_000,

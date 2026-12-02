@@ -37,6 +37,7 @@ import { resolveMcpRuntimeSandbox } from "../mcp-runtime-target";
 import { deploymentWorkspaceMount } from "../deployment-workspace-volume";
 import { dockerCliEnv } from "./docker-env";
 import { preparePiRuntimeVolume } from "@/lib/agents/pi-runtime";
+import { prepareLspRuntimeVolume } from "@/lib/agents/lsp-runtime";
 import { PI_SDK_RUNTIME_DIRECTORY } from "@/lib/agents/pi-version";
 import {
   type Entry,
@@ -275,6 +276,7 @@ export async function launchProcess(
   let workspaceTransport: Record<string, unknown> | undefined;
   let sandboxOciRuntime: "runsc" | undefined;
   let piRuntimeVolume: string | undefined;
+  let lspRuntimeVolume: { volume: string; directory: string } | undefined;
   let sandboxLimits: SandboxResourceLimits | undefined;
   try {
     if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
@@ -292,17 +294,50 @@ export async function launchProcess(
             throw new Error(
               "Agent session sandboxes require the registered Docker runtime 'runsc'.",
             );
-          // Without the shared tree the session installs its own copy on its first turn.
-          piRuntimeVolume = await preparePiRuntimeVolume().catch((error) => {
-            void recordEvent({
-              domain: "runtime",
-              eventName: "runtime.pi_volume_unavailable",
-              deploymentId,
-              outcome: "error",
-              error,
-            });
-            return undefined;
-          });
+          const revision =
+            typeof config.agentRevisionId === "string" &&
+            typeof db.agentRevision?.findFirst === "function"
+              ? await db.agentRevision.findFirst({
+                  where: { id: config.agentRevisionId },
+                  select: { config: true },
+                })
+              : null;
+          const revisionConfig =
+            revision?.config &&
+            typeof revision.config === "object" &&
+            !Array.isArray(revision.config)
+              ? (revision.config as { optionalBuiltinTools?: unknown })
+              : null;
+          const needsLsp =
+            Array.isArray(revisionConfig?.optionalBuiltinTools) &&
+            revisionConfig.optionalBuiltinTools.includes("lsp");
+          // Without the shared trees the session installs its own copy on its first turn.
+          const [piVol, lspVol] = await Promise.all([
+            preparePiRuntimeVolume().catch((error) => {
+              void recordEvent({
+                domain: "runtime",
+                eventName: "runtime.pi_volume_unavailable",
+                deploymentId,
+                outcome: "error",
+                error,
+              });
+              return undefined;
+            }),
+            needsLsp
+              ? prepareLspRuntimeVolume().catch((error) => {
+                  void recordEvent({
+                    domain: "runtime",
+                    eventName: "runtime.lsp_volume_unavailable",
+                    deploymentId,
+                    outcome: "error",
+                    error,
+                  });
+                  return undefined;
+                })
+              : Promise.resolve(undefined),
+          ]);
+          piRuntimeVolume = piVol;
+          lspRuntimeVolume = lspVol;
         }
       }
       sandboxLimits = sandboxResourceLimits(await getSandboxResourceSettings());
@@ -506,6 +541,12 @@ export async function launchProcess(
                 ? {
                     SANDBOX_PI_RUNTIME_VOLUME: piRuntimeVolume,
                     SANDBOX_PI_RUNTIME_DIRECTORY: PI_SDK_RUNTIME_DIRECTORY,
+                  }
+                : {}),
+              ...(lspRuntimeVolume
+                ? {
+                    SANDBOX_LSP_RUNTIME_VOLUME: lspRuntimeVolume.volume,
+                    SANDBOX_LSP_RUNTIME_DIRECTORY: lspRuntimeVolume.directory,
                   }
                 : {}),
               SANDBOX_ENV_JSON: JSON.stringify(managedSpec.env ?? {}),

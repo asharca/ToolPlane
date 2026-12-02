@@ -261,4 +261,66 @@ async function registerNodeOwned() {
     throw new Error(
       "Runtime startup recovery failed; execution remains blocked.",
     );
+
+  // Warm shared read-only Pi/LSP volumes and debugpy disk cache in the background
+  // so the first agent turn does not pay container export/unpack latency.
+  void warmupRuntimeArtifacts();
+}
+
+async function warmupRuntimeArtifacts(): Promise<void> {
+  if (!runtimeCanOperate()) return;
+  const started = Date.now();
+  const warmed: string[] = [];
+  await Promise.all([
+    import("@/lib/agents/pi-runtime")
+      .then((mod) => mod.preparePiRuntimeVolume())
+      .then(() => {
+        warmed.push("pi-sdk");
+      })
+      .catch((error) => {
+        logSystemEvent("runtime.artifacts.warmup_failed", {
+          domain: "runtime",
+          level: "warn",
+          error,
+          attributes: { artifact: "pi-sdk" },
+        });
+      }),
+    import("@/lib/agents/lsp-runtime")
+      .then(async (mod) => {
+        if (await mod.lspToolsImagePresent()) {
+          await mod.prepareLspRuntimeVolume();
+          warmed.push("lsp-tools");
+        }
+      })
+      .catch((error) => {
+        logSystemEvent("runtime.artifacts.warmup_failed", {
+          domain: "runtime",
+          level: "warn",
+          error,
+          attributes: { artifact: "lsp-tools" },
+        });
+      }),
+    import("@/lib/agents/sandbox-runtime/preflight")
+      .then(async (mod) => {
+        if (await mod.debugpyImagePresent()) {
+          await mod.prepareDebugpyArtifact();
+          warmed.push("debugpy");
+        }
+      })
+      .catch((error) => {
+        logSystemEvent("runtime.artifacts.warmup_failed", {
+          domain: "runtime",
+          level: "warn",
+          error,
+          attributes: { artifact: "debugpy" },
+        });
+      }),
+  ]);
+  if (warmed.length) {
+    logSystemEvent("runtime.artifacts.warmed", {
+      domain: "runtime",
+      durationMs: Date.now() - started,
+      attributes: { warmed },
+    });
+  }
 }

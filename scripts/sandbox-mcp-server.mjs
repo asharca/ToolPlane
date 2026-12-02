@@ -31,7 +31,7 @@ const NETWORK = process.env.SANDBOX_NETWORK === "none" ? "none" : "mcp-sandbox";
 const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
 if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
   throw new Error("Unsupported sandbox OCI runtime.");
-// Shared read-only Pi SDK tree, mounted only into newly created containers.
+// Shared read-only Pi SDK and LSP tool trees, mounted only into newly created containers.
 const PI_RUNTIME_VOLUME = process.env.SANDBOX_PI_RUNTIME_VOLUME || "";
 const PI_RUNTIME_DIRECTORY = process.env.SANDBOX_PI_RUNTIME_DIRECTORY || "";
 if (
@@ -42,6 +42,18 @@ if (
     ))
 )
   throw new Error("Invalid Pi runtime mount.");
+const LSP_RUNTIME_VOLUME = process.env.SANDBOX_LSP_RUNTIME_VOLUME || "";
+const LSP_RUNTIME_DIRECTORY = process.env.SANDBOX_LSP_RUNTIME_DIRECTORY || "";
+if (
+  LSP_RUNTIME_VOLUME &&
+  (!/^toolplane-lsp-tools-[a-f0-9]{32}$/.test(LSP_RUNTIME_VOLUME) ||
+    !/^\/workspace\/\.toolplane-tools\/lsp\/[a-f0-9]{64}$/.test(
+      LSP_RUNTIME_DIRECTORY,
+    ) ||
+    LSP_RUNTIME_VOLUME !==
+      `toolplane-lsp-tools-${LSP_RUNTIME_DIRECTORY.split("/").at(-1)?.slice(0, 32)}`)
+)
+  throw new Error("Invalid LSP runtime mount.");
 const RESOURCE_LIMITS = process.env.SANDBOX_RESOURCE_LIMITS_JSON
   ? JSON.parse(process.env.SANDBOX_RESOURCE_LIMITS_JSON)
   : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 4096 };
@@ -490,11 +502,18 @@ function dockerCreateArgs() {
         `type=volume,src=${PI_RUNTIME_VOLUME},dst=${PI_RUNTIME_DIRECTORY},volume-subpath=${PI_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
       ]
     : [];
+  const lspRuntime = LSP_RUNTIME_VOLUME
+    ? [
+        "--mount",
+        `type=volume,src=${LSP_RUNTIME_VOLUME},dst=${LSP_RUNTIME_DIRECTORY},volume-subpath=${LSP_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
+      ]
+    : [];
   return [
     ...base,
     "-v",
     `${VOLUME}:/workspace`,
     ...piRuntime,
+    ...lspRuntime,
     IMAGE,
     "sleep",
     "infinity",
@@ -617,7 +636,7 @@ const DNS_CACHE = path.join(
   os.tmpdir(),
   `toolplane-runsc-dns-${process.getuid?.() ?? "user"}.json`,
 );
-const DNS_CACHE_MS = 10 * 60_000;
+const DNS_CACHE_MS = 60 * 60_000;
 const RESOLVER = /^[0-9a-fA-F:.]{2,45}$/;
 function cachedDnsServers() {
   try {
@@ -680,9 +699,11 @@ async function probeDnsServers() {
   }
   return { servers, stderr: probe.stderr, exitCode: probe.exitCode };
 }
-async function syncRunscDns() {
+async function syncRunscDns(dnsPromise) {
   const cached = cachedDnsServers();
-  const probe = cached ? { servers: cached } : await probeDnsServers();
+  const probe = cached
+    ? { servers: cached }
+    : await (dnsPromise ?? probeDnsServers());
   const { servers } = probe;
   if (servers.length === 0) {
     process.stderr.write(
@@ -724,16 +745,23 @@ async function ensureRuntime() {
         info.stderr || "Cannot determine the default Docker runtime.",
       );
   }
+  const needsDns = runtime === "runsc" && NETWORK !== "none";
+  const dnsProbe =
+    needsDns && !cachedDnsServers() ? probeDnsServers() : undefined;
   await ensureDockerContainer(runtime);
-  if (runtime === "runsc" && NETWORK !== "none") await syncRunscDns();
-  await syncDockerEnvironment({ replay: true });
-  const home = await run(
-    "docker",
-    ["exec", CONTAINER, "sh", "-c", AGENT_HOME_INIT],
-    { env: dockerEnv(), timeoutMs: 30_000 },
-  );
-  if (home.exitCode !== 0)
-    throw new Error(home.stderr || `agent home init failed (${home.exitCode})`);
+  await Promise.all([
+    needsDns ? syncRunscDns(dnsProbe) : Promise.resolve(),
+    syncDockerEnvironment({ replay: true }),
+    run("docker", ["exec", CONTAINER, "sh", "-c", AGENT_HOME_INIT], {
+      env: dockerEnv(),
+      timeoutMs: 30_000,
+    }).then((home) => {
+      if (home.exitCode !== 0)
+        throw new Error(
+          home.stderr || `agent home init failed (${home.exitCode})`,
+        );
+    }),
+  ]);
 }
 
 function workspacePath(raw) {

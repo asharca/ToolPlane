@@ -159,7 +159,8 @@ if (import.meta.main) {
 
 async function request(input, socketPath, inputPath) {
   let launched = false;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  const retryDelays = [25, 25, 50, 50, 100];
+  for (let attempt = 0; attempt < 120; attempt++) {
     const result = await new Promise((resolve, reject) => {
       const socket = createConnection(socketPath);
       let connected = false;
@@ -198,9 +199,10 @@ async function request(input, socketPath, inputPath) {
       socket.once("close", () => process.removeListener("SIGTERM", abort));
     });
     if (result === "done") return;
+    const waitMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
     if (result === "restart") {
       launched = false;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     if (!launched) {
       const child = spawn(
@@ -212,7 +214,7 @@ async function request(input, socketPath, inputPath) {
       child.unref();
       launched = true;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   throw new Error("Native runtime session did not start.");
 }
@@ -409,7 +411,7 @@ async function serve(input, socketPath) {
         sdkRequestId = undefined;
         activeRunId = undefined;
         socket.end();
-        idle = setTimeout(stop, 120000);
+        idle = setTimeout(stop, 900000);
       }
       if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) {
         fail("PI_SDK_PROTOCOL_INVALID");
@@ -429,14 +431,20 @@ async function serve(input, socketPath) {
     if (stopping) return;
     stopping = true;
     clearTimeout(idle);
-    if (child?.pid) {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => {
+        child.once("exit", resolve);
+      });
       child.stdin.write(
         `${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`,
       );
       try {
         process.kill(-child.pid, "SIGTERM");
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await Promise.race([
+        exited,
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}

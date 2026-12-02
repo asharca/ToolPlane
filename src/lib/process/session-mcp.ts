@@ -34,14 +34,9 @@ import {
 } from "./mcp-runtime-image";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
+import type { SessionMcpContext } from "./session-mcp-context";
 
-export type SessionMcpContext = {
-  workspaceId: string;
-  agentId: string;
-  agentRevisionId: string;
-  conversationId?: string;
-  a2aContextId?: string;
-};
+export type { SessionMcpContext } from "./session-mcp-context";
 
 /** Stable across executor recovery, but never shared across execution sessions. */
 export function sessionMcpProcessId(
@@ -290,6 +285,16 @@ export async function listSessionMcpTools(
       persistCatalog: runtime.processId === deploymentId,
     });
     return tools.filter((tool) => runtime.allowed.has(tool.name));
+  });
+}
+
+/** Pre-start an authorized session MCP server in parallel with Pi startup. */
+export async function warmSessionMcp(
+  context: SessionMcpContext,
+  deploymentId: string,
+): Promise<void> {
+  await runSessionMcpOperation(context, deploymentId, async () => {
+    await resolveSessionMcp(context, deploymentId);
   });
 }
 
