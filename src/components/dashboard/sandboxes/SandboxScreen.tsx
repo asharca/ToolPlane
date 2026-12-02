@@ -65,6 +65,7 @@ export function SandboxScreen({
   sandboxId,
   displays,
   running,
+  compact = false,
   controlRequest = 0,
   releaseRequest = 0,
   sessionErrorFallback,
@@ -74,6 +75,8 @@ export function SandboxScreen({
   sandboxId: string;
   displays: SandboxDisplay[];
   running: boolean;
+  /** Hides redundant monitor title inside right-hand inspector panels. */
+  compact?: boolean;
   controlRequest?: number;
   /** Each new non-zero value hands control back (view only). */
   releaseRequest?: number;
@@ -344,10 +347,22 @@ export function SandboxScreen({
       ref={sectionRef}
       className={`flex h-full min-h-0 flex-col overflow-hidden bg-background ${controlling ? "ring-1 ring-inset ring-primary/40" : ""}`}
     >
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2">
-        <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-muted-foreground">
-          <Monitor className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{display.label}</span>
+      <header
+        className={
+          compact
+            ? "flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3"
+            : "flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2"
+        }
+      >
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          {!compact || displays.length > 1 ? (
+            <>
+              <Monitor className="size-4 shrink-0 text-muted-foreground" />
+              <span className="truncate text-sm font-semibold">
+                {display.label}
+              </span>
+            </>
+          ) : null}
           {display.width && display.height ? (
             <span className="font-mono text-xs font-normal text-muted-foreground">
               {display.width}×{display.height}
@@ -431,8 +446,8 @@ export function SandboxScreen({
             }}
             variant="ghost"
             size="icon"
-            title={t("screen")}
-            aria-label={t("screen")}
+            title={isFullscreen ? t("exitFullscreen") : t("fullscreen")}
+            aria-label={isFullscreen ? t("exitFullscreen") : t("fullscreen")}
           >
             {isFullscreen ? (
               <Minimize2 className="size-3.5" />

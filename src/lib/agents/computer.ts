@@ -14,7 +14,11 @@ import {
 import type { SetupRunStatus } from "@/lib/sandboxes/vm/computer-contract";
 import { storedVmResources, VmError } from "@/lib/sandboxes/vm/config";
 import { vmHostConfigured } from "@/lib/sandboxes/vm/libvirt";
-import { runVmLifecycle } from "@/lib/sandboxes/vm/lifecycle";
+import {
+  beginVmPowerTransition,
+  runVmLifecycle,
+  vmPowerTransition,
+} from "@/lib/sandboxes/vm/lifecycle";
 import {
   createVmSandbox,
   VmCreationError,
@@ -74,11 +78,25 @@ export async function agentComputerView(
   const config = sandbox.config as { vm?: unknown } | null;
   const vm = storedVmResources.safeParse(config?.vm);
   if (!vm.success) return null;
-  const status = sandboxDisplayStatus(
+  const baseStatus = sandboxDisplayStatus(
     "vm",
     sandbox.deployment.status,
     (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
   );
+  const enabled = agent.externalSandboxes.some(
+    (row) => row.sandboxId === sandbox.id,
+  );
+  const transition = vmPowerTransition(sandbox.id);
+  const status =
+    baseStatus === "deleting" || baseStatus === "provisioning"
+      ? baseStatus
+      : transition === "starting" && baseStatus !== "running"
+        ? "starting"
+        : transition === "stopping" && baseStatus !== "stopped"
+          ? "stopping"
+          : enabled && baseStatus === "stopped"
+            ? "sleeping"
+            : baseStatus;
   return {
     sandboxId: sandbox.id,
     name: sandbox.name,
@@ -90,9 +108,7 @@ export async function agentComputerView(
     cpus: vm.data.cpus,
     memoryGiB: vm.data.memoryMiB / 1024,
     diskGiB: vm.data.diskGiB,
-    enabled: agent.externalSandboxes.some(
-      (row) => row.sandboxId === sandbox.id,
-    ),
+    enabled,
     setup: {
       entries: sandbox._count.setupEntries,
       latestStatus:
@@ -232,6 +248,10 @@ export async function setAgentComputerEnabled(
  * already provisioning; one still provisioning is left to finish.
  */
 function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
+  const releaseTransition = beginVmPowerTransition(
+    sandboxId,
+    on ? "starting" : "stopping",
+  );
   // Like the sandbox page's own start/stop, wait briefly for open streams (the
   // panel's screen closes as the switch turns off) instead of rejecting.
   void enqueueSandboxOperation(
@@ -246,10 +266,12 @@ function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
       const status = sandbox.deployment.status;
       if (on && (status === "stopped" || status === "error"))
         await runVmLifecycle(sandbox, "start");
-      else if (!on && status === "running")
+      else if (!on && (status === "running" || status === "starting"))
         await runVmLifecycle(sandbox, "stop");
       // runVmLifecycle records its own failure outcome and event.
     },
     "drain",
-  ).catch(() => undefined);
+  )
+    .catch(() => undefined)
+    .finally(releaseTransition);
 }

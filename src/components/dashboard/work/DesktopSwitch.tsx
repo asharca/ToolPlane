@@ -146,8 +146,8 @@ export function useAgentDesktop({
   };
 }
 
-/** The compact switch row at the top of the screen panel. */
-export function DesktopSwitchRow({
+/** Compact browser switch rendered inside the screen panel header. */
+export function DesktopPowerSwitch({
   control,
 }: {
   control: AgentDesktopControl;
@@ -156,17 +156,11 @@ export function DesktopSwitchRow({
   if (!control.state) return null;
   const label = t("builtinFeatures.desktop.name");
   return (
-    <div
-      data-ui="workspace-desktop-switch"
-      className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-2.5"
-    >
-      <span className="text-sm font-medium text-foreground">{label}</span>
-      <Switch
-        checked={control.checked}
-        disabled={!control.state.canManage || control.pending}
-        ariaLabel={label}
-        onCheckedChange={control.setEnabled}
-      />
-    </div>
+    <Switch
+      checked={control.checked}
+      disabled={!control.state.canManage || control.pending}
+      ariaLabel={label}
+      onCheckedChange={control.setEnabled}
+    />
   );
 }

@@ -11,10 +11,9 @@ import { useTranslations } from "next-intl";
 import {
   AppWindow,
   Boxes,
+  ChevronsLeftRight,
   FileText,
   Folder,
-  Maximize2,
-  Minimize2,
   Monitor,
   ScreenShare,
   TerminalSquare,
@@ -34,22 +33,23 @@ import {
   FilePreviewBody,
   FileVisualTile,
 } from "@/components/dashboard/FilePreviewDialog";
-import { DialogHeader } from "@/components/dashboard/dialog";
+import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { SandboxConsole } from "@/components/dashboard/sandboxes/SandboxConsole";
 import {
   SandboxScreen,
   type SandboxDisplay,
 } from "@/components/dashboard/sandboxes/SandboxScreen";
 import { apiRequest } from "@/lib/client/api";
-import { previewType } from "@/lib/file-preview";
+import { fileVisualMeta, previewType } from "@/lib/file-preview";
 import type { SessionArtifactItem } from "./ArtifactInspectorContext";
 import {
   ComputerPanelBody,
+  ComputerPowerSwitch,
   useAgentComputer,
   type AgentComputerControl,
 } from "./ComputerPanel";
 import {
-  DesktopSwitchRow,
+  DesktopPowerSwitch,
   useAgentDesktop,
   type AgentDesktopControl,
   type DesktopActivity,
@@ -72,11 +72,14 @@ const IDLE_DESKTOP_ACTIVITY: DesktopActivity = {
 export type WorkspacePanelsState = {
   desktopPanel: WorkPanel | null;
   mobilePanel: WorkPanel | null;
+  closeDesktopPanel: () => void;
   closeMobilePanel: () => void;
   artifacts: readonly SessionArtifactItem[];
+  transientArtifactId: string | null;
   selectedArtifactId: string | null;
   selectArtifact: (id: string) => void;
   openArtifact: (artifact: SessionArtifactItem) => boolean;
+  closeArtifact: (id: string) => void;
   displays: SandboxDisplay[];
   hasScreen: boolean;
   /** Increments ask the open screen to take control; 0 only shows it. */
@@ -137,7 +140,21 @@ export function useWorkspacePanels({
   sessionScope?: string;
   artifacts?: readonly SessionArtifactItem[];
 }): WorkspacePanelsState {
-  const computer = useAgentComputer(slug, agentId);
+  const [desktopPanelsByScope, setDesktopPanelsByScope] = useState<
+    Record<string, WorkPanel | null>
+  >({});
+  const [mobilePanelState, setMobilePanelState] = useState<{
+    scope: string;
+    panel: WorkPanel | null;
+  }>({ scope: sessionScope, panel: null });
+  const desktopPanel = desktopPanelsByScope[sessionScope] ?? null;
+  const mobilePanel =
+    mobilePanelState.scope === sessionScope ? mobilePanelState.panel : null;
+  const computer = useAgentComputer(
+    slug,
+    agentId,
+    desktopPanel === "computer" || mobilePanel === "computer",
+  );
   const [screenReload, setScreenReload] = useState(0);
   const desktop = useAgentDesktop({
     slug,
@@ -149,16 +166,6 @@ export function useWorkspacePanels({
       refreshSession?.();
     },
   });
-  const [desktopPanelsByScope, setDesktopPanelsByScope] = useState<
-    Record<string, WorkPanel | null>
-  >({});
-  const [mobilePanelState, setMobilePanelState] = useState<{
-    scope: string;
-    panel: WorkPanel | null;
-  }>({ scope: sessionScope, panel: null });
-  const desktopPanel = desktopPanelsByScope[sessionScope] ?? null;
-  const mobilePanel =
-    mobilePanelState.scope === sessionScope ? mobilePanelState.panel : null;
 
   const setDesktopPanelForSession = useCallback(
     (
@@ -178,8 +185,18 @@ export function useWorkspacePanels({
   );
 
   const setMobilePanelForSession = useCallback(
-    (panel: WorkPanel | null) => {
-      setMobilePanelState({ scope: sessionScope, panel });
+    (
+      next:
+        | WorkPanel
+        | null
+        | ((current: WorkPanel | null) => WorkPanel | null),
+    ) => {
+      setMobilePanelState((prev) => {
+        const current = prev.scope === sessionScope ? prev.panel : null;
+        const resolved = typeof next === "function" ? next(current) : next;
+        if (prev.scope === sessionScope && current === resolved) return prev;
+        return { scope: sessionScope, panel: resolved };
+      });
     },
     [sessionScope],
   );
@@ -365,6 +382,61 @@ export function useWorkspacePanels({
     [sessionScope, setDesktopPanelForSession, setMobilePanelForSession],
   );
 
+  const clearTransientArtifact = useCallback(() => {
+    setSelectedArtifactState((current) =>
+      current.scope === sessionScope && current.transient
+        ? { ...current, transient: undefined }
+        : current,
+    );
+  }, [sessionScope]);
+
+  const closeDesktopPanel = useCallback(() => {
+    clearTransientArtifact();
+    setDesktopPanelForSession(null);
+  }, [clearTransientArtifact, setDesktopPanelForSession]);
+
+  const closeMobilePanel = useCallback(() => {
+    clearTransientArtifact();
+    setMobilePanelForSession(null);
+  }, [clearTransientArtifact, setMobilePanelForSession]);
+
+  const closeArtifact = useCallback(
+    (id: string) => {
+      const removingTransient = transientArtifact?.id === id;
+      const remainingCount = removingTransient
+        ? previewableArtifacts.length
+        : artifacts.length;
+      if (removingTransient) {
+        setSelectedArtifactState((current) =>
+          current.scope === sessionScope
+            ? {
+                scope: sessionScope,
+                id: current.id === id ? null : current.id,
+              }
+            : current,
+        );
+      }
+      if (remainingCount <= 0 || (!removingTransient && remainingCount <= 1)) {
+        clearTransientArtifact();
+        setDesktopPanelForSession((current) =>
+          current === "artifacts" ? null : current,
+        );
+        setMobilePanelForSession((current) =>
+          current === "artifacts" ? null : current,
+        );
+      }
+    },
+    [
+      transientArtifact?.id,
+      previewableArtifacts.length,
+      artifacts.length,
+      sessionScope,
+      clearTransientArtifact,
+      setDesktopPanelForSession,
+      setMobilePanelForSession,
+    ],
+  );
+
   // Opening files, terminal or the browser wakes a session sandbox that idled
   // out, through the same start path a turn uses; nothing else starts it.
   const openPanel = desktopPanel ?? mobilePanel;
@@ -413,23 +485,30 @@ export function useWorkspacePanels({
       window.matchMedia(DESKTOP_PANEL_QUERY).matches
     ) {
       if (panel === "screen") setMobilePanelForSession(null);
+      if (desktopPanel === panel && panel === "artifacts")
+        clearTransientArtifact();
       setDesktopPanelForSession((current) =>
         current === panel ? null : panel,
       );
       return;
     }
     if (panel === "screen") setDesktopPanelForSession(null);
-    setMobilePanelForSession(panel);
+    if (mobilePanel === panel && panel === "artifacts")
+      clearTransientArtifact();
+    setMobilePanelForSession((current) => (current === panel ? null : panel));
   }
 
   return {
     desktopPanel,
     mobilePanel,
-    closeMobilePanel: () => setMobilePanelForSession(null),
+    closeDesktopPanel,
+    closeMobilePanel,
     artifacts,
+    transientArtifactId: transientArtifact?.id ?? null,
     selectedArtifactId,
     selectArtifact,
     openArtifact,
+    closeArtifact,
     displays,
     hasScreen,
     controlRequest,
@@ -615,7 +694,13 @@ function ArtifactSelectorStrip({
   className?: string;
 }) {
   const t = useTranslations("console.work");
-  const { artifacts, selectedArtifactId, selectArtifact } = panels;
+  const {
+    artifacts,
+    transientArtifactId,
+    selectedArtifactId,
+    selectArtifact,
+    closeArtifact,
+  } = panels;
   const activeId = selectedArtifactId ?? artifacts.at(-1)?.id ?? null;
   if (artifacts.length <= 1) return null;
   return (
@@ -629,31 +714,51 @@ function ArtifactSelectorStrip({
     >
       {artifacts.map((item) => {
         const selected = item.id === activeId;
+        const dismissible = item.id === transientArtifactId;
         return (
-          <button
+          <div
             key={item.id}
-            type="button"
-            role="option"
-            aria-selected={selected}
-            onClick={() => selectArtifact(item.id)}
-            title={
-              item.producer ? `${item.name} · ${item.producer}` : item.name
-            }
             className={cn(
-              "inline-flex max-w-48 shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "inline-flex max-w-52 shrink-0 items-center rounded-md border transition-colors",
               selected
-                ? "border-border/80 bg-background font-medium text-foreground shadow-2xs"
+                ? "border-border/80 bg-background text-foreground shadow-2xs"
                 : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
             )}
           >
-            <FileVisualTile
-              name={item.name}
-              mimeType={item.mimeType}
-              size="sm"
-              className="size-4 rounded"
-            />
-            <span className="truncate">{item.name}</span>
-          </button>
+            <button
+              type="button"
+              role="option"
+              aria-selected={selected}
+              onClick={() => selectArtifact(item.id)}
+              title={
+                item.producer ? `${item.name} · ${item.producer}` : item.name
+              }
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 py-1 pl-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                dismissible ? "pr-1" : "pr-2",
+                selected && "font-medium",
+              )}
+            >
+              <FileVisualTile
+                name={item.name}
+                mimeType={item.mimeType}
+                size="sm"
+                className="size-4 rounded"
+              />
+              <span className="truncate">{item.name}</span>
+            </button>
+            {dismissible ? (
+              <button
+                type="button"
+                aria-label={t("closeWorkspace")}
+                title={t("closeWorkspace")}
+                onClick={() => closeArtifact(item.id)}
+                className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X className="size-2.5" />
+              </button>
+            ) : null}
+          </div>
         );
       })}
     </div>
@@ -663,9 +768,11 @@ function ArtifactSelectorStrip({
 function ArtifactsPanelBody({
   panels,
   showFileTabs = true,
+  hideTitle = false,
 }: {
   panels: WorkspacePanelsState;
   showFileTabs?: boolean;
+  hideTitle?: boolean;
 }) {
   const t = useTranslations("console.work");
   const previewT = useTranslations("filePreview");
@@ -711,6 +818,7 @@ function ArtifactsPanelBody({
         <FilePreviewBody
           key={active.id}
           compactHeader
+          hideTitle={hideTitle}
           name={active.name}
           mimeType={active.mimeType}
           size={
@@ -733,6 +841,7 @@ function PanelBody({
   panels,
   workspace,
   showFileTabs = true,
+  hideArtifactTitle = false,
   screenControlling,
   onScreenControlChange,
 }: {
@@ -740,6 +849,7 @@ function PanelBody({
   panels: WorkspacePanelsState;
   workspace: PanelWorkspace;
   showFileTabs?: boolean;
+  hideArtifactTitle?: boolean;
   /** The user is driving the screen viewer. */
   screenControlling: boolean;
   onScreenControlChange: (controlling: boolean) => void;
@@ -748,7 +858,13 @@ function PanelBody({
   const tAgents = useTranslations("console.agents");
   const { sandbox } = workspace;
   if (panel === "artifacts")
-    return <ArtifactsPanelBody panels={panels} showFileTabs={showFileTabs} />;
+    return (
+      <ArtifactsPanelBody
+        panels={panels}
+        showFileTabs={showFileTabs}
+        hideTitle={hideArtifactTitle}
+      />
+    );
   if (panel === "computer")
     return (
       <ComputerPanelBody slug={workspace.slug} control={panels.computer} />
@@ -761,6 +877,7 @@ function PanelBody({
         sandboxId={sandbox.id}
         displays={panels.displays}
         running={sandbox.running}
+        compact
         controlRequest={panels.controlRequest}
         releaseRequest={panels.screenReleaseRequest}
         onControlChange={onScreenControlChange}
@@ -770,7 +887,6 @@ function PanelBody({
     const aiWatching = panels.aiActive && !screenControlling;
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <DesktopSwitchRow control={panels.desktop} />
         {screen && (panels.aiActive || screenControlling) ? (
           <div
             role="status"
@@ -953,7 +1069,22 @@ export function WorkspacePanels({
             ? tAgents("computerTitle")
             : tSandboxes("terminal");
   const ScreenIcon = panels.desktop.visible ? AppWindow : ScreenShare;
-  const mobileTitle = panelTitle(effectiveMobilePanel);
+  const activeArtifact =
+    panels.artifacts.find((item) => item.id === panels.selectedArtifactId) ??
+    panels.artifacts.at(-1) ??
+    null;
+  const computerStatus =
+    panels.computer.transition ?? panels.computer.state?.computer?.status;
+  const computerEnabled = Boolean(panels.computer.state?.computer?.enabled);
+  const showComputerBadge = Boolean(
+    computerStatus && (computerEnabled || computerStatus === "stopping"),
+  );
+  const mobileTitle =
+    effectiveMobilePanel === "artifacts" &&
+    panels.artifacts.length === 1 &&
+    activeArtifact
+      ? activeArtifact.name
+      : panelTitle(effectiveMobilePanel);
   const [screenControlling, setScreenControlling] = useState(false);
   const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
   const widthRef = useRef(DEFAULT_PANEL_WIDTH);
@@ -1037,32 +1168,77 @@ export function WorkspacePanels({
           />
           <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-3">
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <div className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
-                {effectiveDesktopPanel === "artifacts" ? (
-                  <FileText className="size-3.5 text-muted-foreground" />
-                ) : effectiveDesktopPanel === "files" ? (
-                  <Folder className="size-3.5 text-muted-foreground" />
-                ) : effectiveDesktopPanel === "screen" ? (
-                  <ScreenIcon className="size-3.5 text-muted-foreground" />
-                ) : effectiveDesktopPanel === "computer" ? (
-                  <Monitor className="size-3.5 text-muted-foreground" />
-                ) : (
-                  <TerminalSquare className="size-3.5 text-muted-foreground" />
-                )}
-                <span>{panelTitle(effectiveDesktopPanel)}</span>
-              </div>
               {effectiveDesktopPanel === "artifacts" &&
               panels.artifacts.length > 1 ? (
+                <ArtifactSelectorStrip panels={panels} className="flex-1" />
+              ) : effectiveDesktopPanel === "artifacts" &&
+                panels.artifacts.length === 1 &&
+                activeArtifact ? (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <FileVisualTile
+                    name={activeArtifact.name}
+                    mimeType={activeArtifact.mimeType}
+                    size="sm"
+                    className="size-5 rounded-md"
+                  />
+                  <span
+                    title={activeArtifact.name}
+                    className="truncate text-xs font-medium text-foreground"
+                  >
+                    {activeArtifact.name}
+                  </span>
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                    {
+                      fileVisualMeta(
+                        activeArtifact.name,
+                        activeArtifact.mimeType,
+                      ).badge
+                    }
+                  </span>
+                </div>
+              ) : (
+                <div className="inline-flex min-w-0 shrink-0 items-center gap-2 text-xs font-medium text-foreground">
+                  {effectiveDesktopPanel === "artifacts" ? (
+                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : effectiveDesktopPanel === "files" ? (
+                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : effectiveDesktopPanel === "screen" ? (
+                    <ScreenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : effectiveDesktopPanel === "computer" ? (
+                    <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <TerminalSquare className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate">
+                    {panelTitle(effectiveDesktopPanel)}
+                  </span>
+                  {effectiveDesktopPanel === "computer" &&
+                  showComputerBadge &&
+                  computerStatus ? (
+                    <StatusBadge status={computerStatus} />
+                  ) : null}
+                </div>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {effectiveDesktopPanel === "computer" ? (
                 <>
+                  <ComputerPowerSwitch control={panels.computer} />
                   <span
                     aria-hidden="true"
-                    className="h-3.5 w-px shrink-0 bg-border/80"
+                    className="mx-0.5 h-3.5 w-px bg-border/80"
                   />
-                  <ArtifactSelectorStrip panels={panels} className="flex-1" />
+                </>
+              ) : effectiveDesktopPanel === "screen" &&
+                panels.desktop.visible ? (
+                <>
+                  <DesktopPowerSwitch control={panels.desktop} />
+                  <span
+                    aria-hidden="true"
+                    className="mx-0.5 h-3.5 w-px bg-border/80"
+                  />
                 </>
               ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
               <Button
                 type="button"
                 variant="ghost"
@@ -1086,11 +1262,7 @@ export function WorkspacePanels({
                 }
                 className="size-7 rounded-md text-muted-foreground hover:text-foreground"
               >
-                {panelWidth >= 600 ? (
-                  <Minimize2 className="size-3.5" />
-                ) : (
-                  <Maximize2 className="size-3.5" />
-                )}
+                <ChevronsLeftRight className="size-3.5" />
               </Button>
               <Button
                 type="button"
@@ -1098,7 +1270,7 @@ export function WorkspacePanels({
                 size="icon"
                 aria-label={t("closeWorkspace")}
                 title={t("closeWorkspace")}
-                onClick={() => panels.togglePanel(effectiveDesktopPanel)}
+                onClick={panels.closeDesktopPanel}
                 className="size-7 rounded-md text-muted-foreground hover:text-foreground"
               >
                 <X className="size-3.5" />
@@ -1111,6 +1283,10 @@ export function WorkspacePanels({
               panels={panels}
               workspace={workspace}
               showFileTabs={false}
+              hideArtifactTitle={
+                effectiveDesktopPanel === "artifacts" &&
+                panels.artifacts.length > 0
+              }
               screenControlling={screenControlling}
               onScreenControlChange={setScreenControlling}
             />
@@ -1134,27 +1310,52 @@ export function WorkspacePanels({
                 : "flex h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col"
             }
           >
-            <DialogHeader
-              title={mobileTitle}
-              icon={
-                effectiveMobilePanel === "artifacts" ? (
-                  <FileText className="size-4" />
+            <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-5 pr-14">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                {effectiveMobilePanel === "artifacts" &&
+                panels.artifacts.length === 1 &&
+                activeArtifact ? (
+                  <FileVisualTile
+                    name={activeArtifact.name}
+                    mimeType={activeArtifact.mimeType}
+                    size="sm"
+                  />
+                ) : effectiveMobilePanel === "artifacts" ? (
+                  <FileText className="size-4 shrink-0 text-muted-foreground" />
                 ) : effectiveMobilePanel === "files" ? (
-                  <Folder className="size-4" />
+                  <Folder className="size-4 shrink-0 text-muted-foreground" />
                 ) : effectiveMobilePanel === "screen" ? (
-                  <ScreenIcon className="size-4" />
+                  <ScreenIcon className="size-4 shrink-0 text-muted-foreground" />
                 ) : effectiveMobilePanel === "computer" ? (
-                  <Monitor className="size-4" />
+                  <Monitor className="size-4 shrink-0 text-muted-foreground" />
                 ) : (
-                  <TerminalSquare className="size-4" />
-                )
-              }
-            />
+                  <TerminalSquare className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                <h2 className="truncate text-sm font-semibold text-foreground">
+                  {mobileTitle}
+                </h2>
+                {effectiveMobilePanel === "computer" &&
+                showComputerBadge &&
+                computerStatus ? (
+                  <StatusBadge status={computerStatus} />
+                ) : null}
+              </div>
+              {effectiveMobilePanel === "computer" ? (
+                <ComputerPowerSwitch control={panels.computer} />
+              ) : effectiveMobilePanel === "screen" &&
+                panels.desktop.visible ? (
+                <DesktopPowerSwitch control={panels.desktop} />
+              ) : null}
+            </header>
             <div className="min-h-0 flex-1 overflow-hidden">
               <PanelBody
                 panel={effectiveMobilePanel}
                 panels={panels}
                 workspace={workspace}
+                hideArtifactTitle={
+                  effectiveMobilePanel === "artifacts" &&
+                  panels.artifacts.length === 1
+                }
                 screenControlling={screenControlling}
                 onScreenControlChange={setScreenControlling}
               />

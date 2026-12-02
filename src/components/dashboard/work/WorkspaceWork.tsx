@@ -977,12 +977,16 @@ export function WorkspaceWork({
         ? `a2a:${activeAgentId}`
         : null;
 
+  const inspectorArtifactId =
+    panels.desktopPanel === "artifacts" || panels.mobilePanel === "artifacts"
+      ? panels.selectedArtifactId
+      : null;
   const inspectorValue = useMemo(
     () => ({
-      selectedArtifactId: panels.selectedArtifactId,
+      selectedArtifactId: inspectorArtifactId,
       openArtifact: panels.openArtifact,
     }),
-    [panels.selectedArtifactId, panels.openArtifact],
+    [inspectorArtifactId, panels.openArtifact],
   );
   const unpersistedChannelOutput =
     observingConversation &&

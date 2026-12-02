@@ -24,6 +24,7 @@ const STATUS: Record<
   upgrading: { status: "loading", labelKey: "statusUpgrading" },
   deleting: { status: "loading", labelKey: "statusDeleting" },
   setup_required: { status: "warning", labelKey: "statusSetupRequired" },
+  sleeping: { status: "neutral", labelKey: "statusSleeping" },
   stopped: { status: "neutral", labelKey: "statusStopped" },
   starting: { status: "loading", labelKey: "statusStarting" },
   stopping: { status: "loading", labelKey: "statusStopping" },

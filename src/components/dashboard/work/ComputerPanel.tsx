@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { Button } from "@/components/motion/button";
 import { Switch } from "@/components/motion/switch";
 import { notify } from "@/components/dashboard/Toaster";
-import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import {
   SandboxScreen,
   type SandboxDisplay,
@@ -35,17 +36,19 @@ export type AgentComputerControl = {
   /** A requested boot or shutdown the computer's status does not show yet. */
   transition: "starting" | "stopping" | null;
   setEnabled: (enabled: boolean) => void;
+  /** Silently wakes an idle-sleeping computer or retries an errored boot. */
+  wake: () => void;
 };
 
 /**
  * The Agent's live "start dedicated computer" switch: on attaches and boots
- * the computer, off detaches and shuts it down. Changes apply to every session
- * of the Agent at once; a computer changing power state is polled until it
- * settles.
+ * the computer (auto-sleeping after 15m idle, auto-waking on panel open or
+ * next use), off detaches and shuts it down while keeping data.
  */
 export function useAgentComputer(
   slug: string,
   agentId: string | null,
+  panelOpen = false,
 ): AgentComputerControl {
   const t = useTranslations("console.agents");
   const key = agentId ? `${slug}:${agentId}` : "";
@@ -61,6 +64,8 @@ export function useAgentComputer(
     from: string;
   } | null>(null);
   const inFlight = useRef(false);
+  const wasOpen = useRef(false);
+  const autoWakeAttemptedKey = useRef<string | null>(null);
   const current = key !== "" && loaded?.key === key ? loaded : null;
   const state = current?.state ?? null;
   const fetchedAt = current?.at ?? 0;
@@ -70,9 +75,11 @@ export function useAgentComputer(
   const waiting =
     power?.key === key && power.from === status && fetchedAt < power.until;
   const transition =
-    waiting && enabled && (status === "stopped" || status === "error")
+    waiting &&
+    enabled &&
+    (status === "stopped" || status === "sleeping" || status === "error")
       ? "starting"
-      : waiting && !enabled && status === "running"
+      : waiting && !enabled && (status === "running" || status === "starting")
         ? "stopping"
         : null;
   // A new, restarting, booting or stopping computer, or one still running its
@@ -80,6 +87,7 @@ export function useAgentComputer(
   const settling =
     status === "provisioning" ||
     status === "starting" ||
+    status === "stopping" ||
     transition !== null ||
     (status === "running" && state?.computer?.setup.latestStatus === "running");
 
@@ -111,8 +119,26 @@ export function useAgentComputer(
     };
   }, [agentId, slug, key, fetchedAt, settling]);
 
+  // Refresh state whenever the computer panel opens so idle-hibernation is caught immediately.
+  useEffect(() => {
+    const opening = panelOpen && !wasOpen.current;
+    wasOpen.current = panelOpen;
+    if (!opening || !agentId || inFlight.current) return;
+    const controller = new AbortController();
+    void apiRequest<AgentComputerState>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/computer?workspace=${encodeURIComponent(slug)}`,
+      { cache: "no-store", signal: controller.signal },
+    ).then((result) => {
+      if (controller.signal.aborted || inFlight.current) return;
+      if (result.ok && result.data) {
+        setLoaded({ key, state: result.data, at: Date.now() });
+      }
+    });
+    return () => controller.abort();
+  }, [panelOpen, agentId, slug, key]);
+
   const request = useCallback(
-    async (on: boolean) => {
+    async (on: boolean, { silent = false }: { silent?: boolean } = {}) => {
       if (!agentId || inFlight.current) return;
       inFlight.current = true;
       setPendingKey(key);
@@ -127,7 +153,7 @@ export function useAgentComputer(
         setLoaded({ key, state: result.data, at });
         const from = result.data.computer?.status;
         if (from) setPower({ key, until: at + POWER_WAIT_MS, from });
-        notify(t(on ? "computerStarting" : "computerStopping"));
+        if (!silent) notify(t(on ? "computerStarting" : "computerStopping"));
         return;
       }
       const code = result.ok ? null : result.message;
@@ -138,18 +164,58 @@ export function useAgentComputer(
     [agentId, key, slug, t],
   );
 
+  useEffect(() => {
+    if (!panelOpen || status === "running") {
+      autoWakeAttemptedKey.current = null;
+      return;
+    }
+    if (
+      state?.canManage &&
+      enabled &&
+      status === "sleeping" &&
+      !inFlight.current &&
+      autoWakeAttemptedKey.current !== key
+    ) {
+      autoWakeAttemptedKey.current = key;
+      void request(true, { silent: true });
+    }
+  }, [panelOpen, key, state?.canManage, enabled, status, request]);
+
   return {
     state,
     visible: Boolean(state?.available && (state.canManage || enabled)),
     pending: pendingKey !== null && pendingKey === key,
     transition,
     setEnabled: (on) => void request(on),
+    wake: () => void request(true, { silent: true }),
   };
 }
 
+/** Compact power switch rendered in the Computer panel header. */
+export function ComputerPowerSwitch({
+  control,
+}: {
+  control: AgentComputerControl;
+}) {
+  const t = useTranslations("console.agents");
+  const { state, pending } = control;
+  if (!state) return null;
+  const computer = state.computer;
+  const enabled = computer?.enabled ?? false;
+  const locked = !computer && !state.canCreate;
+  return (
+    <Switch
+      checked={enabled}
+      disabled={!state.canManage || locked || pending}
+      ariaLabel={t("computerTitle")}
+      onCheckedChange={control.setEnabled}
+    />
+  );
+}
+
 /**
- * The computer panel: the power switch and, while the computer runs, its
- * screen; otherwise its status and what to do next.
+ * The computer panel body: the desktop screen while running, otherwise a
+ * single concise status view without duplicating header controls.
  */
 export function ComputerPanelBody({
   slug,
@@ -171,67 +237,108 @@ export function ComputerPanelBody({
   const enabled = computer?.enabled ?? false;
   const locked = !computer && !state.canCreate;
   const status = transition ?? computer?.status;
-  const screen =
-    computer && enabled && status === "running" && state.canViewScreen
-      ? computer
-      : null;
-  const note = !enabled
-    ? null
-    : status === "error"
-      ? t("computerRetryHint")
-      : status === "stopped"
-        ? t("computerSleeping")
-        : null;
+  const screenReady =
+    Boolean(computer) &&
+    enabled &&
+    status === "running" &&
+    state.canViewScreen &&
+    computer?.setup.latestStatus !== "running";
+
+  if (screenReady && computer) {
+    return (
+      <div
+        data-ui="workspace-computer-panel"
+        className="flex h-full min-h-0 flex-col overflow-hidden"
+      >
+        <SandboxScreen
+          key={computer.sandboxId}
+          workspace={slug}
+          sandboxId={computer.sandboxId}
+          displays={displays}
+          running
+          compact
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       data-ui="workspace-computer-panel"
-      className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4"
+      className="flex h-full min-h-0 flex-col items-start gap-3 overflow-y-auto p-4"
     >
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-sm font-medium text-foreground">
-            {t("computer")}
-          </span>
-          <Switch
-            checked={enabled}
-            disabled={!state.canManage || locked || pending}
-            ariaLabel={t("computer")}
-            onCheckedChange={control.setEnabled}
-          />
-        </div>
-        {locked ? (
-          <p className="text-xs text-muted-foreground">{t("computerLocked")}</p>
-        ) : (
-          <p className="text-xs text-muted-foreground">{t("computerHint")}</p>
-        )}
-      </div>
-      {computer && status && !screen ? (
-        <div className="self-start">
-          <StatusBadge status={status} />
-        </div>
-      ) : null}
-      {status === "error" ? (
-        <p role="alert" className="text-xs text-destructive">
-          {computer?.failureCode
-            ? s(VM_FAILURE_MESSAGES[computer.failureCode])
-            : t("computerFailed")}
+      {status === "stopping" ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          <span>{t("computerStopping")}</span>
         </p>
-      ) : null}
-      {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
-      {screen?.setup.latestStatus === "running" ? (
+      ) : !enabled ? (
         <p className="text-xs text-muted-foreground">
-          {t("computerSetupRunning")}
+          {t(locked ? "computerLocked" : "computerHint")}
         </p>
-      ) : screen ? (
-        <div className="min-h-80 flex-1 overflow-hidden rounded-xl border border-border">
-          <SandboxScreen
-            key={screen.sandboxId}
-            workspace={slug}
-            sandboxId={screen.sandboxId}
-            displays={displays}
-            running
-          />
-        </div>
+      ) : status === "error" ? (
+        <>
+          <p role="alert" className="text-xs text-destructive">
+            {computer?.failureCode
+              ? s(VM_FAILURE_MESSAGES[computer.failureCode])
+              : t("computerFailed")}
+          </p>
+          {state.canManage ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={pending}
+              onClick={control.wake}
+            >
+              {t("computerRetry")}
+            </Button>
+          ) : null}
+        </>
+      ) : status === "sleeping" ? (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {t("computerSleeping")}
+          </p>
+          {state.canManage ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={pending}
+              onClick={control.wake}
+            >
+              {t("computerWake")}
+            </Button>
+          ) : null}
+        </>
+      ) : status === "starting" || status === "provisioning" ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          <span>
+            {status === "provisioning"
+              ? s("statusProvisioning")
+              : t("computerStarting")}
+          </span>
+        </p>
+      ) : status === "running" && computer?.setup.latestStatus === "running" ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          <span>{t("computerSetupRunning")}</span>
+        </p>
+      ) : status === "running" && !state.canViewScreen ? (
+        <p className="text-xs text-muted-foreground">
+          {t("computerNoScreenAccess")}
+        </p>
       ) : null}
     </div>
   );
