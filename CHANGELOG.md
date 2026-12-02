@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.4](https://github.com/asharca/ToolPlane/compare/v0.47.3...v0.47.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **a2a:** 优先解析携带 toolplaneFileId 的真实 A2A 产物文件 ([#345](https://github.com/asharca/ToolPlane/issues/345)) ([662d3ae](https://github.com/asharca/ToolPlane/commit/662d3ae842c0f267944fd8a7ca84b1aac83eb93a))
+
 ## [0.47.3](https://github.com/asharca/ToolPlane/compare/v0.47.2...v0.47.3) (2026-12-02)
 
 
