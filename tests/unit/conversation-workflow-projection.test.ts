@@ -208,8 +208,9 @@ describe("Unified turn projection and A2A deliverable ordering", () => {
           name: "outputs",
           parts: [
             {
-              filename: "q3-report.pdf",
-              mediaType: "application/pdf",
+              data: { toolplaneFileId: "file_123" },
+              filename: "q3-report.csv",
+              mediaType: "text/csv",
               metadata: { toolplaneFileId: "file_123" },
             },
           ],
@@ -220,6 +221,11 @@ describe("Unified turn projection and A2A deliverable ordering", () => {
           parts: [{ text: "Here is the Q3 summary and attached report." }],
         },
         {
+          artifactId: "summary-doc",
+          name: "summary",
+          parts: [{ text: "# Summary\nAll passed." }],
+        },
+        {
           artifactId: "metrics-json",
           name: "metrics",
           parts: [{ data: { revenue: 120 } }],
@@ -228,13 +234,20 @@ describe("Unified turn projection and A2A deliverable ordering", () => {
       { taskId: "task-1", producer: "Analyst" },
     );
 
-    expect(deliverables).toHaveLength(2);
+    expect(deliverables).toHaveLength(3);
     expect(deliverables[0]).toMatchObject({
       type: "file",
-      filename: "q3-report.pdf",
+      filename: "q3-report.csv",
+      mediaType: "text/csv",
       url: "/api/v1/a2a/files/file_123/download?task=task-1",
     });
+    expect(deliverables[0]).not.toHaveProperty("textContent");
     expect(deliverables[1]).toMatchObject({
+      type: "file",
+      filename: "summary.md",
+      mediaType: "text/markdown",
+    });
+    expect(deliverables[2]).toMatchObject({
       type: "file",
       filename: "metrics.json",
       mediaType: "application/json",

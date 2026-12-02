@@ -131,6 +131,15 @@
 - **约束层（结构）**：[`sandbox.ts`](src/lib/process/sandbox.ts) 注入 `toolplane.session-sandbox` 标签，[`conversation-revisions.ts`](src/lib/agents/conversation-revisions.ts) 在推进 `A2AContext` 前按旧修订停用，[`supervisor.ts`](src/lib/process/supervisor.ts) 对孤儿 `session-mcp-*` 兜底清理容器与配置卷，[`runtime.ts`](src/lib/sandboxes/runtime.ts) 的 `listDockerSandboxSessionMcpContainers`／`removeDockerSandboxSessionMcpContainers` 与 [`conversation-sandbox.ts`](src/lib/agents/conversation-sandbox.ts)、[`deletion.ts`](src/lib/agents/deletion.ts)、[`actions.ts`](src/lib/sandboxes/actions.ts) 统一在删卷前清扫容器。
 - **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
 
+### TP-L075：A2A 文件引用同时携带 `data` 与 `metadata.toolplaneFileId`，渲染产物必须先解析文件句柄再处理结构化 `data`
+
+**规则**：解析 A2A `outputs` 或其他非回复产物时，必须先通过 `a2aWireContentParts` 识别带 `metadata.toolplaneFileId`（或内联 `raw` Base64）的文件引用，再回退到纯文本 `.md` 与结构化 JSON（`part.data`）。单测夹具构造产物 `Part` 时应同时包含协议实际写出的 `data: { toolplaneFileId }` 与 `metadata: { toolplaneFileId }`，避免只写 `metadata` 而掩盖分支遮蔽。
+
+- **错误与原因（2026-12-02，线上 A2A 任务产物列表全显示为 `*.json`）**：[`makeTaskFilePart`](src/lib/a2a/files.ts) 与 [`task-files.ts`](src/lib/a2a/task-files.ts) 为兼容客户端读取，`toolplane-outputs` 里的每个文件分片会同时写入 `data: { toolplaneFileId }` 与 `metadata: { toolplaneFileId }`；但 [`a2aDeliverableParts`](src/lib/conversation/a2a-parts.ts) 在调用 `a2aWireContentParts` 之前先命中了 `if (part.data && typeof part.data === "object")`，导致所有 CSV/Markdown 等真实文件都被提前序列化成只含 `{"toolplaneFileId":"..."}` 的 `*.json`。
+- **下次怎么验证**：在 [`conversation-workflow-projection.test.ts`](tests/unit/conversation-workflow-projection.test.ts) 用同时含 `data: { toolplaneFileId }` 和 `metadata: { toolplaneFileId }` 的分片断言输出真实文件名、原始 MIME 类型与 `/api/v1/a2a/files/.../download` 地址且不含 `textContent`。
+- **约束层（结构）**：[`src/lib/conversation/a2a-parts.ts`](src/lib/conversation/a2a-parts.ts) 中 `a2aDeliverableParts` 先执行 `a2aWireContentParts` 文件解析，再处理文本与 JSON 数据。
+- **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文
