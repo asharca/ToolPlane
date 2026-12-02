@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.1](https://github.com/asharca/ToolPlane/compare/v0.47.0...v0.47.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **mcp:** 保留会话工作区文件共享并透传 MCP 失败原因 ([#338](https://github.com/asharca/ToolPlane/issues/338)) ([be8649d](https://github.com/asharca/ToolPlane/commit/be8649d40b06eae58d0e646fdc5ec25e9d5ba5d5))
+
 ## [0.47.0](https://github.com/asharca/ToolPlane/compare/v0.46.2...v0.47.0) (2026-12-01)
 
 
