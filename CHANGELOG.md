@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.3](https://github.com/asharca/ToolPlane/compare/v0.47.2...v0.47.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **sandboxes:** 删除会话沙箱卷前停用并清理关联会话 MCP 容器 ([#343](https://github.com/asharca/ToolPlane/issues/343)) ([be11f6c](https://github.com/asharca/ToolPlane/commit/be11f6c3669295190373dfe399fc570b4356dbc2))
+
 ## [0.47.2](https://github.com/asharca/ToolPlane/compare/v0.47.1...v0.47.2) (2026-12-02)
 
 
