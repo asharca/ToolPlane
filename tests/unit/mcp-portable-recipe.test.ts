@@ -11,7 +11,10 @@ import {
   isValidDockerImageRef,
   parseDockerJsonArgs,
 } from "@/lib/workspace/docker-json-command";
-import { resolvePinnedMcpRecipe } from "@/lib/process/mcp-pinning";
+import {
+  McpPinningError,
+  resolvePinnedMcpRecipe,
+} from "@/lib/process/mcp-pinning";
 import {
   assertSessionMcpRecipePinned,
   isPinnedPythonHttpsGitSelector,
@@ -313,6 +316,216 @@ describe("portable MCP recipes", () => {
     expect(() =>
       assertSessionMcpRecipePinned({ ...recipe, ...pinned }),
     ).not.toThrow();
+  });
+
+  it.each([
+    {
+      command: "uvx",
+      args: [
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git@v0.2.0",
+        "ros-mcp",
+        "--config",
+        "/toolplane/config/devices.json",
+      ],
+      expectedArgs: (sha: string) => [
+        "--from",
+        `git+https://github.com/asharca/ros-mcp.git@${sha}`,
+        "ros-mcp",
+        "--config",
+        "/toolplane/config/devices.json",
+      ],
+      expectedUrls: [
+        "https://api.github.com/repos/asharca/ros-mcp/commits/v0.2.0",
+      ],
+    },
+    {
+      command: "uvx",
+      args: ["--from=git+https://github.com/asharca/ros-mcp@main", "ros-mcp"],
+      expectedArgs: (sha: string) => [
+        `--from=git+https://github.com/asharca/ros-mcp@${sha}`,
+        "ros-mcp",
+      ],
+      expectedUrls: [
+        "https://api.github.com/repos/asharca/ros-mcp/commits/main",
+      ],
+    },
+    {
+      command: "uv",
+      args: [
+        "tool",
+        "run",
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git#subdirectory=packages/mcp",
+        "--with",
+        "extra-dep",
+        "ros-mcp",
+      ],
+      expectedArgs: (sha: string) => [
+        "tool",
+        "run",
+        "--from",
+        `git+https://github.com/asharca/ros-mcp.git@${sha}#subdirectory=packages/mcp`,
+        "--with",
+        "extra-dep==2.3.4",
+        "ros-mcp",
+      ],
+      expectedUrls: [
+        "https://api.github.com/repos/asharca/ros-mcp/commits/HEAD",
+        "https://pypi.org/pypi/extra-dep/json",
+      ],
+    },
+    {
+      command: "uvx",
+      args: [
+        "--with",
+        "git+https://github.com/asharca/helper.git@c661c10",
+        "mcp-time==1.2.3",
+      ],
+      expectedArgs: (sha: string) => [
+        "--with",
+        `git+https://github.com/asharca/helper.git@${sha}`,
+        "mcp-time==1.2.3",
+      ],
+      expectedUrls: [
+        "https://api.github.com/repos/asharca/helper/commits/c661c10",
+      ],
+    },
+  ])(
+    "pins floating GitHub selector for $command to a 40-char commit SHA",
+    async ({ command, args, expectedArgs, expectedUrls }) => {
+      const sha = "c661c10c8dc53d10731532dc9358360f4523fd74";
+      const fetchMock = vi.fn(async (url: string) =>
+        url.startsWith("https://pypi.org/")
+          ? Response.json({ info: { version: "2.3.4" } })
+          : Response.json({ sha }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const recipe = {
+        source: "config",
+        sourceRef: command,
+        installCfg: { command, args, env: { TOKEN: "unchanged" } },
+        serverId: null,
+        name: null,
+      };
+      const pinned = await resolvePinnedMcpRecipe(recipe);
+      expect(pinned.installCfg).toEqual({
+        command,
+        args: expectedArgs(sha),
+        env: { TOKEN: "unchanged" },
+      });
+      expect(recipe.installCfg.args).toEqual(args);
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expectedUrls);
+      expect(() =>
+        assertSessionMcpRecipePinned({ ...recipe, ...pinned }),
+      ).not.toThrow();
+    },
+  );
+
+  it.each([
+    {
+      label: "positional Python Git URL",
+      args: ["git+https://github.com/asharca/ros-mcp.git@v0.2.0"],
+    },
+    {
+      label: "credentials in GitHub URL",
+      args: [
+        "--from",
+        "git+https://token@github.com/asharca/ros-mcp.git@v0.2.0",
+        "ros-mcp",
+      ],
+    },
+    {
+      label: "query string in GitHub URL",
+      args: [
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git?ref=main@v0.2.0",
+        "ros-mcp",
+      ],
+    },
+    {
+      label: "empty revision separator",
+      args: [
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git@",
+        "ros-mcp",
+      ],
+    },
+    {
+      label: "unsupported egg fragment",
+      args: [
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git@v0.2.0#egg=ros-mcp",
+        "ros-mcp",
+      ],
+    },
+    {
+      label: "path-traversal subdirectory fragment",
+      args: [
+        "--from",
+        "git+https://github.com/asharca/ros-mcp.git@v0.2.0#subdirectory=../escape",
+        "ros-mcp",
+      ],
+    },
+  ])(
+    "does not fetch or rewrite unsafe or unsupported Python GitHub selector ($label)",
+    async ({ args }) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const recipe = {
+        source: "config",
+        sourceRef: "uvx",
+        installCfg: { command: "uvx", args },
+        serverId: null,
+        name: null,
+      };
+      expect(await resolvePinnedMcpRecipe(recipe)).toEqual({
+        sourceRef: "uvx",
+        installCfg: recipe.installCfg,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(() => assertSessionMcpRecipePinned(recipe)).toThrow(
+        "MCP_EXACT_PACKAGE_VERSION_REQUIRED",
+      );
+    },
+  );
+
+  it("wraps GitHub lookup failures for floating uvx GitHub selectors as McpPinningError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Not Found", { status: 404 })),
+    );
+    await expect(
+      resolvePinnedMcpRecipe({
+        source: "config",
+        sourceRef: "uvx",
+        installCfg: {
+          command: "uvx",
+          args: [
+            "--from",
+            "git+https://github.com/asharca/ros-mcp.git@nonexistent-tag",
+            "ros-mcp",
+          ],
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "McpPinningError",
+      code: "mcpVersionResolutionFailed",
+    });
+    await expect(
+      resolvePinnedMcpRecipe({
+        source: "config",
+        sourceRef: "uvx",
+        installCfg: {
+          command: "uvx",
+          args: [
+            "--from",
+            "git+https://github.com/asharca/ros-mcp.git@nonexistent-tag",
+            "ros-mcp",
+          ],
+        },
+      }),
+    ).rejects.toBeInstanceOf(McpPinningError);
   });
 
   it.each([

@@ -564,33 +564,29 @@ it("materializes the full catalog whenever a deployment is bound", async () => {
   });
 });
 
-it("prepares and captures a uvx --from HTTPS Git MCP pinned to a 40-char SHA, while rejecting a tag without publishing", async () => {
+it("pins floating uvx --from GitHub Git tags to a 40-char SHA while rejecting unpinned non-GitHub Git selectors", async () => {
   const sha = "c661c10c8dc53d10731532dc9358360f4523fd74";
   const agent = await createAgent(workspaceId, "uvx Git commit pin regression");
-  const tagDeployment = await db.deployment.create({
+  const unresolvableDeployment = await db.deployment.create({
     data: {
       workspaceId,
-      name: "RouterOS MCP tag",
+      name: "Non-GitHub MCP tag",
       source: "config",
       sourceRef: "uvx",
       installCfg: {
         command: "uvx",
         args: [
           "--from",
-          "git+https://github.com/asharca/ros-mcp.git@v0.2.0",
+          "git+https://git.example.test/asharca/ros-mcp.git@v0.2.0",
           "ros-mcp",
         ],
         env: {},
-        toolCatalog: [
-          { name: "tool_a" },
-          { name: "tool_b" },
-          { name: "tool_c" },
-        ],
+        toolCatalog: [{ name: "tool_a" }],
       },
     },
   });
   await setAgentTools(workspaceId, agent.id, {
-    deploymentIds: [tagDeployment.id],
+    deploymentIds: [unresolvableDeployment.id],
     installedSkillIds: [],
     toolkitIds: [],
   });
@@ -604,35 +600,70 @@ it("prepares and captures a uvx --from HTTPS Git MCP pinned to a 40-char SHA, wh
     credentialReferences: [],
   };
 
+  const noFetch = vi.fn();
+  vi.stubGlobal("fetch", noFetch);
   await expect(
     prepareAgentRevisionMcpDeployments(workspaceId, agent.id),
   ).rejects.toBeInstanceOf(McpRecipePinError);
+  expect(noFetch).not.toHaveBeenCalled();
   expect(await db.agentRevision.count({ where: { agentId: agent.id } })).toBe(
     0,
   );
-  const pinnedCfg = {
+
+  const githubTagDeployment = await db.deployment.create({
+    data: {
+      workspaceId,
+      name: "RouterOS MCP tag",
+      source: "config",
+      sourceRef: "uvx",
+      installCfg: {
+        command: "uvx",
+        args: [
+          "--from",
+          "git+https://github.com/asharca/ros-mcp.git@v0.2.0",
+          "ros-mcp",
+          "--config",
+          "/toolplane/config/devices.json",
+        ],
+        env: {},
+        toolCatalog: [
+          { name: "tool_a" },
+          { name: "tool_b" },
+          { name: "tool_c" },
+        ],
+      },
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ sha })),
+  );
+  await setAgentTools(workspaceId, agent.id, {
+    deploymentIds: [githubTagDeployment.id],
+    installedSkillIds: [],
+    toolkitIds: [],
+  });
+  await prepareAgentRevisionMcpDeployments(workspaceId, agent.id);
+  const pinnedDeployment = await db.deployment.findUniqueOrThrow({
+    where: { id: githubTagDeployment.id },
+  });
+  expect(pinnedDeployment.installCfg).toMatchObject({
     command: "uvx",
     args: [
       "--from",
       `git+https://github.com/asharca/ros-mcp.git@${sha}`,
       "ros-mcp",
+      "--config",
+      "/toolplane/config/devices.json",
     ],
-    env: {},
-    toolCatalog: [{ name: "tool_a" }, { name: "tool_b" }, { name: "tool_c" }],
-  };
-  const updated = await db.deployment.update({
-    where: { id: tagDeployment.id },
-    data: { installCfg: pinnedCfg },
   });
-
-  await prepareAgentRevisionMcpDeployments(workspaceId, agent.id);
   const config = await db.$transaction((tx) =>
     captureAgentRevisionConfig(tx, agent.id, environment),
   );
   expect(config.mcpGrants).toEqual([
     expect.objectContaining({
-      deploymentId: tagDeployment.id,
-      definitionChecksum: mcpDefinitionChecksum(updated),
+      deploymentId: githubTagDeployment.id,
+      definitionChecksum: mcpDefinitionChecksum(pinnedDeployment),
       runtimeImageDigest: `sha256:${"a".repeat(64)}`,
       allowedToolNames: ["tool_a", "tool_b", "tool_c"],
     }),
