@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.2](https://github.com/asharca/ToolPlane/compare/v0.47.1...v0.47.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **sandboxes:** 支持本机预装桌面基础镜像以跳过开机在线安装 ([#341](https://github.com/asharca/ToolPlane/issues/341)) ([dd537d4](https://github.com/asharca/ToolPlane/commit/dd537d403656733c20db0a207a040f1f38788b37))
+
 ## [0.47.1](https://github.com/asharca/ToolPlane/compare/v0.47.0...v0.47.1) (2026-12-02)
 
 
