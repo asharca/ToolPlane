@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.0](https://github.com/asharca/ToolPlane/compare/v0.47.5...v0.48.0) (2026-12-02)
+
+
+### Features
+
+* **auth:** 支持 OIDC 单点登录与后台配置 ([#349](https://github.com/asharca/ToolPlane/issues/349)) ([e4d667b](https://github.com/asharca/ToolPlane/commit/e4d667be6abf806ae553d45cfa494419c23ca08e))
+
 ## [0.47.5](https://github.com/asharca/ToolPlane/compare/v0.47.4...v0.47.5) (2026-12-02)
 
 
