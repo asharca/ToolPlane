@@ -170,26 +170,112 @@ function isSupportedHttpsGitHost(hostname: string): boolean {
   return /[a-z]/.test(labels[labels.length - 1]);
 }
 
-/** Python Git selectors must use HTTPS without credentials and pin a full 40-char commit SHA. */
-export function isPinnedPythonHttpsGitSelector(value: string): boolean {
+function hasSafeControlFreeGitText(value: string): boolean {
   if (!value || value.length > 2_048 || /\s/.test(value)) return false;
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code <= 32 || code === 127) return false;
   }
+  return true;
+}
+
+function isValidSubdirectoryFragment(fragment: string): boolean {
+  const subdir = SUBDIRECTORY_FRAGMENT.exec(fragment)?.[1];
+  if (!subdir) return false;
+  return !subdir
+    .split("/")
+    .some((segment) => segment === "." || segment === "..");
+}
+
+export type PythonHttpsGitHubSelector = {
+  repoUrl: string;
+  githubRef: string;
+  fragment?: string;
+};
+
+/**
+ * Parse a `git+https://github.com/<owner>/<repo>[.git][@<ref>][#subdirectory=<path>]`
+ * selector into a GitHub commit-lookup reference before pinning to a 40-char SHA.
+ */
+export function parsePythonHttpsGitHubSelector(
+  value: string,
+): PythonHttpsGitHubSelector | null {
+  if (!hasSafeControlFreeGitText(value)) return null;
+  if (!value.startsWith("git+https://github.com/")) return null;
+  const rest = value.slice("git+".length);
+  const hashParts = rest.split("#");
+  if (hashParts.length > 2) return null;
+  const [urlWithRev, fragment] = hashParts;
+  if (fragment !== undefined && !isValidSubdirectoryFragment(fragment))
+    return null;
+  const atParts = urlWithRev.split("@");
+  if (atParts.length > 2) return null;
+  const [repoUrl, revision] = atParts;
+  if (
+    revision !== undefined &&
+    (!revision ||
+      revision.includes("?") ||
+      revision.includes("#") ||
+      /\s/.test(revision) ||
+      revision.startsWith("-"))
+  )
+    return null;
+  if (repoUrl.includes("%") || repoUrl.includes("\\")) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(repoUrl);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== "github.com" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.port
+  )
+    return null;
+  const rawPathStart = repoUrl.indexOf("/", "https://".length);
+  if (rawPathStart < 0) return null;
+  const rawPath = repoUrl.slice(rawPathStart);
+  if (rawPath !== parsed.pathname || rawPath.endsWith("/")) return null;
+  const segments = rawPath.slice(1).split("/");
+  if (
+    segments.length !== 2 ||
+    segments.some(
+      (segment) =>
+        !GIT_PATH_SEGMENT.test(segment) ||
+        segment === "." ||
+        segment === ".." ||
+        segment.startsWith("-"),
+    )
+  )
+    return null;
+  const owner = segments[0];
+  const repo = segments[1].replace(/\.git$/, "");
+  if (!repo || repo === "." || repo === "..") return null;
+  const githubRef = revision
+    ? `https://github.com/${owner}/${repo}#${revision}`
+    : `https://github.com/${owner}/${repo}`;
+  return {
+    repoUrl,
+    githubRef,
+    ...(fragment !== undefined ? { fragment } : {}),
+  };
+}
+
+/** Python Git selectors must use HTTPS without credentials and pin a full 40-char commit SHA. */
+export function isPinnedPythonHttpsGitSelector(value: string): boolean {
+  if (!hasSafeControlFreeGitText(value)) return false;
   if (!value.startsWith("git+https://")) return false;
   const rest = value.slice("git+".length);
   const hashParts = rest.split("#");
   if (hashParts.length > 2) return false;
   const [urlWithRev, fragment] = hashParts;
-  if (fragment !== undefined) {
-    const subdir = SUBDIRECTORY_FRAGMENT.exec(fragment)?.[1];
-    if (
-      !subdir ||
-      subdir.split("/").some((segment) => segment === "." || segment === "..")
-    )
-      return false;
-  }
+  if (fragment !== undefined && !isValidSubdirectoryFragment(fragment))
+    return false;
   const atParts = urlWithRev.split("@");
   if (atParts.length !== 2) return false;
   const [repoUrl, revision] = atParts;
