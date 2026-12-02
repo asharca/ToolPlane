@@ -6,11 +6,14 @@ import {
   copyDockerVolume,
   createDockerVolume,
   digestDockerVolume,
+  dockerSandboxRuntimeUser,
   initializeDockerSessionWorkspace,
   capturePiSessionState,
   restorePiSessionState,
   removeDockerVolumeStrict,
+  sandboxContainerName,
 } from "@/lib/sandboxes/runtime";
+import { agentSandboxWorkspaceArgs } from "@/lib/process/sandbox";
 
 import { agentSessionWorkspaceRoot } from "@/lib/agents/session-paths";
 const RUN = process.env.SANDBOX_DOCKER_SMOKE === "1";
@@ -216,6 +219,116 @@ async function alpine(volume: string, script: string): Promise<string> {
           `test ! -e '/data/${first}/file with spaces.txt' && cat '/data/${state}/saved.jsonl'`,
         ),
       ).toBe("continued");
+    }, 120_000);
+
+    it("shares /workspace between a runsc sandbox and an isolated MCP container while masking .toolplane", async () => {
+      const sandboxId = `live-mcp-share-${suffix}`;
+      const sandboxContainer = sandboxContainerName(sandboxId);
+      const companionContainer = `toolplane-test-companion-${suffix}`;
+      const liveVolume = `toolplane_test_live_share_${suffix}`;
+      volumes.push(liveVolume);
+      await createDockerVolume(liveVolume);
+      try {
+        await docker([
+          "run",
+          "-d",
+          "--runtime",
+          "runsc",
+          "--name",
+          sandboxContainer,
+          "--network",
+          "none",
+          "--workdir",
+          "/workspace",
+          "--security-opt",
+          "no-new-privileges",
+          "--cap-drop",
+          "ALL",
+          ...[
+            "CHOWN",
+            "DAC_OVERRIDE",
+            "FOWNER",
+            "SETGID",
+            "SETUID",
+            "KILL",
+          ].flatMap((cap) => ["--cap-add", cap]),
+          "--mount",
+          `type=volume,src=${liveVolume},dst=/workspace`,
+          "alpine:3.20",
+          "sleep",
+          "infinity",
+        ]);
+        await docker([
+          "exec",
+          sandboxContainer,
+          "sh",
+          "-c",
+          [
+            "set -eu",
+            "mkdir -p /workspace/.toolplane",
+            "printf 'secret-state' > /workspace/.toolplane/internal.txt",
+            "printf 'hello-from-sandbox' > /workspace/from-sandbox.txt",
+            "ln -s /workspace/.toolplane/internal.txt /workspace/escape",
+          ].join("; "),
+        ]);
+
+        const user = await dockerSandboxRuntimeUser(sandboxId);
+        const baseArgs = [
+          "run",
+          "--name",
+          companionContainer,
+          "--read-only",
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--tmpfs",
+          "/tmp:rw,exec,size=64m",
+          "--network",
+          "none",
+          "alpine:3.20",
+          "sh",
+          "-c",
+          [
+            "set -eu",
+            'test "$(cat /workspace/from-sandbox.txt)" = "hello-from-sandbox"',
+            "printf 'hello-from-mcp' > /workspace/from-mcp.txt",
+            'test -z "$(ls -A /workspace/.toolplane)"',
+            "! sh -c 'echo blocked > /workspace/.toolplane/x' 2>/dev/null",
+            "! cat /workspace/escape 2>/dev/null",
+            'for p in /proc/[0-9]*/comm; do test "$(cat "$p" 2>/dev/null || true)" != "sleep"; done',
+          ].join("; "),
+        ];
+        const imageIndex = baseArgs.indexOf("alpine:3.20");
+        const companionArgs = agentSandboxWorkspaceArgs(
+          baseArgs,
+          imageIndex,
+          {
+            volume: liveVolume,
+            user,
+            workspaceRoot: "/workspace",
+          },
+          false,
+        );
+
+        expect(companionArgs.join(" ")).not.toContain("--network container:");
+        expect(companionArgs.join(" ")).not.toContain("--pid container:");
+        await docker(companionArgs);
+
+        expect(
+          await docker([
+            "exec",
+            sandboxContainer,
+            "sh",
+            "-c",
+            "cat /workspace/from-mcp.txt; printf '|'; cat /workspace/.toolplane/internal.txt",
+          ]),
+        ).toBe("hello-from-mcp|secret-state");
+      } finally {
+        await docker(["rm", "-f", companionContainer]).catch(() => undefined);
+        await docker(["rm", "-f", sandboxContainer]).catch(() => undefined);
+      }
+      await removeDockerVolumeStrict(liveVolume);
     }, 120_000);
   },
 );

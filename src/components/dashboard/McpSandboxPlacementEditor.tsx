@@ -16,7 +16,7 @@ import {
 } from "@/lib/workspace/actions";
 import { notify } from "./Toaster";
 
-/** Opt-in: run this MCP inside each Agent's session sandbox. */
+/** Opt-in: mount each Agent session's /workspace volume in this MCP. */
 export function McpSandboxPlacementEditor({
   workspace,
   deploymentId,

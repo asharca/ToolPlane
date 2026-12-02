@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { shouldReportFailureCode } from "@/lib/feedback/classification";
+import {
+  shouldReportFailure,
+  shouldReportFailureCode,
+} from "@/lib/feedback/classification";
 import {
   FEEDBACK_TOOL_NAME,
   ModelFeedbackToolInputSchema,
@@ -26,6 +29,22 @@ describe("feedback failure classification", () => {
     expect(shouldReportFailureCode("AGENT_BUDGET_EXCEEDED")).toBe(false);
     expect(shouldReportFailureCode("PI_SANDBOX_BUSY")).toBe(false);
     expect(shouldReportFailureCode("UNKNOWN_CODE")).toBe(false);
+  });
+
+  it("ignores reported wrapper codes when the underlying failure reason is ignored", () => {
+    expect(
+      shouldReportFailure(
+        "PI_MCP_TOOLS_UNAVAILABLE",
+        "MCP_AGENT_SANDBOX_UNSUPPORTED",
+      ),
+    ).toBe(false);
+    expect(
+      shouldReportFailure("PI_MCP_TOOLS_UNAVAILABLE", "MCP_GRANT_REVOKED"),
+    ).toBe(false);
+    expect(
+      shouldReportFailure("PI_MCP_TOOLS_UNAVAILABLE", "MCP_UNREACHABLE"),
+    ).toBe(true);
+    expect(shouldReportFailure("PI_SDK_MODEL_FAILED", "HTTP_503")).toBe(true);
   });
 });
 

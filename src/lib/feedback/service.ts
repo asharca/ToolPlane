@@ -9,7 +9,7 @@ import {
   resolveWorkspaceScope,
   workspaceAccessWhere,
 } from "@/lib/workspace/scope";
-import { shouldReportFailureCode } from "./classification";
+import { shouldReportFailure } from "./classification";
 import {
   ConversationSnippetItemSchema,
   type ConversationSnippetItem,
@@ -771,7 +771,7 @@ export async function recordSystemFailureFeedback(
     workSessionId?: string | null;
   },
 ) {
-  if (!shouldReportFailureCode(params.code)) {
+  if (!shouldReportFailure(params.code, params.reason)) {
     return null;
   }
 

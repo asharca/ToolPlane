@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
   identity: vi.fn(),
   snapshot: vi.fn(),
+  ensureSandbox: vi.fn(),
+  sandboxUser: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/db", () => ({
@@ -56,6 +58,11 @@ vi.mock("@/lib/agents/environment-credentials", () => ({
 }));
 vi.mock("@/lib/sandboxes/runtime", () => ({
   resolveDockerImageDigest: vi.fn(),
+  dockerSandboxRuntimeUser: mocks.sandboxUser,
+  sandboxVolumeName: (id: string) => `toolplane_sandbox_${id}`,
+}));
+vi.mock("@/lib/agents/conversation-sandbox", () => ({
+  ensureAgentConversationSandbox: mocks.ensureSandbox,
 }));
 vi.mock("@/lib/process/mcp-runtime-image", () => ({
   prepareSessionMcpRuntimeImage: vi.fn(),
@@ -134,6 +141,14 @@ beforeEach(() => {
   });
   mocks.identity.mockReturnValue("current-private-mac");
   mocks.snapshot.mockReturnValue({ credentialIdentity: "current-private-mac" });
+  mocks.ensureSandbox.mockResolvedValue({
+    sandboxId: "sandbox-1",
+    deploymentId: "sandbox-dep-1",
+    workspaceRoot: "/workspace",
+    workingDirectory: "/workspace",
+    conversationId: "conversation",
+  });
+  mocks.sandboxUser.mockResolvedValue("1000:1000");
   mocks.list.mockResolvedValue([
     { name: "approved" },
     { name: "new-unapproved" },
@@ -175,15 +190,105 @@ it("treats an empty live Agent approval as deny-all for old pinned sessions", as
   expect(mocks.rpc).not.toHaveBeenCalled();
 });
 
-it("rejects an MCP configured to run in an Agent session sandbox before resolving credentials or launching a process", async () => {
+it("mounts only the session /workspace volume with .toolplane masked when runInAgentSandbox is enabled", async () => {
   mocks.deployment.mockResolvedValue({
     ...recipe,
     installCfg: { ...recipe.installCfg, runInAgentSandbox: true },
   });
+  mocks.snapshot.mockImplementation((processId: string) =>
+    processId === sessionMcpProcessId(session, recipe.id, false)
+      ? { credentialIdentity: "old-isolated" }
+      : { credentialIdentity: "current-private-mac" },
+  );
+  mocks.rpc.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+
+  await callSessionMcpTool(session, recipe.id, "approved", {});
+
+  expect(mocks.stop).toHaveBeenCalledWith(
+    sessionMcpProcessId(session, recipe.id, false),
+  );
+  expect(mocks.start).toHaveBeenCalledWith(
+    sessionMcpProcessId(session, recipe.id, true),
+    expect.objectContaining({
+      kind: "bridge",
+      args: expect.arrayContaining([
+        "--read-only",
+        "--network",
+        "mcp-sandbox",
+        "--mount",
+        "type=volume,src=toolplane_sandbox_sandbox-1,dst=/workspace",
+        "--mount",
+        "type=tmpfs,dst=/workspace/.toolplane,readonly,tmpfs-size=1048576",
+        "--user",
+        "1000:1000",
+        "--workdir",
+        "/workspace",
+      ]),
+    }),
+    expect.anything(),
+  );
+  const launchedArgs = mocks.start.mock.calls[0]?.[1]?.args as string[];
+  expect(launchedArgs.join(" ")).not.toContain("--network container:");
+  expect(launchedArgs.join(" ")).not.toContain("--pid container:");
+  expect(mocks.rpc).toHaveBeenCalledTimes(1);
+});
+
+it("preserves /toolplane/config workdir when runtime config files exist", async () => {
+  const files = [
+    {
+      id: "file",
+      path: "config.json",
+      encryptedContent: { ciphertext: "secret" },
+      size: 10,
+    },
+  ];
+  mocks.files.mockResolvedValue(files);
+  mocks.revision.mockResolvedValue({
+    config: {
+      packages: [],
+      environment: { credentialReferences: [] },
+      mcpGrants: [
+        {
+          deploymentId: "recipe",
+          definitionChecksum: mcpDefinitionChecksum(recipe),
+          runtimeFilesChecksum: mcpRuntimeFilesIdentity(files),
+          runtimeImageDigest: `sha256:${"a".repeat(64)}`,
+          allowedToolNames: ["approved"],
+        },
+      ],
+    },
+  });
+  mocks.deployment.mockResolvedValue({
+    ...recipe,
+    installCfg: { ...recipe.installCfg, runInAgentSandbox: true },
+  });
+
+  await listSessionMcpTools(session, recipe.id);
+
+  const launchedArgs = mocks.start.mock.calls[0]?.[1]?.args as string[];
+  expect(launchedArgs).toContain(
+    "type=volume,src=toolplane_sandbox_sandbox-1,dst=/workspace",
+  );
+  expect(launchedArgs).not.toContain("--workdir");
+});
+
+it("rejects read-only session sandboxes before starting an MCP process", async () => {
+  mocks.deployment.mockResolvedValue({
+    ...recipe,
+    installCfg: { ...recipe.installCfg, runInAgentSandbox: true },
+  });
+  mocks.ensureSandbox.mockResolvedValue({
+    sandboxId: "legacy-sandbox",
+    deploymentId: "legacy-dep",
+    readOnly: true,
+    workspaceRoot: "/workspace",
+    workingDirectory: "/workspace",
+    conversationId: "conversation",
+  });
+
   await expect(
     callSessionMcpTool(session, recipe.id, "approved", {}),
-  ).rejects.toThrow("MCP_AGENT_SANDBOX_UNSUPPORTED");
-  expect(mocks.resolve).not.toHaveBeenCalled();
+  ).rejects.toThrow("MCP_SANDBOX_UNAVAILABLE");
   expect(mocks.start).not.toHaveBeenCalled();
   expect(mocks.rpc).not.toHaveBeenCalled();
 });

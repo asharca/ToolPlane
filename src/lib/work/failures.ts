@@ -1,3 +1,7 @@
+import {
+  parseRuntimeFailure,
+  runtimeFailureText,
+} from "@/lib/agents/runtime-failure";
 import { defineFailures, type FailureCodeOf } from "@/lib/errors/registry";
 
 export const workFailures = defineFailures({
@@ -44,10 +48,43 @@ export const workFailures = defineFailures({
 });
 
 export type WorkFailureCode = FailureCodeOf<typeof workFailures>;
+export type WorkFailureValue =
+  | WorkFailureCode
+  | `${WorkFailureCode}: ${string}`;
+
+export function parseWorkFailure(
+  stored: string | null | undefined,
+): { code: WorkFailureCode; reason?: string } | null {
+  if (!stored) return null;
+  if (workFailures.is(stored)) return { code: stored };
+  const parsed = parseRuntimeFailure(stored);
+  if (
+    parsed?.reason &&
+    workFailures.is(parsed.code) &&
+    runtimeFailureText(parsed) === stored
+  ) {
+    return { code: parsed.code, reason: parsed.reason };
+  }
+  return null;
+}
+
+export function formatWorkFailure(failure: {
+  code: WorkFailureCode;
+  reason?: string;
+}): WorkFailureValue {
+  if (failure.reason) {
+    const parsed = parseRuntimeFailure(`${failure.code}: ${failure.reason}`);
+    if (parsed?.reason && workFailures.is(parsed.code)) {
+      return runtimeFailureText(parsed) as WorkFailureValue;
+    }
+  }
+  return failure.code;
+}
 
 export function workFailureText(stored: string | null) {
   if (stored === null) return null;
-  return workFailures.text(
-    workFailures.is(stored) ? stored : "WORK_EXECUTION_FAILED",
-  );
+  const parsed = parseWorkFailure(stored);
+  if (!parsed) return workFailures.text("WORK_EXECUTION_FAILED");
+  if (parsed.reason) return formatWorkFailure(parsed);
+  return workFailures.text(parsed.code);
 }
