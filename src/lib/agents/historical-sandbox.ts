@@ -41,6 +41,19 @@ export function archivedSandbox(sandbox?: HistoricalSandboxFileSource | null) {
   );
 }
 
+/** A pre-session Agent archive that can fork into a private session sandbox on wake. */
+export function migratableArchiveSandbox(
+  sandbox?: HistoricalSandboxFileSource | null,
+) {
+  const config = sandbox?.config;
+  return (
+    !!config &&
+    typeof config === "object" &&
+    !Array.isArray(config) &&
+    config.migrationArchive === true
+  );
+}
+
 /** Retained volumes are mounted read-only in an offline helper, never an old Agent runtime. */
 export async function serveHistoricalSandboxFiles(
   req: Request,

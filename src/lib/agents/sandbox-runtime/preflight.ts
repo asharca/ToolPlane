@@ -179,7 +179,7 @@ const files = JSON.parse(raw.slice(0, split));
 const root = "${PREFLIGHT_ROOT}";
 mkdirSync(root, { mode: 0o755 });
 for (const [name, data] of Object.entries(files)) {
-  if (!/^[a-z0-9.-]+$/.test(name)) throw new Error("PI_CAPABILITY_PREFLIGHT_FAILED");
+  if (!/^[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*$/.test(name)) throw new Error("PI_CAPABILITY_PREFLIGHT_FAILED");
   writeFileSync(root + "/" + name, Buffer.from(data, "base64"), { mode: 0o444, flag: "wx" });
 }
 chmodSync(root, 0o555);

@@ -8,10 +8,8 @@ import {
   normalizeDisabledBuiltinTools,
   type ExecutableAgentRuntimeKind,
 } from "@/lib/agents/runtime-kind";
-import {
-  getDefaultSandboxImage,
-  sandboxVolumeName,
-} from "@/lib/sandboxes/runtime";
+import { desktopSandboxImage } from "@/lib/sandboxes/desktop";
+import { sandboxVolumeName } from "@/lib/sandboxes/runtime";
 import {
   captureAgentRevisionConfig,
   publishAgentRevisionInTransaction,
@@ -74,7 +72,7 @@ async function uniqueAgentSlug(
 export type CreateAgentOptions = {
   runtime?: ExecutableAgentRuntimeKind;
   piPackages?: AgentConfig["piPackages"];
-  /** Template image for the Agent sandbox; defaults to the standard Node image. */
+  /** Template image for the Agent sandbox; defaults to the desktop sandbox image. */
   sandboxImage?: string;
 };
 
@@ -107,7 +105,7 @@ async function createDedicatedSandboxRecords(
   workspaceId: string,
   agent: { id: string; name: string },
   sandboxSlug: string,
-  image = getDefaultSandboxImage(),
+  image = desktopSandboxImage(),
 ) {
   const deployment = await tx.deployment.create({
     data: {

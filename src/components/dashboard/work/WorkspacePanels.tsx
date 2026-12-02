@@ -370,13 +370,12 @@ export function useWorkspacePanels({
   const openPanel = desktopPanel ?? mobilePanel;
   const wakeKey =
     sandboxApiBase &&
-    controlSandbox &&
-    !controlSandbox.running &&
-    !controlSandbox.readOnly &&
-    (openPanel === "files" ||
-      openPanel === "terminal" ||
+    !controlSandbox?.running &&
+    ((controlSandbox &&
+      !controlSandbox.readOnly &&
+      (openPanel === "files" || openPanel === "terminal")) ||
       (openPanel === "screen" && desktop.checked))
-      ? `${sandboxApiBase}:${controlSandbox.id}`
+      ? `${sandboxApiBase}:${controlSandbox?.id ?? "pending"}`
       : null;
   const [wake, setWake] = useState<{
     key: string;
