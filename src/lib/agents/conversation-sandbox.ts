@@ -19,6 +19,7 @@ import {
   killProcess,
   liveStatus,
   startProcess,
+  stopProcess,
 } from "@/lib/process/supervisor";
 import { resolveSpawnSpec } from "@/lib/process/spawn-spec";
 import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
@@ -27,9 +28,11 @@ import {
   initializeDockerSessionWorkspace,
   createDockerVolume,
   digestDockerVolume,
+  listDockerSandboxSessionMcpContainers,
   capturePiSessionState,
   restorePiSessionState,
   removeDockerSandboxRuntimeStrict,
+  removeDockerSandboxSessionMcpContainers,
   removeDockerVolumeStrict,
   sandboxVolumeName,
   stopDockerSandboxContainer,
@@ -699,7 +702,7 @@ export async function stopAgentSandboxSessionMcp(
     }),
   ]);
   for (const session of conversations) {
-    if (session.agentRevisionId)
+    if (session.agentRevisionId && !session.legacyRevisionUnresolved)
       await stopSessionMcp({
         workspaceId,
         agentId: session.agentId,
@@ -708,13 +711,24 @@ export async function stopAgentSandboxSessionMcp(
       });
   }
   for (const session of contexts) {
-    if (session.agentRevisionId && session.agentId)
+    if (
+      session.agentRevisionId &&
+      session.agentId &&
+      !session.legacyRevisionUnresolved
+    )
       await stopSessionMcp({
         workspaceId: session.workspaceId,
         agentId: session.agentId,
         agentRevisionId: session.agentRevisionId,
         a2aContextId: session.id,
       });
+  }
+  const attached = await listDockerSandboxSessionMcpContainers(sandboxId);
+  if (attached.length > 0) {
+    for (const container of attached) {
+      if (container.processId) await stopProcess(container.processId);
+    }
+    await removeDockerSandboxSessionMcpContainers(sandboxId);
   }
 }
 

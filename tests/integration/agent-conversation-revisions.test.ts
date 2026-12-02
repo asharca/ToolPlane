@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { TaskState } from "@a2a-js/sdk";
 import type { WorkSessionStatus } from "@prisma/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
@@ -21,9 +22,17 @@ import {
 } from "@/app/api/v1/agents/[agentId]/stream-rules/route";
 import { captureAgentRevisionConfig } from "@/lib/agents/revisions";
 import { diffAgentRevisions } from "@/lib/agents/conversation-revisions";
+import { sessionMcpProcessId } from "@/lib/process/session-mcp";
 const auth = vi.hoisted(() => ({ userId: null as string | null }));
+const supervisorMocks = vi.hoisted(() => ({
+  stopProcess: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@/lib/auth/request-user", () => ({
   resolveRequestUser: async () => (auth.userId ? { id: auth.userId } : null),
+}));
+vi.mock("@/lib/process/supervisor", async (original) => ({
+  ...(await original<typeof import("@/lib/process/supervisor")>()),
+  stopProcess: supervisorMocks.stopProcess,
 }));
 
 const stamp = randomUUID();
@@ -569,4 +578,174 @@ it("isolates stream rule drafts, rejects invalid regexes without writes, and pre
     where: { id: oldRevisionId },
   });
   expect(old.config).not.toHaveProperty("streamRules");
+});
+
+it("stops linked A2AContext session MCP sidecars before advancing A2AContext revision on upgrade", async () => {
+  supervisorMocks.stopProcess.mockClear();
+  const provider = await db.modelProvider.create({
+    data: {
+      workspaceId,
+      name: `provider-${randomUUID()}`,
+      format: "openai",
+      baseUrl: "https://api.example.invalid/v1",
+      apiKey: "test-key",
+    },
+  });
+  const mcpAgent = await db.agent.create({
+    data: {
+      workspaceId,
+      slug: `mcp-upgrade-${randomUUID()}`,
+      name: "MCP Upgrade",
+      runtimeKind: "pi-sdk",
+    },
+  });
+  const templateDeployment = await db.deployment.create({
+    data: {
+      workspaceId,
+      name: "Template sandbox",
+      source: "sandbox",
+      sourceRef: config.environment.image,
+      status: "stopped",
+    },
+  });
+  const templateSandbox = await db.sandbox.create({
+    data: {
+      workspaceId,
+      deploymentId: templateDeployment.id,
+      name: "Template sandbox",
+      slug: `template-${randomUUID()}`,
+      kind: "docker",
+      image: config.environment.image,
+      network: "isolated",
+      config: { managedBy: "agent-template", agentId: mcpAgent.id },
+    },
+  });
+  await db.agentSandbox.create({
+    data: {
+      agentId: mcpAgent.id,
+      sandboxId: templateSandbox.id,
+      isDefault: true,
+    },
+  });
+  const mcpDeploymentId = "dep-mcp-1";
+  const baseRevisionConfig: AgentRevisionConfig = {
+    ...config,
+    providerId: provider.id,
+    model: "test-model",
+    sandboxTemplateId: templateSandbox.id,
+  };
+  const rev1 = await db.agentRevision.create({
+    data: {
+      agentId: mcpAgent.id,
+      version: 1,
+      config: {
+        ...baseRevisionConfig,
+        mcpGrants: [
+          {
+            deploymentId: mcpDeploymentId,
+            definitionChecksum: "a".repeat(64),
+            runtimeFilesChecksum: "b".repeat(64),
+            runtimeImageDigest: null,
+            allowedToolNames: ["tool_a"],
+          },
+        ],
+      },
+    },
+  });
+  const rev2 = await db.agentRevision.create({
+    data: { agentId: mcpAgent.id, version: 2, config: baseRevisionConfig },
+  });
+  await db.agent.update({
+    where: { id: mcpAgent.id },
+    data: { currentRevisionVersion: 2 },
+  });
+  const conversation = await db.conversation.create({
+    data: {
+      agentId: mcpAgent.id,
+      agentRevisionId: rev1.id,
+      legacyRevisionUnresolved: false,
+      title: "Linked MCP upgrade",
+    },
+  });
+  const work = await db.workSession.create({
+    data: {
+      workspaceId,
+      agentId: mcpAgent.id,
+      agentRevisionId: rev1.id,
+      legacyRevisionUnresolved: false,
+      runtimeKind: "pi-sdk",
+      conversationId: conversation.id,
+      status: "idle",
+      task: "Task with context MCP",
+    },
+  });
+  const context = await db.a2AContext.create({
+    data: {
+      workspaceId,
+      agentId: mcpAgent.id,
+      agentRevisionId: rev1.id,
+      legacyRevisionUnresolved: false,
+      targetKind: "local",
+      targetBinding: `local:${mcpAgent.id}`,
+      ownerKey: `work:${work.id}`,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    },
+  });
+  const taskId = randomUUID();
+  await db.a2ATask.create({
+    data: {
+      id: taskId,
+      contextId: context.id,
+      rootTaskId: taskId,
+      state: TaskState.TASK_STATE_COMPLETED,
+      snapshot: {},
+      request: {},
+      grant: { workspaceId },
+      deadlineAt: new Date(Date.now() + 60_000),
+      completedAt: new Date(),
+    },
+  });
+  await db.a2AEntryBinding.create({
+    data: {
+      ownerKey: `work:${work.id}`,
+      kind: "work",
+      sourceId: work.id,
+      contextId: context.id,
+      lastTaskId: taskId,
+    },
+  });
+
+  const response = await request("POST", conversation.id, 2, mcpAgent.id);
+  expect(response.status).toBe(200);
+
+  for (const inAgentSandbox of [false, true]) {
+    expect(supervisorMocks.stopProcess).toHaveBeenCalledWith(
+      sessionMcpProcessId(
+        {
+          workspaceId,
+          agentId: mcpAgent.id,
+          agentRevisionId: rev1.id,
+          conversationId: conversation.id,
+        },
+        mcpDeploymentId,
+        inAgentSandbox,
+      ),
+    );
+    expect(supervisorMocks.stopProcess).toHaveBeenCalledWith(
+      sessionMcpProcessId(
+        {
+          workspaceId,
+          agentId: mcpAgent.id,
+          agentRevisionId: rev1.id,
+          a2aContextId: context.id,
+        },
+        mcpDeploymentId,
+        inAgentSandbox,
+      ),
+    );
+  }
+  const updatedContext = await db.a2AContext.findUniqueOrThrow({
+    where: { id: context.id },
+  });
+  expect(updatedContext.agentRevisionId).toBe(rev2.id);
 });

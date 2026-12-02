@@ -83,10 +83,13 @@ async function conversationEntryContexts(
       throw new AgentConversationRevisionError("readOnly");
     revisionIds.add(context.agentRevisionId);
   }
+  const revisionsWithMcpGrants = new Set<string>();
   for (const revisionId of revisionIds) {
     const revision = await requireAgentRevision(tx, input.agentId, revisionId);
     if (revision.version > target.version)
       throw new AgentConversationRevisionError("targetRevisionNotCurrent");
+    if (revision.config.mcpGrants.length > 0)
+      revisionsWithMcpGrants.add(revisionId);
   }
   if (contexts.length) {
     const roots = await tx.a2ATask.findMany({
@@ -114,13 +117,22 @@ async function conversationEntryContexts(
     )
       throw new AgentConversationRevisionError("busy");
   }
-  return contexts;
+  return contexts.map((context) => ({
+    ...context,
+    hasMcpGrants:
+      context.agentRevisionId !== null &&
+      revisionsWithMcpGrants.has(context.agentRevisionId),
+  }));
 }
 
 async function advanceConversationEntryContexts(
   tx: Prisma.TransactionClient,
   input: Scope,
-  contexts: readonly { id: string }[],
+  contexts: readonly {
+    id: string;
+    agentRevisionId: string | null;
+    hasMcpGrants: boolean;
+  }[],
   revisionId: string,
 ) {
   if (!contexts.length) return;
@@ -131,6 +143,20 @@ async function advanceConversationEntryContexts(
     "delegation",
     revisionId,
   );
+  for (const context of contexts) {
+    if (
+      context.agentRevisionId &&
+      context.agentRevisionId !== revisionId &&
+      context.hasMcpGrants
+    ) {
+      await stopSessionMcp({
+        workspaceId: input.workspaceId,
+        agentId: input.agentId,
+        a2aContextId: context.id,
+        agentRevisionId: context.agentRevisionId,
+      });
+    }
+  }
   await tx.a2AContext.updateMany({
     where: {
       id: { in: contexts.map(({ id }) => id) },

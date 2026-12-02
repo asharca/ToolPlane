@@ -122,6 +122,15 @@
 - **约束层（检查）**：发版 PR 的 `full-validation` 会拦下这类失败，见 [`ci.yml`](.github/workflows/ci.yml)；但它要到发版时才运行，合并前仍需自己跑完整测试。
 - **确认日期**：2026-12-01。
 
+### TP-L074：就地升级会话修订必须连带停用关联 `A2AContext` 的会话 MCP，删除沙箱前按实际挂载卷清扫所有会话 MCP 容器
+
+**规则**：1）就地升级（及上下文修订修复）会话修订时，除了停用按 `conversationId` 键控的会话 MCP，还必须在覆盖 `A2AContext.agentRevisionId` 之前停用所有关联本地 `A2AContext`（`a2aContextId`）的旧修订会话 MCP；`stopAgentSandboxSessionMcp` 与 `removeDockerSandboxRuntimeStrict` 必须先清理仍挂载该沙箱卷的所有会话 MCP 容器，再执行 `docker volume rm -f`。2）所有以工作区卷模式运行的会话 MCP 容器必须打上 `toolplane.session-sandbox=<sandboxId>` 标签；`supervisor` 对 `session-mcp-*` 进程在重启失去内存索引后仍能清理其容器与私有配置卷且不写库。
+
+- **错误与原因（2026-12-02，线上删除 `deleting` 会话沙箱报 `volume is in use`）**：Work 会话的局部工具调用走关联本地 `A2AContext` 启动按 `(agentRevisionId, a2aContextId)` 键控的独立隔离 MCP 容器并挂载 `/workspace` 卷。会话从旧修订就地升级到新修订时，`upgradeAgentConversationRevision` 只按 `conversationId` 停了会话 MCP，随即把 `A2AContext.agentRevisionId` 覆盖为新修订；随后删除工作区时 `stopAgentSandboxSessionMcp` 与 `removeDockerSandboxRuntimeStrict` 仅按当前修订与沙箱主/同步容器名清理，漏掉仍运行并持有卷的旧修订 `A2AContext` 容器，导致循环 `maintenance.sandboxes.delete_failed`。此外 `releaseProcessSource` 在进程重启失去内存映射后直接跳过 `session-mcp-*` 清理，`deleteManagedAgent` 与 `deleteSandbox` 删除路径也缺少会话 MCP 停用。
+- **下次怎么验证**：跑 `tests/integration/agent-conversation-revisions.test.ts` 验证升级前先按旧修订停用关联 `A2AContext` 会话 MCP，跑 `tests/unit/sandbox-runtime-cleanup.test.ts` 与 `tests/unit/agent-conversation-sandbox.test.ts` 验证带标签与历史命名会话 MCP 容器都在 `docker volume rm -f` 前被清理，并以 `SANDBOX_DOCKER_SMOKE=1` 实测运行中 `runsc` 沙箱与伴随/遗留 MCP 容器同在时的严格删除。
+- **约束层（结构）**：[`sandbox.ts`](src/lib/process/sandbox.ts) 注入 `toolplane.session-sandbox` 标签，[`conversation-revisions.ts`](src/lib/agents/conversation-revisions.ts) 在推进 `A2AContext` 前按旧修订停用，[`supervisor.ts`](src/lib/process/supervisor.ts) 对孤儿 `session-mcp-*` 兜底清理容器与配置卷，[`runtime.ts`](src/lib/sandboxes/runtime.ts) 的 `listDockerSandboxSessionMcpContainers`／`removeDockerSandboxSessionMcpContainers` 与 [`conversation-sandbox.ts`](src/lib/agents/conversation-sandbox.ts)、[`deletion.ts`](src/lib/agents/deletion.ts)、[`actions.ts`](src/lib/sandboxes/actions.ts) 统一在删卷前清扫容器。
+- **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文
