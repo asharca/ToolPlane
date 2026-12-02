@@ -184,7 +184,7 @@ export function AgentsBrowser({
     defaultNativeModel?.providerId ?? "",
   );
   const [modelId, setModelId] = useState(defaultNativeModel?.model ?? "");
-  const [desktop, setDesktop] = useState(false);
+  const [desktop, setDesktop] = useState(true);
   const [selectedDeploymentIds, setSelectedDeploymentIds] = useState<
     Set<string>
   >(() => new Set());
@@ -266,7 +266,7 @@ export function AgentsBrowser({
     setMaxSteps(String(AGENT_STEP_BOUNDS.default));
     setProviderId(defaultNativeModel?.providerId ?? "");
     setModelId(defaultNativeModel?.model ?? "");
-    setDesktop(false);
+    setDesktop(true);
     setSelectedDeploymentIds(new Set());
     setSelectedSkillIds(new Set());
     setDisabledBuiltinTools(new Set());
@@ -354,7 +354,7 @@ export function AgentsBrowser({
           {!createOnly ? <DialogHeader title={t("createAgent")} /> : null}
           <input type="hidden" name="workspace" value={slug} />
           <input type="hidden" name="returnTo" value={requestedReturnTo} />
-          {desktop ? <input type="hidden" name="desktop" value="on" /> : null}
+          <input type="hidden" name="desktop" value={desktop ? "on" : "off"} />
           <div className="flex min-h-0 flex-1 flex-col md:flex-row">
             <DialogNav
               label={t("configurationNavigation")}
@@ -374,7 +374,7 @@ export function AgentsBrowser({
                     : step.id === "instructions"
                       ? systemPrompt !== ""
                       : step.id === "builtInTools"
-                        ? desktop ||
+                        ? !desktop ||
                           disabledBuiltinTools.size > 0 ||
                           enabledOptionalTools.size > 0
                         : step.id === "mcp"

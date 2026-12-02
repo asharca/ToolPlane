@@ -38,13 +38,23 @@ function imageRepository(image: string) {
   return colon > slash ? name.slice(0, colon) : name;
 }
 
-/** Only the ToolPlane sandbox and desktop images switch; custom images keep their tools. */
+const RETIRED_DEFAULT_SANDBOX_REPOSITORIES = new Set([
+  "mcr.microsoft.com/devcontainers/javascript-node",
+]);
+
+/**
+ * Only ToolPlane default/retired-default and desktop images switch; custom
+ * images keep their tools.
+ */
 export function sandboxImageVariant(
   image: string,
 ): "default" | "desktop" | "custom" {
   const repository = imageRepository(image);
   if (repository === imageRepository(desktopSandboxImage())) return "desktop";
-  if (repository === imageRepository(getDefaultSandboxImage()))
+  if (
+    repository === imageRepository(getDefaultSandboxImage()) ||
+    RETIRED_DEFAULT_SANDBOX_REPOSITORIES.has(repository)
+  )
     return "default";
   return "custom";
 }

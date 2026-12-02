@@ -241,6 +241,46 @@ describe("conversation workspace authorization and activity", () => {
       ).status,
     ).toBe(410);
     expect(m.port).not.toHaveBeenCalled();
+
+    expect(
+      (
+        await POST(
+          new Request("http://localhost/wake", { method: "POST" }),
+          context(["wake"]),
+        )
+      ).status,
+    ).toBe(200);
+    expect(m.ensure).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      agentId: "agent",
+      conversationId: "conversation",
+    });
+  });
+  it("rejects wake for non-migratable read-only archive sandboxes", async () => {
+    const owner = await m.agent();
+    m.agent.mockResolvedValue({
+      ...owner,
+      conversations: [
+        {
+          ...session,
+          sandbox: {
+            id: "archive",
+            kind: "docker",
+            config: { scope: "agent", readOnly: true },
+            deployment: { installCfg: { volumeName: "archive-volume" } },
+          },
+        },
+      ],
+    });
+    expect(
+      (
+        await POST(
+          new Request("http://localhost/wake", { method: "POST" }),
+          context(["wake"]),
+        )
+      ).status,
+    ).toBe(410);
+    expect(m.ensure).not.toHaveBeenCalled();
   });
   it.each(["pi", "omp"])(
     "rejects historical %s terminals and mutations without opening a bridge",

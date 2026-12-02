@@ -33,6 +33,7 @@ import {
   REASONING_LEVELS,
 } from "@/lib/agents/constants";
 import { desktopSandboxImage } from "@/lib/sandboxes/desktop";
+import { getDefaultSandboxImage } from "@/lib/sandboxes/runtime";
 import { approveAgentPluginSync } from "@/lib/plugins/agent-sync";
 import { safeRelativePath } from "@/lib/auth/safe-redirect";
 import { db } from "@/lib/db";
@@ -328,9 +329,11 @@ export async function createAgentAction(
       {
         runtime,
         enable: true,
-        ...(formData.get("desktop") === "on"
-          ? { sandboxImage: desktopSandboxImage() }
-          : {}),
+        ...(formData.get("desktop") === "off"
+          ? { sandboxImage: getDefaultSandboxImage() }
+          : formData.get("desktop") === "on"
+            ? { sandboxImage: desktopSandboxImage() }
+            : {}),
       },
     );
     agentId = agent.id;

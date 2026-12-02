@@ -11,6 +11,7 @@ import {
 import { resolvePinnedAgent } from "@/lib/agents/revisions";
 import {
   archivedSandbox,
+  migratableArchiveSandbox,
   serveHistoricalSandboxFiles,
 } from "@/lib/agents/historical-sandbox";
 
@@ -62,6 +63,17 @@ async function proxy(req: Request, { params }: Params) {
       { status: 403 },
     );
   }
+  if (
+    path.length === 1 &&
+    path[0] === "wake" &&
+    (!archivedSandbox(conversation.sandbox) ||
+      migratableArchiveSandbox(conversation.sandbox))
+  )
+    return wakeConversationWorkspace(req, {
+      workspaceId: agent.workspaceId,
+      agentId,
+      conversationId,
+    });
   if (archivedSandbox(conversation.sandbox))
     return serveHistoricalSandboxFiles(
       req,
@@ -69,12 +81,6 @@ async function proxy(req: Request, { params }: Params) {
       conversation.sandbox,
       conversationId,
     );
-  if (path.length === 1 && path[0] === "wake")
-    return wakeConversationWorkspace(req, {
-      workspaceId: agent.workspaceId,
-      agentId,
-      conversationId,
-    });
   return proxyConversationWorkspace(req, path, async () => {
     const currentUser = await resolveRequestUser(req);
     if (!currentUser || currentUser.id !== user.id) return null;
