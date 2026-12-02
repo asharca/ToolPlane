@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { AuthForm } from "@/components/auth/AuthForm";
 import { signupAction } from "@/lib/auth/actions";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { getPublicOidcAuthState } from "@/lib/auth/oidc-settings";
 import { safeRelativePath } from "@/lib/auth/safe-redirect";
 import { getTranslations } from "next-intl/server";
 
@@ -19,5 +20,18 @@ export default async function Page({
 }) {
   const next = safeRelativePath((await searchParams).next) ?? undefined;
   if (await getCurrentUser()) redirect(next ?? "/app");
-  return <AuthForm mode="signup" action={signupAction} next={next} />;
+  const oidc = await getPublicOidcAuthState();
+  if (!oidc.allowPasswordLogin) {
+    redirect(
+      next ? `/app/login?next=${encodeURIComponent(next)}` : "/app/login",
+    );
+  }
+  return (
+    <AuthForm
+      mode="signup"
+      action={signupAction}
+      next={next}
+      oidc={oidc.enabled ? { displayName: oidc.displayName } : undefined}
+    />
+  );
 }
