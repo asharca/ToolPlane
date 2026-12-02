@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.5](https://github.com/asharca/ToolPlane/compare/v0.47.4...v0.47.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* **agents:** 默认启用桌面沙箱并修复旧镜像浏览器切换与预检校验 ([#347](https://github.com/asharca/ToolPlane/issues/347)) ([b37c1d0](https://github.com/asharca/ToolPlane/commit/b37c1d02b9488dbba540e1a6e71bea2f9d1d6d23))
+
 ## [0.47.4](https://github.com/asharca/ToolPlane/compare/v0.47.3...v0.47.4) (2026-12-02)
 
 
