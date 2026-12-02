@@ -1,4 +1,5 @@
 import { getLocale, getTranslations } from "next-intl/server";
+import { headers } from "next/headers";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { SettingsChanges } from "@/components/admin/SettingsChanges";
@@ -6,6 +7,10 @@ import { getSettingChanges } from "@/lib/admin/audited-setting";
 import { adminHref } from "@/lib/admin/navigation";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 import { requireAdmin } from "@/lib/auth/admin";
+import {
+  AUTH_OIDC_SETTING_KEY,
+  getOidcAdminOverview,
+} from "@/lib/auth/oidc-settings";
 import {
   MAX_ADMIN_ATTACHMENT_MEGABYTES,
   AGENT_ATTACHMENT_LIMIT_SETTING_KEY,
@@ -24,6 +29,7 @@ import { SkillImportSettingsForm } from "@/components/admin/SkillImportSettingsF
 import { TransportSettingsForm } from "@/components/admin/TransportSettingsForm";
 import { UserLimitsSettingsForm } from "@/components/admin/UserLimitsSettingsForm";
 import { McpOAuthClientsSettings } from "@/components/admin/McpOAuthClientsSettings";
+import { OidcSettingsForm } from "@/components/admin/OidcSettingsForm";
 import { getMcpOAuthAdminOverview } from "@/lib/admin/mcp-oauth-clients";
 import { getUserLimitDefaults } from "@/lib/storage/user-quota";
 import { LogSettings } from "@/components/admin/LogSettings";
@@ -60,7 +66,10 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function AdminSettingsPage() {
-  const admin = await requireAdmin();
+  const [admin, requestHeaders] = await Promise.all([
+    requireAdmin(),
+    headers(),
+  ]);
   const [
     t,
     attachmentLimit,
@@ -75,6 +84,7 @@ export default async function AdminSettingsPage() {
     userLimitDefaults,
     logSettings,
     mcpOAuthOverview,
+    oidcOverview,
   ] = await Promise.all([
     getTranslations("admin"),
     resolveAgentAttachmentLimit(),
@@ -89,6 +99,7 @@ export default async function AdminSettingsPage() {
     getUserLimitDefaults(),
     getLogSettings(),
     getMcpOAuthAdminOverview(),
+    getOidcAdminOverview(requestHeaders),
   ]);
   const [ops, locale, changes] = await Promise.all([
     getTranslations("adminOps"),
@@ -103,6 +114,7 @@ export default async function AdminSettingsPage() {
       PRIVATE_HOSTS_SETTING_KEY,
       SKILL_IMPORT_MAX_SKILLS_SETTING_KEY,
       TRANSPORT_SETTINGS_KEY,
+      AUTH_OIDC_SETTING_KEY,
       "user.limits",
       LOG_SETTINGS_KEY,
     ]),
@@ -144,6 +156,7 @@ export default async function AdminSettingsPage() {
 
   const navSections = [
     { id: "user-limits", label: t("userLimitDefaults") },
+    { id: "oidc-auth", label: t("oidcTitle") },
     { id: "agent-execution", label: t("settingsAgentExecution") },
     { id: "mcp-runtime", label: t("settingsMcpRuntime") },
     { id: "transport", label: t("settingsTransport") },
@@ -175,6 +188,12 @@ export default async function AdminSettingsPage() {
               {section(
                 "user.limits",
                 <UserLimitsSettingsForm defaults={userLimitDefaults} />,
+              )}
+            </div>
+            <div id="oidc-auth" className="scroll-mt-6">
+              {section(
+                AUTH_OIDC_SETTING_KEY,
+                <OidcSettingsForm overview={oidcOverview} />,
               )}
             </div>
             <fieldset

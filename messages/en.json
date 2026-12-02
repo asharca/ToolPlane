@@ -209,7 +209,19 @@
     "terms": "Terms",
     "agreementAnd": "and acknowledge the",
     "privacy": "Privacy Policy",
-    "agreementSuffix": "."
+    "agreementSuffix": ".",
+    "continueWithOidc": "Continue with {provider}",
+    "orDivider": "or",
+    "passwordLoginDisabled": "Email and password sign-in is disabled on this instance. Use SSO to sign in.",
+    "oidcNoLocalPassword": "This account uses single sign-on and has no local password.",
+    "oidcErrors": {
+      "unavailable": "Single sign-on is currently unavailable. Contact your administrator.",
+      "cancelled": "Single sign-on was cancelled.",
+      "failed": "Single sign-on failed. Please try again.",
+      "suspended": "This account has been suspended.",
+      "email_unverified": "An existing account matches this email, but your identity provider did not verify the address.",
+      "missing_email": "Your identity provider did not return a valid email address."
+    }
   },
   "errors": {
     "notFound": "Page not found",
@@ -3596,7 +3608,10 @@
       "billing": "Billing",
       "newToken": "New token",
       "revokeToken": "Revoke",
-      "tokenWarning": "Copy your token now — it won't be shown again."
+      "tokenWarning": "Copy your token now — it won't be shown again.",
+      "ssoConnectedTitle": "Single sign-on",
+      "ssoConnectedDesc": "External identity providers linked to this account.",
+      "ssoPasswordManaged": "This account signs in through single sign-on and does not have a local password."
     },
     "header": {
       "getHelp": "Get help",
@@ -5805,7 +5820,37 @@
     "dangerZone": "Danger zone",
     "importing": "Importing…",
     "delete": "Delete",
-    "attachmentLimitCached": "Database unavailable: the last known safe upload limit is retained. New uploads are blocked if no safe limit is cached."
+    "attachmentLimitCached": "Database unavailable: the last known safe upload limit is retained. New uploads are blocked if no safe limit is cached.",
+    "oidcTitle": "Single sign-on (OIDC)",
+    "oidcDescription": "Allow users to sign in with an OpenID Connect identity provider such as Keycloak.",
+    "oidcRedirectUri": "Redirect URI",
+    "oidcWebOrigin": "Web origin",
+    "oidcEnabledLabel": "Enable OIDC sign-in",
+    "oidcEnabledHint": "Show the single sign-on button on the sign-in page.",
+    "oidcAllowPasswordLoginLabel": "Allow local email and password sign-in",
+    "oidcAllowPasswordLoginHint": "Keep enabled while testing OIDC so administrators are never locked out.",
+    "oidcDisplayName": "Button label",
+    "oidcScopes": "Scopes",
+    "oidcIssuer": "Issuer URL",
+    "oidcClientId": "Client ID",
+    "oidcClientSecret": "Client secret",
+    "oidcClientSecretStored": "Secret stored",
+    "oidcClientSecretKeepPlaceholder": "Leave blank to keep the existing secret",
+    "oidcClearClientSecret": "Clear stored client secret",
+    "oidcTestConnection": "Test connection",
+    "oidcTestingConnection": "Testing…",
+    "oidcTestSuccess": "Connected to {issuer} ({count} signing keys).",
+    "oidcSaved": "OIDC settings saved.",
+    "oidcErrors": {
+      "invalidIssuer": "Enter a valid HTTPS issuer URL (or HTTP when HTTP transport is enabled).",
+      "invalidScopes": "Enter valid space-separated OIDC scopes.",
+      "invalidDisplayName": "Button label must be at most 64 characters.",
+      "invalidClientId": "Client ID is invalid or too long.",
+      "invalidClientSecret": "Client secret is too long.",
+      "configIncomplete": "Issuer URL and Client ID are required when OIDC is enabled.",
+      "lockoutPrevented": "OIDC must be enabled and configured before disabling email and password sign-in.",
+      "connectionFailed": "Could not reach the OIDC discovery or JWKS endpoint."
+    }
   },
   "adminWorkspaceAccess": {
     "title": "Workspace access",

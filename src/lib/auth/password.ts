@@ -12,8 +12,9 @@ export async function hashPassword(password: string): Promise<string> {
 
 export async function verifyPassword(
   password: string,
-  stored: string,
+  stored: string | null | undefined,
 ): Promise<boolean> {
+  if (!stored) return false;
   const [salt, hashHex] = stored.split(":");
   if (!salt || !hashHex) return false;
   const expected = Buffer.from(hashHex, "hex");

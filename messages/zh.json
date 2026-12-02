@@ -209,7 +209,19 @@
     "terms": "服务条款",
     "agreementAnd": "并知悉",
     "privacy": "隐私政策",
-    "agreementSuffix": "。"
+    "agreementSuffix": "。",
+    "continueWithOidc": "使用 {provider} 登录",
+    "orDivider": "或",
+    "passwordLoginDisabled": "当前实例已禁用邮箱密码登录，请使用单点登录。",
+    "oidcNoLocalPassword": "此账号通过单点登录创建，未设置本地密码。",
+    "oidcErrors": {
+      "unavailable": "单点登录当前不可用，请联系实例管理员。",
+      "cancelled": "已取消单点登录。",
+      "failed": "单点登录失败，请重试。",
+      "suspended": "此账号已被停用。",
+      "email_unverified": "系统中已存在同邮箱账号，但身份提供商未验证该邮箱，无法自动关联。",
+      "missing_email": "身份提供商未返回有效的邮箱地址。"
+    }
   },
   "errors": {
     "notFound": "页面未找到",
@@ -3596,7 +3608,10 @@
       "billing": "账单",
       "newToken": "新建令牌",
       "revokeToken": "撤销",
-      "tokenWarning": "请立即复制您的令牌——之后将无法再次查看。"
+      "tokenWarning": "请立即复制您的令牌——之后将无法再次查看。",
+      "ssoConnectedTitle": "单点登录（SSO）",
+      "ssoConnectedDesc": "已关联到此账号的外部身份提供商。",
+      "ssoPasswordManaged": "此账号通过单点登录认证，未设置本地密码。"
     },
     "header": {
       "getHelp": "获取帮助",
@@ -5805,7 +5820,37 @@
     "dangerZone": "危险区域",
     "importing": "导入中…",
     "delete": "删除",
-    "attachmentLimitCached": "数据库暂时不可用，当前保留上一次有效上传限制；没有有效缓存时会拒绝新的上传。"
+    "attachmentLimitCached": "数据库暂时不可用，当前保留上一次有效上传限制；没有有效缓存时会拒绝新的上传。",
+    "oidcTitle": "单点登录（OIDC）",
+    "oidcDescription": "允许用户通过 Keycloak 等 OpenID Connect 身份提供商登录。",
+    "oidcRedirectUri": "回调地址（Redirect URI）",
+    "oidcWebOrigin": "Web 来源（Web Origin）",
+    "oidcEnabledLabel": "启用 OIDC 登录",
+    "oidcEnabledHint": "在登录页显示单点登录入口。",
+    "oidcAllowPasswordLoginLabel": "允许本地邮箱与密码登录",
+    "oidcAllowPasswordLoginHint": "建议在验证 OIDC 期间保持开启，避免管理员被锁在系统外。",
+    "oidcDisplayName": "登录按钮名称",
+    "oidcScopes": "Scopes",
+    "oidcIssuer": "Issuer 地址",
+    "oidcClientId": "Client ID",
+    "oidcClientSecret": "Client Secret",
+    "oidcClientSecretStored": "已保存密钥",
+    "oidcClientSecretKeepPlaceholder": "留空以保留现有密钥",
+    "oidcClearClientSecret": "清除已保存的 Client Secret",
+    "oidcTestConnection": "测试连接",
+    "oidcTestingConnection": "正在测试…",
+    "oidcTestSuccess": "已连接 {issuer}（发现 {count} 个签名密钥）。",
+    "oidcSaved": "OIDC 设置已保存。",
+    "oidcErrors": {
+      "invalidIssuer": "请输入有效的 HTTPS Issuer 地址（开启 HTTP 调试时支持 HTTP）。",
+      "invalidScopes": "请输入有效的空格分隔 OIDC Scope 列表。",
+      "invalidDisplayName": "按钮名称不能超过 64 个字符。",
+      "invalidClientId": "Client ID 无效或过长。",
+      "invalidClientSecret": "Client Secret 过长。",
+      "configIncomplete": "启用 OIDC 登录前必须填写 Issuer 地址和 Client ID。",
+      "lockoutPrevented": "必须先启用并配置好 OIDC，才能关闭本地邮箱密码登录。",
+      "connectionFailed": "无法连接 OIDC 发现文档或 JWKS 端点。"
+    }
   },
   "adminWorkspaceAccess": {
     "title": "工作区权限",

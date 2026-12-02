@@ -81,7 +81,7 @@ model User {
   id                     String                @id @default(cuid())
   email                  String                @unique
   name                   String?
-  passwordHash           String
+  passwordHash           String?
   sessionVersion         Int                   @default(0)
   role                   UserRole              @default(user)
   status                 UserStatus            @default(active)
@@ -93,6 +93,7 @@ model User {
   maxAgentsPerWorkspace  Int?
   apiTokens              ApiToken[]
   passwordResetTokens    PasswordResetToken[]
+  oidcIdentities         UserOidcIdentity[]
   ownedWorkspaces        Workspace[]           @relation("WorkspaceOwner")
   memberships            Membership[]
   sentNotifications      Notification[]        @relation("NotificationSender")
@@ -119,6 +120,34 @@ model PasswordResetToken {
   tokenHash String   @unique
   expiresAt DateTime
   createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+model UserOidcIdentity {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  issuer    String
+  subject   String
+  email     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([issuer, subject])
+  @@index([userId])
+}
+
+model OidcAuthPending {
+  stateHash        String   @id
+  browserTokenHash String
+  issuer           String
+  clientId         String
+  redirectUri      String
+  encryptedProof   Json
+  nextPath         String?
+  expiresAt        DateTime
+  createdAt        DateTime @default(now())
 
   @@index([expiresAt])
 }
