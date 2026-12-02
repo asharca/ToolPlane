@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.1](https://github.com/asharca/ToolPlane/compare/v0.48.0...v0.48.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **mcp:** 支持自动将 uvx 的 GitHub Git 依赖固定到完整提交 SHA ([#351](https://github.com/asharca/ToolPlane/issues/351)) ([04c66d5](https://github.com/asharca/ToolPlane/commit/04c66d5e6a9ee0e2100444efe845fe8cfe7d50c4))
+
 ## [0.48.0](https://github.com/asharca/ToolPlane/compare/v0.47.5...v0.48.0) (2026-12-02)
 
 
