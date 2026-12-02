@@ -14,11 +14,12 @@ import { serializeSandboxStep } from "@/lib/agents/sandbox-execution-gate";
 import { assertRuntimeOwner } from "@/lib/runtime/ownership-state";
 import { encryptSecretText } from "@/lib/security/secrets";
 import {
-  BASE,
+  baseImageVolume,
   cloudInit,
   domainXml,
   FILTER,
   filterXml,
+  IMAGE,
   ipv4Address,
   isVmAddress,
   NETWORK,
@@ -31,6 +32,7 @@ import {
   vmNicFilterXml,
   type EgressPolicy,
   VmError,
+  type VmImageId,
   vmIdentity,
   vmSubnet,
   type VmSpec,
@@ -191,20 +193,31 @@ async function ensureFilters(dir: string, definitions: [string, string][]) {
     await xmlCommand(dir, "nwfilter-define", definition);
   }
 }
-async function ensureImage(dir: string) {
+/** True only when the pool is active and holds both the volume and its completion marker. */
+export async function hasLocalVmImage(image: VmImageId): Promise<boolean> {
+  if (!(await names("pool-list")).includes(POOL)) return false;
+  const base = baseImageVolume(image);
+  const existing = await volumes();
+  return existing.includes(base) && existing.includes(`${base}.verified`);
+}
+
+async function ensureImage(dir: string, image: VmImageId = IMAGE) {
   // A daemon/process interruption during upload leaves a volume by name. Only
   // a separate completion marker, created after upload, makes it reusable.
-  const marker = `${BASE}.verified`;
+  const base = baseImageVolume(image);
+  const marker = `${base}.verified`;
   try {
     const existing = await volumes();
-    if (existing.includes(marker) && existing.includes(BASE)) return;
+    if (existing.includes(marker) && existing.includes(base)) return;
+    if (image !== IMAGE)
+      throw new VmError("VM_IMAGE_UNAVAILABLE", "prepare_image", "unavailable");
     if (existing.includes(marker))
       await virsh("vol-delete", marker, "--pool", POOL);
     const response = await fetch(IMAGE_URL, {
       signal: AbortSignal.timeout(600_000),
     });
     if (!response.ok || !response.body) throw new VmError();
-    const image = path.join(dir, "base.img");
+    const imageFile = path.join(dir, "base.img");
     const sha = createHash("sha256");
     let bytes = 0;
     await pipeline(
@@ -217,21 +230,21 @@ async function ensureImage(dir: string) {
           callback(null, chunk);
         },
       }),
-      createWriteStream(image, { mode: 0o600, flags: "wx" }),
+      createWriteStream(imageFile, { mode: 0o600, flags: "wx" }),
     );
     if (bytes !== IMAGE_BYTES || sha.digest("hex") !== IMAGE_SHA)
       throw new VmError();
-    if (existing.includes(BASE))
-      await virsh("vol-delete", BASE, "--pool", POOL);
+    if (existing.includes(base))
+      await virsh("vol-delete", base, "--pool", POOL);
     await virsh(
       "vol-create-as",
       POOL,
-      BASE,
+      base,
       String(bytes),
       "--format",
       "qcow2",
     );
-    await virsh("vol-upload", BASE, image, "--pool", POOL);
+    await virsh("vol-upload", base, imageFile, "--pool", POOL);
     await virsh("pool-refresh", POOL);
     await virsh("vol-create-as", POOL, marker, "1", "--format", "raw");
   } catch (error) {
@@ -462,7 +475,7 @@ export async function installVmEgress(
   });
 }
 
-async function createSystemOverlay(id: string) {
+async function createSystemOverlay(id: string, image: VmImageId = IMAGE) {
   await virsh(
     "vol-create-as",
     POOL,
@@ -471,7 +484,7 @@ async function createSystemOverlay(id: string) {
     "--format",
     "qcow2",
     "--backing-vol",
-    BASE,
+    baseImageVolume(image),
     "--backing-vol-format",
     "qcow2",
   );
@@ -497,7 +510,7 @@ export async function replaceSystemOverlay(id: string, config: unknown) {
     const dir = await mkdtemp(path.join(os.tmpdir(), "toolplane-vm-"));
     try {
       await ensureVmInfrastructure(dir);
-      await ensureImage(dir);
+      await ensureImage(dir, vm.image);
       await verifyVmReservation(id, vm.ip);
       const uuid = await virsh("domuuid", domain);
       // Validate both retained volumes before touching the system disk. A retry may
@@ -523,7 +536,7 @@ export async function replaceSystemOverlay(id: string, config: unknown) {
         domainXml(id, vm, vm.ip, { disk, data, seed }, uuid);
         await virsh("vol-delete", `${id}.qcow2`, "--pool", POOL);
       }
-      await createSystemOverlay(id);
+      await createSystemOverlay(id, vm.image);
       await defineVm(dir, id, vm, vm.ip, uuid);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -556,9 +569,9 @@ export async function provisionVm(id: string, spec: VmSpec) {
     const ip = await mutate(async () => {
       await checkVmHost();
       await ensureVmInfrastructure(dir);
-      await ensureImage(dir);
+      await ensureImage(dir, spec.image);
       const address = await reserve(id);
-      await createSystemOverlay(id);
+      await createSystemOverlay(id, spec.image);
       await virsh(
         "vol-create-as",
         POOL,

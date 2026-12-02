@@ -17,8 +17,8 @@ import { admitSandboxHostOperation } from "../host-operation-limit";
 import { privateJson, readSandboxJson, RequestBodyError } from "../http-body";
 import { enqueueSandboxOperation } from "../lifecycle";
 import { sandboxManagementUser } from "../mcp-management";
-import { VmError, VmInput, vmSpec } from "./config";
-import { checkVmHost } from "./libvirt";
+import { DESKTOP_IMAGE, IMAGE, VmError, VmInput, vmSpec } from "./config";
+import { checkVmHost, hasLocalVmImage } from "./libvirt";
 import { runVmLifecycle } from "./lifecycle";
 import { setupTemplates, setupTemplateSelection } from "./setup-templates";
 
@@ -63,6 +63,11 @@ export async function createVmSandbox({
     const id = randomUUID();
     const { templates = [], ...resources } = parsed.data;
     const { name } = resources;
+    const image =
+      templates.includes("desktop") &&
+      (await hasLocalVmImage(DESKTOP_IMAGE).catch(() => false))
+        ? DESKTOP_IMAGE
+        : IMAGE;
     const templateName = await getTranslations(
       "console.sandboxes.setupTemplate",
     );
@@ -84,7 +89,7 @@ export async function createVmSandbox({
           slug: `vm-${id}`,
           kind: "vm",
           network: "isolated",
-          config: { vm: vmSpec(resources) },
+          config: { vm: vmSpec(resources, image) },
           setupEntries: {
             create: setupTemplates
               .filter((template) => templates.includes(template.id))
