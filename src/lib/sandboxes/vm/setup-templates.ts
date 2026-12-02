@@ -48,6 +48,10 @@ sudo -n tee /etc/firefox/policies/policies.json >/dev/null <<'POLICIES'
 {"policies":{"SkipTermsOfUse":true,"DisableTelemetry":true,"DontCheckDefaultBrowser":true,"OverrideFirstRunPage":"","OverridePostUpdatePage":"","UserMessaging":{"SkipOnboarding":true,"MoreFromMozilla":false,"FeatureRecommendations":false,"Locked":false}}}
 POLICIES
 # The panel's Web Browser launcher (exo-open) opens Firefox.
+sudo -n install -d -m 0755 /etc/xdg/xfce4
+sudo -n tee /etc/xdg/xfce4/helpers.rc >/dev/null <<'HELPERS'
+WebBrowser=firefox
+HELPERS
 mkdir -p ~/.config/xfce4
 touch ~/.config/xfce4/helpers.rc
 sed -i '/^WebBrowser=/d;/^WebBrowserDismissed=/d' ~/.config/xfce4/helpers.rc
@@ -72,7 +76,8 @@ sudo -n chmod 0755 /usr/local/libexec/toolplane-desktop
 sudo -n tee /etc/systemd/system/toolplane-desktop.service >/dev/null <<'UNIT'
 [Unit]
 Description=ToolPlane XFCE desktop
-After=network.target
+After=network.target local-fs.target cloud-init.service
+ConditionPathIsDirectory=/home/toolplane
 [Service]
 User=toolplane
 WorkingDirectory=/home/toolplane
@@ -81,6 +86,7 @@ RuntimeDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/toolplane-desktop
 ExecStart=/usr/local/libexec/toolplane-desktop
 Restart=on-failure
+RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
