@@ -4,7 +4,14 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -645,138 +652,195 @@ it.each([
   60000,
 );
 
-it("stops only one conversation's resident SDK host while preserving its sibling and saved native state", async () => {
-  const root = await mkdtemp(join(tmpdir(), "toolplane-session-stop-"));
+/** A real SDK host whose `/Ping` command counts within one resident session. */
+async function startCounterSession(
+  root: string,
+  name: string,
+  daemons: ChildProcess[],
+  standbyBroker?: string,
+) {
   const driver = join(process.cwd(), "scripts/native-runtime-session.mjs");
   const host = join(process.cwd(), "scripts/pi-sdk-session.mjs");
-  const daemons: ChildProcess[] = [];
-  const prepare = async (name: string) => {
-    const home = join(root, name, "home");
-    const environment = {
-      ...process.env,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-      PI_OFFLINE: "1",
-      PI_TELEMETRY: "0",
-      NODE_CHANNEL_FD: undefined,
-      NODE_CHANNEL_SERIALIZATION_MODE: undefined,
-    };
-    const cwd = join(root, name, "workspace");
-    const stateRoot = join(root, name, ".toolplane", "runtime");
-    const configPath = join(stateRoot, "host", "native.json");
-    const statePath = join(stateRoot, "sessions", "native.json");
-    const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(statePath).digest("hex").slice(0, 32)}.sock`;
-    await Promise.all(
-      [cwd, join(stateRoot, "host"), join(stateRoot, "sessions", "native")].map(
-        (path) => mkdir(path, { recursive: true }),
+  const home = join(root, name, "home");
+  const environment = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    PI_OFFLINE: "1",
+    PI_TELEMETRY: "0",
+    NODE_CHANNEL_FD: undefined,
+    NODE_CHANNEL_SERIALIZATION_MODE: undefined,
+  };
+  const cwd = join(root, name, "workspace");
+  const stateRoot = join(root, name, ".toolplane", "runtime");
+  const configPath = join(stateRoot, "host", "native.json");
+  const statePath = join(stateRoot, "sessions", "native.json");
+  const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(statePath).digest("hex").slice(0, 32)}.sock`;
+  await Promise.all(
+    [cwd, join(stateRoot, "host"), join(stateRoot, "sessions", "native")].map(
+      (path) => mkdir(path, { recursive: true }),
+    ),
+  );
+  const extension = join(cwd, "counter.mjs");
+  const factory = join(stateRoot, "host", "mcp.mjs");
+  await writeFile(
+    extension,
+    "export default pi => { let count=0; pi.registerCommand('Ping',{handler:async()=>{ pi.sendMessage({customType:'counter',content:'count='+ ++count,display:true}); }}); };",
+  );
+  await writeFile(
+    factory,
+    "export async function createPiMcpTools(){ return []; }",
+  );
+  const model = {
+    id: "test",
+    name: "Test",
+    api: "openai-completions",
+    provider: "toolplane",
+    baseUrl: "http://127.0.0.1:1/v1",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 32768,
+    maxTokens: 1024,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      sdkVersion: "1.5.2",
+      compatibleSdkVersions: ["1.5.2", "0.87.1"],
+      packageRoot: process.cwd(),
+      cwd,
+      workspaceRoot: join(root, name),
+      agentDir: stateRoot,
+      sessionsDir: join(stateRoot, "sessions", "native"),
+      statePath,
+      packageSetChecksum: "empty",
+      agentRevisionId: "pinned",
+      model,
+      systemPrompt: "Counter fixture",
+      defaultTools: [],
+      excludeTools: [],
+      packages: [],
+      resources: {
+        extensions: [extension],
+        skills: [],
+        prompts: [],
+        themes: [],
+      },
+      packageVerifierPath: join(
+        process.cwd(),
+        "scripts/pi-sdk-package-files.mjs",
       ),
-    );
-    const extension = join(cwd, "counter.mjs");
-    const factory = join(stateRoot, "host", "mcp.mjs");
-    await writeFile(
-      extension,
-      "export default pi => { let count=0; pi.registerCommand('Ping',{handler:async()=>{ pi.sendMessage({customType:'counter',content:'count='+ ++count,display:true}); }}); };",
-    );
-    await writeFile(
-      factory,
-      "export async function createPiMcpTools(){ return []; }",
-    );
-    const model = {
-      id: "test",
-      name: "Test",
-      api: "openai-completions",
-      provider: "toolplane",
-      baseUrl: "http://127.0.0.1:1/v1",
-      reasoning: false,
-      input: ["text"],
-      contextWindow: 32768,
-      maxTokens: 1024,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    };
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        sdkVersion: "1.5.2",
-        compatibleSdkVersions: ["1.5.2", "0.87.1"],
-        packageRoot: process.cwd(),
-        cwd,
-        workspaceRoot: join(root, name),
-        agentDir: stateRoot,
-        sessionsDir: join(stateRoot, "sessions", "native"),
-        statePath,
-        packageSetChecksum: "empty",
-        agentRevisionId: "pinned",
+      mcpFactoryPath: factory,
+      hostOnlyCommands: [],
+    }),
+  );
+  const inputPath = join(root, name, "request.json");
+  await writeFile(
+    inputPath,
+    JSON.stringify({
+      kind: "pi-sdk",
+      binary: process.execPath,
+      args: [host, configPath],
+      cwd,
+      statePath,
+      signature: name,
+      ...(standbyBroker ? { broker: standbyBroker } : {}),
+      command: "/Ping",
+      context: {
+        runtimeToken: `token-${name}`,
         model,
-        systemPrompt: "Counter fixture",
-        defaultTools: [],
-        excludeTools: [],
-        packages: [],
-        resources: {
-          extensions: [extension],
-          skills: [],
-          prompts: [],
-          themes: [],
-        },
-        packageVerifierPath: join(
-          process.cwd(),
-          "scripts/pi-sdk-package-files.mjs",
-        ),
-        mcpFactoryPath: factory,
-        hostOnlyCommands: [],
-      }),
-    );
-    const inputPath = join(root, name, "request.json");
-    await writeFile(
-      inputPath,
-      JSON.stringify({
-        kind: "pi-sdk",
-        binary: process.execPath,
-        args: [host, configPath],
-        cwd,
-        statePath,
-        signature: name,
-        command: "/Ping",
-        context: {
-          runtimeToken: `token-${name}`,
-          model,
-          mcpConfig: { servers: [] },
-        },
-      }),
-    );
-    const daemon = spawn(process.execPath, [driver, inputPath, "serve"], {
-      stdio: "ignore",
+        mcpConfig: { servers: [] },
+      },
+    }),
+  );
+  if (standbyBroker) {
+    // The launcher exits once the detached standby broker is spawned.
+    const launcher = spawn(process.execPath, [driver, "-", "standby"], {
+      stdio: ["pipe", "ignore", "ignore"],
       env: environment,
     });
-    daemons.push(daemon);
-    await expect
-      .poll(() => existsSync(socketPath), { timeout: 10000 })
-      .toBe(true);
-    const request = async (patch?: Record<string, unknown>) => {
-      if (patch)
-        await writeFile(
-          inputPath,
-          JSON.stringify({
-            ...JSON.parse(await readFile(inputPath, "utf8")),
-            ...patch,
-          }),
-        );
-      const { stdout } = await promisify(execFile)(
-        process.execPath,
-        [driver, inputPath],
-        { timeout: 20000, env: environment },
+    launcher.stdin.end(
+      JSON.stringify({
+        kind: "pi-sdk",
+        statePath,
+        cwd,
+        broker: standbyBroker,
+        packageRoot: process.cwd(),
+      }),
+    );
+    await once(launcher, "exit");
+  } else
+    daemons.push(
+      spawn(process.execPath, [driver, inputPath, "serve"], {
+        stdio: "ignore",
+        env: environment,
+      }),
+    );
+  await expect
+    .poll(() => existsSync(socketPath), { timeout: 10000 })
+    .toBe(true);
+  const request = async (patch?: Record<string, unknown>) => {
+    if (patch)
+      await writeFile(
+        inputPath,
+        JSON.stringify({
+          ...JSON.parse(await readFile(inputPath, "utf8")),
+          ...patch,
+        }),
       );
-      const result = stdout.trim().split("\n").at(-1);
-      if (!result) throw new Error("Native runtime returned no response");
-      return JSON.parse(result);
-    };
-    return { stateRoot, statePath, socketPath, daemon, request };
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [driver, inputPath],
+      { timeout: 20000, env: environment },
+    );
+    const result = stdout.trim().split("\n").at(-1);
+    if (!result) throw new Error("Native runtime returned no response");
+    return JSON.parse(result);
+  };
+  return { stateRoot, statePath, socketPath, request };
+}
+
+it("hands a standby broker's first turn to the host that preloaded its SDK", async () => {
+  const root = await mkdtemp(join(tmpdir(), "toolplane-session-standby-"));
+  const session = await startCounterSession(root, "standby", [], "fixture");
+  const servedByPreload = async () => {
+    for (const pid of await readdir("/proc")) {
+      const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(
+        () => "",
+      );
+      if (cmdline.includes(`\0preload\0${process.cwd()}`)) return true;
+    }
+    return false;
   };
   try {
-    const first = await prepare("first");
-    const second = await prepare("second");
+    await expect.poll(servedByPreload, { timeout: 10000 }).toBe(true);
+    expect(await session.request()).toMatchObject({
+      success: true,
+      result: { text: expect.stringContaining("count=1") },
+    });
+    expect(await session.request()).toMatchObject({
+      success: true,
+      result: { text: expect.stringContaining("count=2") },
+    });
+    // The preloaded process, not a fresh spawn, became the resident host.
+    expect(await servedByPreload()).toBe(true);
+  } finally {
+    await stopNativeSessionHosts(session.stateRoot);
+    await rm(root, { recursive: true, force: true });
+  }
+  await expect.poll(servedByPreload, { timeout: 10000 }).toBe(false);
+}, 60000);
+
+it("stops only one conversation's resident SDK host while preserving its sibling and saved native state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "toolplane-session-stop-"));
+  const daemons: ChildProcess[] = [];
+  try {
+    const first = await startCounterSession(root, "first", daemons);
+    const second = await startCounterSession(root, "second", daemons);
     expect(await first.request()).toMatchObject({
       success: true,
       result: { text: expect.stringContaining("count=1") },
@@ -828,7 +892,7 @@ it("stops only one conversation's resident SDK host while preserving its sibling
         await readFile(join(destination, "sessions", "state.json"), "utf8"),
       ),
     ).toMatchObject({ sessionPersisted: true, agentRevisionId: "pinned" });
-    const stopped = once(first.daemon, "exit");
+    const stopped = once(daemons[0], "exit");
     await stopNativeSessionHosts(first.stateRoot);
     await stopped;
     expect(existsSync(first.socketPath)).toBe(false);

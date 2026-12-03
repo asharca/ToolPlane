@@ -47,7 +47,6 @@ import {
   PI_SDK_RUNTIME,
   type AgentPromptInvocation,
   TURN_TIMEOUT_MS,
-  sandboxAgentHomeEnvironment,
   buildPiMcpConfig,
 } from "../sandbox-runtime";
 import {
@@ -69,6 +68,8 @@ import {
   reportContextUsage,
   reportActivities,
   runNativeSessionExec,
+  piSessionEnvironment,
+  piSessionStatePath,
 } from "./pi-exec";
 import { parsePiStreamLine } from "./pi-stream";
 
@@ -518,7 +519,7 @@ export async function runPiSdk(
       workspaceRoot,
       agentDir: stateRoot,
       sessionsDir: `${stateRoot}/sessions/${runtimeSessionId}`,
-      statePath: `${stateRoot}/sessions/${runtimeSessionId}.json`,
+      statePath: piSessionStatePath(stateRoot, runtimeSessionId),
       packageSetChecksum,
       agentRevisionId: options.agentRevisionId,
       historyRequired: Boolean(
@@ -728,13 +729,7 @@ export async function runPiSdk(
       signal: options.signal,
       timeoutMs: options.timeoutMs ?? TURN_TIMEOUT_MS,
       secrets: turnSecrets,
-      env: {
-        PI_OFFLINE: "1",
-        PI_TELEMETRY: "0",
-        NO_COLOR: "1",
-        ...sandboxAgentHomeEnvironment(),
-        PI_CODING_AGENT_DIR: stateRoot,
-      },
+      env: piSessionEnvironment(stateRoot),
       onStdout: async (chunk) => {
         let start = 0;
         while (start < chunk.length) {
