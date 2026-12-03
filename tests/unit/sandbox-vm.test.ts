@@ -9,6 +9,7 @@ import {
   domainXml,
   filterXml,
   IMAGE,
+  isAutoRecoverableVmError,
   isVmAddress,
   networkXml,
   nicFilterXml,
@@ -431,4 +432,49 @@ it("rebuilds system overlays against the VM's recorded image and rejects missing
       args.includes("vol-create-as") && args.includes(`${id}.qcow2`),
   );
   expect(createCall?.[1]).toContain(`base-${DESKTOP_IMAGE}.qcow2`);
+});
+
+it("gives virsh start a 300s timeout and treats a late running domain after timeout as resumed", async () => {
+  execute
+    .mockResolvedValueOnce({ stdout: "shut off" })
+    .mockResolvedValueOnce({ stdout: "Managed save: yes" })
+    .mockRejectedValueOnce({ killed: true })
+    .mockResolvedValueOnce({ stdout: "running" });
+
+  await expect(startVm(id)).resolves.toBe("resume");
+  const startCall = execute.mock.calls.find(
+    ([, args]) => args[2] === "start" && args[3] === domain,
+  );
+  expect(startCall?.[2]).toMatchObject({ timeout: 300_000 });
+});
+
+it("classifies only provisioned, non-rebuilding VMs with recoverable failure codes", () => {
+  const baseVm = { ...spec, ip: "10.213.0.2" };
+  expect(isAutoRecoverableVmError({ vm: baseVm })).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_PROVISION_FAILED" },
+    }),
+  ).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_BOOT_TIMEOUT" },
+    }),
+  ).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_HOST_UNAVAILABLE" },
+    }),
+  ).toBe(false);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_IMAGE_UNAVAILABLE" },
+    }),
+  ).toBe(false);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, pendingBoot: "rebuild", failureCode: "VM_BOOT_TIMEOUT" },
+    }),
+  ).toBe(false);
+  expect(isAutoRecoverableVmError({ vm: { ...spec } })).toBe(false);
 });

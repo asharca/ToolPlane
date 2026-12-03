@@ -167,6 +167,8 @@ const vmDiagnostic = z.object({
     "prepare_image",
     "load_ssh_adapter",
     "ssh.sandbox_info",
+    "ssh.ready",
+    "cloud-init.ready",
     "bridge.ready",
     "cloud-localds",
     "ssh-keygen",

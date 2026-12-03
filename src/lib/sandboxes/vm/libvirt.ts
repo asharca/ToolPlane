@@ -83,13 +83,15 @@ export function vmHostConfigured(
     uri,
   );
 }
+const LONG_VIRSH_COMMANDS = new Set(["vol-upload", "managedsave", "start"]);
+
 function virsh(...args: string[]) {
   const uri = process.env.TOOLPLANE_LIBVIRT_URI ?? "qemu:///system";
   if (!vmHostConfigured(uri)) throw new VmError("VM_HOST_UNAVAILABLE");
   return command(
     "virsh",
     ["--connect", uri, ...args],
-    args[0] === "vol-upload" || args[0] === "managedsave" ? 300_000 : 30_000,
+    LONG_VIRSH_COMMANDS.has(args[0]) ? 300_000 : 30_000,
   );
 }
 export async function checkVmHost() {
@@ -109,6 +111,9 @@ async function names(...args: string[]) {
 }
 export function listVmDomains() {
   return names("list", "--all");
+}
+export async function listRunningVmDomains(): Promise<Set<string>> {
+  return new Set(await names("list", "--state-running"));
 }
 async function volumes() {
   return (await virsh("vol-list", POOL))
@@ -628,7 +633,19 @@ export async function startVm(id: string) {
   const { domain } = vmIdentity(id);
   if ((await virsh("domstate", domain)) === "running") return "running";
   const saved = await hasManagedSave(domain);
-  await virsh("start", domain);
+  try {
+    await virsh("start", domain);
+  } catch (error) {
+    // SIGKILL on virsh does not abort libvirtd's in-progress resume; avoid split-brain.
+    if (
+      error instanceof VmError &&
+      error.detail === "timed_out" &&
+      (await virsh("domstate", domain).catch(() => "")) === "running"
+    ) {
+      return saved ? "resume" : "running";
+    }
+    throw error;
+  }
   return saved ? "resume" : "cold";
 }
 export async function saveVm(id: string) {
