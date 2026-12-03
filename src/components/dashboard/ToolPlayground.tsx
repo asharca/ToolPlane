@@ -6,6 +6,8 @@ import {
   CenterMorphModalContent,
 } from "@/components/motion/center-morph-modal";
 import { Input } from "@/components/motion/input";
+import { Switch } from "@/components/motion/switch";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import {
   DialogCancel,
   DialogFooter,
@@ -31,6 +33,7 @@ import {
   Play,
   PlugZap,
   Power,
+  RotateCcw,
   Search,
 } from "lucide-react";
 import {
@@ -41,12 +44,20 @@ import { runMcpConsoleToolAction } from "@/lib/workspace/actions";
 import { startSandboxAction } from "@/lib/sandboxes/actions";
 import { useLifecycleResultMessage } from "@/components/dashboard/sandboxes/SandboxLifecycleForm";
 
+type SchemaProperty = {
+  type?: string | string[];
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+};
+
 type Tool = {
   name: string;
   title?: string;
   description?: string;
   inputSchema?: Record<string, unknown> & {
-    properties?: Record<string, { type?: string; description?: string }>;
+    properties?: Record<string, SchemaProperty>;
+    required?: string[];
   };
   outputSchema?: Record<string, unknown>;
   annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean };
@@ -66,8 +77,23 @@ export type InspectorSandbox = {
   networkEnabled: boolean;
 };
 
-function defaultForType(type?: string): unknown {
-  switch (type) {
+const UNSET_SENTINEL = "__toolplane_unset__";
+
+function primaryPropertyType(prop: SchemaProperty | undefined): string {
+  if (!prop) return "string";
+  if (typeof prop.type === "string") return prop.type;
+  if (Array.isArray(prop.type)) {
+    const nonNull = prop.type.find((item) => item !== "null");
+    if (typeof nonNull === "string") return nonNull;
+    if (typeof prop.type[0] === "string") return prop.type[0];
+  }
+  return "string";
+}
+
+function defaultForProperty(prop: SchemaProperty): unknown {
+  if (prop.default !== undefined) return prop.default;
+  if (Array.isArray(prop.enum) && prop.enum.length > 0) return prop.enum[0];
+  switch (primaryPropertyType(prop)) {
     case "number":
     case "integer":
       return 0;
@@ -84,11 +110,43 @@ function defaultForType(type?: string): unknown {
 
 function skeletonArgs(tool: Tool | undefined): string {
   const props = tool?.inputSchema?.properties ?? {};
+  const required = new Set(
+    Array.isArray(tool?.inputSchema?.required) ? tool.inputSchema.required : [],
+  );
   const obj: Record<string, unknown> = {};
   for (const [key, def] of Object.entries(props)) {
-    obj[key] = defaultForType(def.type);
+    if (required.has(key) || def.default !== undefined) {
+      obj[key] = defaultForProperty(def);
+    }
   }
   return JSON.stringify(obj, null, 2);
+}
+
+function parseArgsObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = raw.trim() ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function formatResultText(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
 }
 
 export function ToolPlayground({
@@ -99,6 +157,11 @@ export function ToolPlayground({
   connectedSandboxId,
   credentialsRequired = false,
   defaultRuntime = false,
+  selectedToolName,
+  onSelectTool,
+  hideToolList = false,
+  hideHeader = false,
+  hideSchemas = false,
 }: {
   deploymentId: string;
   workspace: string;
@@ -107,6 +170,11 @@ export function ToolPlayground({
   connectedSandboxId?: string;
   credentialsRequired?: boolean;
   defaultRuntime?: boolean;
+  selectedToolName?: string;
+  onSelectTool?: (name: string) => void;
+  hideToolList?: boolean;
+  hideHeader?: boolean;
+  hideSchemas?: boolean;
 }) {
   const t = useTranslations("console.mcp");
   const common = useTranslations("common");
@@ -130,12 +198,44 @@ export function ToolPlayground({
   const [availableTools, setAvailableTools] = useState<Tool[]>(
     initiallyConnected ? tools : [],
   );
-  const [selected, setSelected] = useState(
-    initiallyConnected ? (tools[0]?.name ?? "") : "",
+  const [internalSelected, setInternalSelected] = useState(
+    initiallyConnected ? (selectedToolName ?? tools[0]?.name ?? "") : "",
   );
+  const selected =
+    selectedToolName !== undefined ? selectedToolName : internalSelected;
   const current = availableTools.find((tool) => tool.name === selected);
   const [args, setArgs] = useState(() =>
-    skeletonArgs(initiallyConnected ? tools[0] : undefined),
+    skeletonArgs(
+      initiallyConnected
+        ? (availableTools.find((tool) => tool.name === selected) ?? tools[0])
+        : undefined,
+    ),
+  );
+  const propertyEntries = useMemo(
+    () =>
+      Object.entries(
+        (current?.inputSchema?.properties ?? {}) as Record<
+          string,
+          SchemaProperty
+        >,
+      ),
+    [current],
+  );
+  const requiredSet = useMemo(
+    () =>
+      new Set(
+        Array.isArray(current?.inputSchema?.required)
+          ? current.inputSchema.required
+          : [],
+      ),
+    [current],
+  );
+  const hasFormProperties = propertyEntries.length > 0;
+  const [inputMode, setInputMode] = useState<"form" | "json">(
+    hasFormProperties ? "form" : "json",
+  );
+  const [complexDrafts, setComplexDrafts] = useState<Record<string, string>>(
+    {},
   );
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -144,9 +244,34 @@ export function ToolPlayground({
   const [startingSandboxId, setStartingSandboxId] = useState("");
   const [log, setLog] = useState<InspectorLog | null>(null);
 
+  useEffect(() => {
+    setAvailableTools(initiallyConnected ? tools : []);
+  }, [initiallyConnected, tools]);
+
+  useEffect(() => {
+    if (selectedToolName === undefined) return;
+    const nextTool = availableTools.find(
+      (tool) => tool.name === selectedToolName,
+    );
+    const hasProps =
+      Object.keys(nextTool?.inputSchema?.properties ?? {}).length > 0;
+    setArgs(skeletonArgs(nextTool));
+    setComplexDrafts({});
+    setInputMode(hasProps ? "form" : "json");
+    setResult(null);
+    setError(null);
+    setLog(null);
+  }, [availableTools, selectedToolName]);
+
   function onSelect(name: string) {
-    setSelected(name);
-    setArgs(skeletonArgs(availableTools.find((tool) => tool.name === name)));
+    if (selectedToolName === undefined) setInternalSelected(name);
+    onSelectTool?.(name);
+    const nextTool = availableTools.find((tool) => tool.name === name);
+    const hasProps =
+      Object.keys(nextTool?.inputSchema?.properties ?? {}).length > 0;
+    setArgs(skeletonArgs(nextTool));
+    setComplexDrafts({});
+    setInputMode(hasProps ? "form" : "json");
     setResult(null);
     setError(null);
     setLog(null);
@@ -178,7 +303,7 @@ export function ToolPlayground({
     setLog(null);
     if (nextSandboxId !== activeSandboxId) {
       setAvailableTools([]);
-      setSelected("");
+      if (selectedToolName === undefined) setInternalSelected("");
       setArgs("{}");
     }
   }
@@ -200,8 +325,11 @@ export function ToolPlayground({
       const discovered = response.tools ?? [];
       setAvailableTools(discovered);
       setActiveSandboxId(sandboxId);
-      setSelected(discovered[0]?.name ?? "");
+      if (selectedToolName === undefined) {
+        setInternalSelected(discovered[0]?.name ?? "");
+      }
       setArgs(skeletonArgs(discovered[0]));
+      setComplexDrafts({});
       router.refresh();
     } catch {
       setError(t("sandboxConnectionFailed"));
@@ -231,6 +359,50 @@ export function ToolPlayground({
     }
   }
 
+  function switchInputMode(next: "form" | "json") {
+    if (next === inputMode) return;
+    if (next === "form") {
+      const parsed = parseArgsObject(args);
+      if (!parsed) {
+        setError(t("argumentsMustBeJsonObject"));
+        return;
+      }
+      setError(null);
+      setComplexDrafts({});
+      setInputMode("form");
+      return;
+    }
+    setError(null);
+    setInputMode("json");
+  }
+
+  function updateFormField(key: string, value: unknown, remove = false) {
+    const base = parseArgsObject(args) ?? {};
+    if (remove) {
+      delete base[key];
+    } else {
+      base[key] = value;
+    }
+    setArgs(JSON.stringify(base, null, 2));
+    setError(null);
+  }
+
+  function formatArgumentsJson() {
+    const parsed = parseArgsObject(args);
+    if (!parsed) {
+      setError(t("argumentsMustBeJsonObject"));
+      return;
+    }
+    setError(null);
+    setArgs(JSON.stringify(parsed, null, 2));
+  }
+
+  function resetArguments() {
+    setArgs(skeletonArgs(current));
+    setComplexDrafts({});
+    setError(null);
+  }
+
   async function run(confirmedDestructive = false) {
     setLoading(true);
     setResult(null);
@@ -251,6 +423,18 @@ export function ToolPlayground({
       ) {
         setError(t("argumentsMustBeJsonObject"));
         return;
+      }
+      if (inputMode === "form") {
+        for (const [key, rawDraft] of Object.entries(complexDrafts)) {
+          const trimmed = rawDraft.trim();
+          if (!trimmed) continue;
+          try {
+            (parsedArgs as Record<string, unknown>)[key] = JSON.parse(trimmed);
+          } catch {
+            setError(t("argumentsMustBeValidJson"));
+            return;
+          }
+        }
       }
       if (current?.annotations?.destructiveHint && !confirmedDestructive) {
         setConfirmDestructiveOpen(true);
@@ -295,7 +479,11 @@ export function ToolPlayground({
         const content = (
           response.result?.content as { text?: string }[] | undefined
         )?.[0]?.text;
-        setResult(content ?? JSON.stringify(response.result, null, 2));
+        setResult(
+          content !== undefined
+            ? formatResultText(content)
+            : JSON.stringify(response.result, null, 2),
+        );
       }
     } catch {
       setError(t("requestFailedDeploymentRunning"));
@@ -315,6 +503,11 @@ export function ToolPlayground({
   }, [availableTools, toolFilter]);
 
   const selectedSandbox = sandboxes.find((sandbox) => sandbox.id === sandboxId);
+  const parsedArgsObject = useMemo(() => parseArgsObject(args) ?? {}, [args]);
+  const hasOutputSchema = Boolean(
+    current?.outputSchema && Object.keys(current.outputSchema).length > 0,
+  );
+  const showToolNav = !hideToolList && availableTools.length > 1;
 
   useEffect(() => {
     if (!startingSandboxId) return;
@@ -342,7 +535,7 @@ export function ToolPlayground({
           </p>
         </div>
         <ButtonLink
-          href={`/app/${encodeURIComponent(workspace)}/mcp/${encodeURIComponent(deploymentId)}?tab=variables`}
+          href={`/app/${encodeURIComponent(workspace)}/mcp/${encodeURIComponent(deploymentId)}?tab=configuration#variables`}
           variant="secondary"
           size="sm"
         >
@@ -447,15 +640,13 @@ export function ToolPlayground({
       ) : (
         <div
           className={`grid min-w-0 gap-5 ${
-            availableTools.length > 1
-              ? "lg:grid-cols-[15rem_minmax(0,1fr)]"
-              : ""
+            showToolNav ? "lg:grid-cols-[15rem_minmax(0,1fr)]" : ""
           }`}
         >
-          {availableTools.length > 1 ? (
+          {showToolNav ? (
             <nav
               aria-label={t("inspectorTools")}
-              className="max-h-[min(24rem,50dvh)] min-w-0 space-y-1.5 overflow-y-auto overscroll-contain lg:sticky lg:top-4 lg:self-start"
+              className="max-h-[min(24rem,50dvh)] min-w-0 space-y-1.5 overflow-y-auto overscroll-contain scrollbar-hide lg:sticky lg:top-4 lg:self-start"
             >
               <p className="mb-2 text-xs font-medium text-muted-foreground">
                 {t("inspectorTools")}
@@ -491,95 +682,366 @@ export function ToolPlayground({
             </nav>
           ) : null}
 
-          <div className="min-w-0 space-y-5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                {availableTools.length > 1 ? (
-                  <h3 className="break-all font-mono text-sm font-semibold text-foreground">
-                    {current?.name}
-                  </h3>
-                ) : null}
-                {current?.annotations?.readOnlyHint ? (
-                  <AnimatedBadge status="neutral" size="sm" showIcon={false}>
-                    {t("readOnlyTool")}
-                  </AnimatedBadge>
-                ) : null}
-                {current?.annotations?.destructiveHint ? (
-                  <AnimatedBadge status="danger" size="sm" showIcon={false}>
-                    <AlertTriangle className="size-3" />
-                    {t("destructiveTool")}
-                  </AnimatedBadge>
+          <div className="min-w-0 space-y-4">
+            {!hideHeader ? (
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {availableTools.length > 1 ? (
+                    <h3 className="break-all font-mono text-sm font-semibold text-foreground">
+                      {current?.name}
+                    </h3>
+                  ) : null}
+                  {current?.annotations?.readOnlyHint ? (
+                    <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                      {t("readOnlyTool")}
+                    </AnimatedBadge>
+                  ) : null}
+                  {current?.annotations?.destructiveHint ? (
+                    <AnimatedBadge status="danger" size="sm" showIcon={false}>
+                      <AlertTriangle className="size-3" />
+                      {t("destructiveTool")}
+                    </AnimatedBadge>
+                  ) : null}
+                </div>
+                {current?.description ? (
+                  <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-6 text-muted-foreground">
+                    {current.description}
+                  </p>
                 ) : null}
               </div>
-              {current?.description ? (
-                <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-6 text-muted-foreground">
-                  {current.description}
-                </p>
-              ) : null}
-            </div>
+            ) : null}
 
-            <div className="grid min-w-0 gap-4 xl:grid-cols-2">
-              <div className="min-w-0">
-                <p className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Braces className="size-3.5" />
-                  {t("inputSchema")}
-                </p>
-                <pre className="max-h-64 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
-                  {JSON.stringify(
-                    current?.inputSchema ?? { type: "object" },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </div>
-              <div className="min-w-0">
-                <p className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Braces className="size-3.5" />
-                  {t("outputSchema")}
-                </p>
-                <pre className="max-h-64 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
-                  {JSON.stringify(current?.outputSchema ?? {}, null, 2)}
-                </pre>
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor={argumentsId}
-                className="mb-1.5 block text-xs font-medium text-muted-foreground"
+            {!hideSchemas ? (
+              <div
+                className={`grid min-w-0 gap-4 ${
+                  hasOutputSchema ? "xl:grid-cols-2" : ""
+                }`}
               >
-                {t("argumentsJson")}
-              </label>
-              <textarea
-                id={argumentsId}
-                value={args}
-                onChange={(e) => setArgs(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    if (!loading && selected) void run();
-                  }
-                }}
-                spellCheck={false}
-                rows={Math.min(12, Math.max(5, args.split("\n").length))}
-                className="max-h-[50dvh] min-h-36 w-full resize-y rounded-lg bg-muted/35 p-3 font-mono text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+                <div className="min-w-0">
+                  <p className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Braces className="size-3.5" />
+                    {t("inputSchema")}
+                  </p>
+                  <pre className="max-h-64 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
+                    {JSON.stringify(
+                      current?.inputSchema ?? { type: "object" },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+                {hasOutputSchema ? (
+                  <div className="min-w-0">
+                    <p className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      <Braces className="size-3.5" />
+                      {t("outputSchema")}
+                    </p>
+                    <pre className="max-h-64 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
+                      {JSON.stringify(current?.outputSchema, null, 2)}
+                    </pre>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor={inputMode === "json" ? argumentsId : undefined}
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    {t("argumentsJson")}
+                  </label>
+                  {hasFormProperties ? (
+                    <Tabs
+                      variant="segment"
+                      value={inputMode}
+                      onValueChange={(next) =>
+                        switchInputMode(next as "form" | "json")
+                      }
+                    >
+                      <TabsList className="bg-muted/60">
+                        <TabsTrigger
+                          value="form"
+                          className="px-2.5 py-0.5 text-xs"
+                        >
+                          {t("formMode")}
+                        </TabsTrigger>
+                        <TabsTrigger
+                          value="json"
+                          className="px-2.5 py-0.5 text-xs"
+                        >
+                          {t("jsonMode")}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {inputMode === "json" ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={formatArgumentsJson}
+                    >
+                      <Braces className="size-3.5" aria-hidden="true" />
+                      {t("formatJson")}
+                    </Button>
+                  ) : null}
+                  {hasFormProperties ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={resetArguments}
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      {t("resetArguments")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
+              {inputMode === "form" && hasFormProperties ? (
+                <div className="grid gap-3.5 rounded-xl border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                  {propertyEntries.map(([key, prop]) => {
+                    const isRequired = requiredSet.has(key);
+                    const propType = primaryPropertyType(prop);
+                    const hasEnum =
+                      Array.isArray(prop.enum) && prop.enum.length > 0;
+                    const currentVal = parsedArgsObject[key];
+                    const controlId = `${argumentsId}-${key}`;
+                    const isComplex =
+                      propType === "object" || propType === "array";
+
+                    return (
+                      <div
+                        key={key}
+                        className={`min-w-0 space-y-1.5 ${
+                          isComplex ? "sm:col-span-2" : ""
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <label
+                            htmlFor={controlId}
+                            className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground"
+                          >
+                            <span className="truncate">{key}</span>
+                            {isRequired ? (
+                              <span
+                                className="text-destructive"
+                                title={t("required")}
+                              >
+                                *
+                              </span>
+                            ) : null}
+                          </label>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {hasEnum ? "enum" : propType}
+                          </span>
+                        </div>
+
+                        {hasEnum ? (
+                          <FormSelect
+                            id={controlId}
+                            label={key}
+                            value={
+                              currentVal === undefined
+                                ? UNSET_SENTINEL
+                                : JSON.stringify(currentVal)
+                            }
+                            onValueChange={(raw) => {
+                              if (raw === UNSET_SENTINEL) {
+                                updateFormField(key, undefined, true);
+                                return;
+                              }
+                              const matched = prop.enum?.find(
+                                (item) => JSON.stringify(item) === raw,
+                              );
+                              updateFormField(key, matched ?? raw);
+                            }}
+                            options={[
+                              ...(!isRequired
+                                ? [{ value: UNSET_SENTINEL, label: t("unset") }]
+                                : []),
+                              ...(prop.enum ?? []).map((item) => ({
+                                value: JSON.stringify(item),
+                                label:
+                                  typeof item === "string"
+                                    ? item
+                                    : JSON.stringify(item),
+                              })),
+                            ]}
+                          />
+                        ) : propType === "boolean" ? (
+                          isRequired ? (
+                            <div className="flex h-9 items-center">
+                              <Switch
+                                checked={Boolean(currentVal)}
+                                onCheckedChange={(checked) =>
+                                  updateFormField(key, checked)
+                                }
+                                ariaLabel={key}
+                              />
+                            </div>
+                          ) : (
+                            <FormSelect
+                              id={controlId}
+                              label={key}
+                              value={
+                                typeof currentVal === "boolean"
+                                  ? String(currentVal)
+                                  : UNSET_SENTINEL
+                              }
+                              onValueChange={(raw) => {
+                                if (raw === UNSET_SENTINEL) {
+                                  updateFormField(key, undefined, true);
+                                } else {
+                                  updateFormField(key, raw === "true");
+                                }
+                              }}
+                              options={[
+                                { value: UNSET_SENTINEL, label: t("unset") },
+                                { value: "true", label: t("booleanTrue") },
+                                { value: "false", label: t("booleanFalse") },
+                              ]}
+                            />
+                          )
+                        ) : propType === "number" || propType === "integer" ? (
+                          <Input
+                            id={controlId}
+                            type="number"
+                            step={propType === "integer" ? "1" : "any"}
+                            value={
+                              typeof currentVal === "number"
+                                ? String(currentVal)
+                                : ""
+                            }
+                            placeholder={
+                              prop.default !== undefined
+                                ? String(prop.default)
+                                : undefined
+                            }
+                            onChange={(raw) => {
+                              if (!raw.trim()) {
+                                updateFormField(key, undefined, !isRequired);
+                                return;
+                              }
+                              const num = Number(raw);
+                              if (Number.isFinite(num)) {
+                                updateFormField(key, num);
+                              }
+                            }}
+                            className="font-mono text-xs"
+                          />
+                        ) : isComplex ? (
+                          <textarea
+                            id={controlId}
+                            value={
+                              complexDrafts[key] ??
+                              (currentVal !== undefined
+                                ? JSON.stringify(currentVal, null, 2)
+                                : "")
+                            }
+                            placeholder={propType === "array" ? "[]" : "{}"}
+                            spellCheck={false}
+                            rows={3}
+                            onChange={(event) => {
+                              const raw = event.target.value;
+                              setComplexDrafts((prev) => ({
+                                ...prev,
+                                [key]: raw,
+                              }));
+                              if (!raw.trim()) {
+                                updateFormField(key, undefined, !isRequired);
+                                return;
+                              }
+                              try {
+                                const parsed = JSON.parse(raw);
+                                updateFormField(key, parsed);
+                              } catch {
+                                /* Keep typing draft until JSON is valid. */
+                              }
+                            }}
+                            className="w-full resize-y rounded-lg border border-border bg-background p-2.5 font-mono text-xs leading-5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          />
+                        ) : (
+                          <Input
+                            id={controlId}
+                            type="text"
+                            value={
+                              typeof currentVal === "string"
+                                ? currentVal
+                                : currentVal !== undefined
+                                  ? JSON.stringify(currentVal)
+                                  : ""
+                            }
+                            placeholder={
+                              prop.default !== undefined
+                                ? String(prop.default)
+                                : undefined
+                            }
+                            onChange={(raw) => {
+                              if (!raw && !isRequired && prop.default !== "") {
+                                updateFormField(key, undefined, true);
+                              } else {
+                                updateFormField(key, raw);
+                              }
+                            }}
+                            className="font-mono text-xs"
+                          />
+                        )}
+
+                        {prop.description ? (
+                          <p className="text-[11px] leading-4 text-muted-foreground">
+                            {prop.description}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <textarea
+                  id={argumentsId}
+                  value={args}
+                  onChange={(e) => setArgs(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      if (!loading && selected) void run();
+                    }
+                  }}
+                  spellCheck={false}
+                  rows={Math.min(12, Math.max(5, args.split("\n").length))}
+                  className="max-h-[50dvh] min-h-32 w-full resize-y rounded-lg border border-border bg-muted/35 p-3 font-mono text-xs leading-6 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              )}
             </div>
 
-            <Button
-              type="button"
-              onClick={() => void run()}
-              disabled={loading || !selected}
-              variant="primary"
-              size="md"
-            >
-              {loading ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Play className="size-4" />
-              )}
-              {t("runTool")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                onClick={() => void run()}
+                disabled={loading || !selected}
+                variant="primary"
+                size="sm"
+              >
+                {loading ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Play className="size-3.5" />
+                )}
+                {loading ? t("runningTool") : t("runTool")}
+                {!loading && inputMode === "json" ? (
+                  <kbd className="ml-1 hidden rounded border border-primary-foreground/30 px-1 font-mono text-[10px] opacity-80 sm:inline">
+                    ⌘↵
+                  </kbd>
+                ) : null}
+              </Button>
+            </div>
 
             {error ? (
               <pre
@@ -592,14 +1054,25 @@ export function ToolPlayground({
             {result !== null ? (
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    {t("toolResult")}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      {t("toolResult")}
+                    </p>
+                    {log ? (
+                      <AnimatedBadge
+                        status="neutral"
+                        size="sm"
+                        showIcon={false}
+                      >
+                        {log.durationMs} ms
+                      </AnimatedBadge>
+                    ) : null}
+                  </div>
                   <CopyButton text={result} />
                 </div>
                 <pre
                   role="status"
-                  className="max-h-96 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground"
+                  className="max-h-96 overflow-auto rounded-xl border border-border bg-muted/45 p-3 font-mono text-xs leading-5 text-foreground"
                 >
                   {result}
                 </pre>
@@ -617,26 +1090,24 @@ export function ToolPlayground({
                       </>
                     ),
                     description: (
-                      <>
-                        <div className="mt-3 grid min-w-0 gap-4 xl:grid-cols-2">
-                          <div className="min-w-0">
-                            <p className="mb-1.5 text-xs font-medium text-muted-foreground">
-                              {t("request")}
-                            </p>
-                            <pre className="max-h-72 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
-                              {JSON.stringify(log.request, null, 2)}
-                            </pre>
-                          </div>
-                          <div className="min-w-0">
-                            <p className="mb-1.5 text-xs font-medium text-muted-foreground">
-                              {t("response")}
-                            </p>
-                            <pre className="max-h-72 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
-                              {JSON.stringify(log.response, null, 2)}
-                            </pre>
-                          </div>
+                      <div className="mt-3 grid min-w-0 gap-4 xl:grid-cols-2">
+                        <div className="min-w-0">
+                          <p className="mb-1.5 text-xs font-medium text-muted-foreground">
+                            {t("request")}
+                          </p>
+                          <pre className="max-h-72 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
+                            {JSON.stringify(log.request, null, 2)}
+                          </pre>
                         </div>
-                      </>
+                        <div className="min-w-0">
+                          <p className="mb-1.5 text-xs font-medium text-muted-foreground">
+                            {t("response")}
+                          </p>
+                          <pre className="max-h-72 overflow-auto rounded-xl bg-muted/55 p-3 font-mono text-xs leading-5 text-foreground">
+                            {JSON.stringify(log.response, null, 2)}
+                          </pre>
+                        </div>
+                      </div>
                     ),
                   },
                 ]}

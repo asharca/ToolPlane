@@ -1,9 +1,8 @@
 "use client";
-import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 
-import { ArrowDown, RefreshCw, Search } from "lucide-react";
+import { ArrowDown, RefreshCw, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
@@ -180,6 +179,15 @@ export function ContainerLogs({
       return true;
     });
   }, [levelFilter, parsedLines, query]);
+  const levelCounts = useMemo(() => {
+    let warn = 0;
+    let error = 0;
+    for (const item of parsedLines) {
+      if (item.level === "warn") warn += 1;
+      else if (item.level === "error") error += 1;
+    }
+    return { warn, error };
+  }, [parsedLines]);
   const visibleText = useMemo(
     () => visibleLines.map((item) => item.text).join("\n"),
     [visibleLines],
@@ -344,6 +352,19 @@ export function ContainerLogs({
           aria-label={t("searchRuntimeLogs")}
           placeholder={t("searchRuntimeLogs")}
           leftIcon={<Search className="size-4" />}
+          rightIcon={
+            query ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => changeQuery("")}
+                aria-label={t("clearSearch")}
+              >
+                <X className="size-3.5" />
+              </Button>
+            ) : undefined
+          }
           className="w-full sm:max-w-xs"
         />
         <Tabs
@@ -353,8 +374,22 @@ export function ContainerLogs({
         >
           <TabsList>
             <TabsTrigger value="all">{common("all")}</TabsTrigger>
-            <TabsTrigger value="warn">WARN</TabsTrigger>
-            <TabsTrigger value="error">ERROR</TabsTrigger>
+            <TabsTrigger value="warn">
+              WARN
+              {levelCounts.warn > 0 ? (
+                <span className="ml-1 tabular-nums text-muted-foreground">
+                  {levelCounts.warn}
+                </span>
+              ) : null}
+            </TabsTrigger>
+            <TabsTrigger value="error">
+              ERROR
+              {levelCounts.error > 0 ? (
+                <span className="ml-1 tabular-nums text-muted-foreground">
+                  {levelCounts.error}
+                </span>
+              ) : null}
+            </TabsTrigger>
           </TabsList>
         </Tabs>
         <Button
@@ -377,13 +412,14 @@ export function ContainerLogs({
             setFollowing(!following);
           }}
         >
+          {following && !isTerminalStatus(currentStatus) ? (
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
+            />
+          ) : null}
           {t("followLatestLogs")}
         </Button>
-        {following && !isTerminalStatus(currentStatus) ? (
-          <AnimatedBadge status="loading" size="sm">
-            {t("followLatestLogs")}
-          </AnimatedBadge>
-        ) : null}
         {visibleText ? (
           <CopyButton text={visibleText} label={t("copyVisibleLogs")} />
         ) : null}
@@ -405,7 +441,7 @@ export function ContainerLogs({
             followRef.current = atBottom;
             setFollowing(atBottom);
           }}
-          className="h-[28rem] max-h-[60dvh] min-h-48 overflow-auto rounded-lg border border-border bg-background p-3"
+          className="h-[min(36rem,calc(100dvh-20rem))] min-h-72 overflow-auto rounded-lg border border-border bg-background p-3"
         >
           {visibleLines.length > 0 ? (
             <div className="font-mono text-xs leading-relaxed">

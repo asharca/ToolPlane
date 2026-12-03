@@ -101,14 +101,20 @@ export function McpSamplingToggle({
           />
         </div>
 
-        <Alert variant="warning" className="p-3">
-          <AlertIcon />
-          <AlertContent>
-            <AlertDescription className="text-xs text-foreground">
-              {t("config.samplingQuotaWarning")}
-            </AlertDescription>
-          </AlertContent>
-        </Alert>
+        {enabled ? (
+          <Alert variant="warning" className="p-3">
+            <AlertIcon />
+            <AlertContent>
+              <AlertDescription className="text-xs text-foreground">
+                {t("config.samplingQuotaWarning")}
+              </AlertDescription>
+            </AlertContent>
+          </Alert>
+        ) : (
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t("config.samplingQuotaWarning")}
+          </p>
+        )}
 
         {!canManage ? (
           <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">

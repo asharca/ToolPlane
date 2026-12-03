@@ -4,13 +4,14 @@ import { Braces, Wrench } from "lucide-react";
 import type { McpToolDefinition } from "@/lib/process/mcp-tool-catalog";
 import { DashboardTable } from "@/components/dashboard/DashboardTable";
 
-type Labels = {
+export type McpToolCatalogLabels = {
   title: string;
   description: string;
   descriptionColumn?: string;
   count: string;
   instructions: string;
   inputSchema: string;
+  outputSchema?: string;
   schemaJson: string;
   parameter: string;
   type: string;
@@ -46,13 +47,173 @@ function formattedValue(value: unknown): string | null {
   return json === undefined ? String(value) : json;
 }
 
+export function McpToolParametersView({
+  tool,
+  labels,
+}: {
+  tool: McpToolDefinition;
+  labels: Pick<
+    McpToolCatalogLabels,
+    | "description"
+    | "descriptionColumn"
+    | "inputSchema"
+    | "outputSchema"
+    | "schemaJson"
+    | "parameter"
+    | "type"
+    | "required"
+    | "defaultValue"
+    | "noArguments"
+  >;
+}) {
+  const schema = object(tool.inputSchema) ?? {
+    type: "object",
+    properties: {},
+  };
+  const properties = object(schema.properties) ?? {};
+  const required = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter(
+          (value): value is string => typeof value === "string",
+        )
+      : [],
+  );
+  const outputSchema = object(tool.outputSchema);
+  const hasOutputSchema = Boolean(
+    outputSchema && Object.keys(outputSchema).length > 0,
+  );
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <div className="flex items-center gap-2">
+        <Braces className="size-4 text-muted-foreground" aria-hidden="true" />
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {labels.inputSchema}
+        </h3>
+      </div>
+
+      {Object.keys(properties).length ? (
+        <DashboardTable
+          minWidth="34rem"
+          adjustableColumns={false}
+          selectable={false}
+          ariaLabel={labels.inputSchema}
+          headers={[
+            { label: labels.parameter, width: "24%" },
+            { label: labels.type, width: "14%" },
+            { label: labels.required, width: "10%" },
+            {
+              label: labels.descriptionColumn ?? labels.description,
+              width: "36%",
+            },
+            { label: labels.defaultValue, width: "16%" },
+          ]}
+          rows={Object.entries(properties).map(([name, value]) => {
+            const property = object(value) ?? {};
+            return {
+              id: name,
+              cells: [
+                <code key="name" className="break-all font-mono text-xs">
+                  {name}
+                </code>,
+                <span key="type" className="font-mono text-xs">
+                  {schemaType(property)}
+                </span>,
+                required.has(name) ? (
+                  <AnimatedBadge
+                    key="required"
+                    status="warning"
+                    size="sm"
+                    showIcon={false}
+                  >
+                    {labels.required}
+                  </AnimatedBadge>
+                ) : (
+                  "—"
+                ),
+                <span
+                  key="description"
+                  className="text-xs text-muted-foreground"
+                  title={
+                    typeof property.description === "string"
+                      ? property.description
+                      : undefined
+                  }
+                >
+                  {typeof property.description === "string"
+                    ? property.description
+                    : "—"}
+                </span>,
+                <code
+                  key="default"
+                  className="font-mono text-xs"
+                  title={formattedValue(property.default) ?? undefined}
+                >
+                  {formattedValue(property.default) ?? "—"}
+                </code>,
+              ],
+            };
+          })}
+        />
+      ) : (
+        <p className="text-sm text-muted-foreground">{labels.noArguments}</p>
+      )}
+
+      <BouncyAccordion
+        items={[
+          {
+            id: "schema",
+            title: <>{labels.schemaJson}</>,
+            description: (
+              <pre
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the schema viewport.
+                tabIndex={0}
+                className="mt-2 max-h-[min(24rem,50dvh)] max-w-full overflow-auto overscroll-contain rounded-xl bg-background/70 p-3 font-mono text-xs leading-5 text-foreground"
+              >
+                {JSON.stringify(schema, null, 2)}
+              </pre>
+            ),
+          },
+          ...(hasOutputSchema && labels.outputSchema
+            ? [
+                {
+                  id: "output-schema",
+                  title: <>{labels.outputSchema}</>,
+                  description: (
+                    <pre
+                      // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the schema viewport.
+                      tabIndex={0}
+                      className="mt-2 max-h-[min(24rem,50dvh)] max-w-full overflow-auto overscroll-contain rounded-xl bg-background/70 p-3 font-mono text-xs leading-5 text-foreground"
+                    >
+                      {JSON.stringify(outputSchema, null, 2)}
+                    </pre>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </div>
+  );
+}
+
 export function McpToolCatalog({
   tools,
   labels,
+  standalone = false,
 }: {
   tools: McpToolDefinition[];
-  labels: Labels;
+  labels: McpToolCatalogLabels;
+  standalone?: boolean;
 }) {
+  if (standalone && tools.length === 1) {
+    return (
+      <section className="min-w-0 max-w-full rounded-xl border border-border bg-card p-4 sm:p-5">
+        <McpToolParametersView tool={tools[0]} labels={labels} />
+      </section>
+    );
+  }
+
   return (
     <section className="min-w-0 max-w-full overflow-hidden">
       <header className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
@@ -73,156 +234,44 @@ export function McpToolCatalog({
       </header>
 
       <div className="space-y-2 px-3 pb-3 sm:px-5 sm:pb-5">
-        {tools.map((tool, index) => {
-          const schema = object(tool.inputSchema) ?? {
-            type: "object",
-            properties: {},
-          };
-          const properties = object(schema.properties) ?? {};
-          const required = new Set(
-            Array.isArray(schema.required)
-              ? schema.required.filter(
-                  (value): value is string => typeof value === "string",
-                )
-              : [],
-          );
-
-          return (
-            <BouncyAccordion
-              key={tool.name}
-              defaultValue={index === 0 ? "details" : null}
-              items={[
-                {
-                  id: "details",
-                  title: (
-                    <>
-                      <span className="min-w-0 flex-1">
-                        <code className="break-all font-mono text-sm font-semibold text-foreground">
-                          {tool.name}
-                        </code>
-                        {"title" in tool &&
-                        typeof tool.title === "string" &&
-                        tool.title !== tool.name ? (
-                          <span className="ml-2 text-xs text-muted-foreground">
-                            {tool.title}
-                          </span>
-                        ) : null}
+        {tools.map((tool, index) => (
+          <BouncyAccordion
+            key={tool.name}
+            defaultValue={index === 0 ? "details" : null}
+            items={[
+              {
+                id: "details",
+                title: (
+                  <span className="min-w-0 flex-1">
+                    <code className="break-all font-mono text-sm font-semibold text-foreground">
+                      {tool.name}
+                    </code>
+                    {"title" in tool &&
+                    typeof tool.title === "string" &&
+                    tool.title !== tool.name ? (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {tool.title}
                       </span>
-                    </>
-                  ),
-                  description: (
-                    <>
-                      <div className="min-w-0 space-y-5 px-3 pb-4 sm:px-4 sm:pl-10">
-                        <section>
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                            {labels.instructions}
-                          </h3>
-                          <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-6 text-foreground">
-                            {tool.description?.trim() || labels.noDescription}
-                          </p>
-                        </section>
-
-                        <section>
-                          <div className="flex items-center gap-2">
-                            <Braces className="size-4 text-muted-foreground" />
-                            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                              {labels.inputSchema}
-                            </h3>
-                          </div>
-
-                          {Object.keys(properties).length ? (
-                            <DashboardTable
-                              className="mt-3"
-                              minWidth="36rem"
-                              ariaLabel={labels.inputSchema}
-                              headers={[
-                                { label: labels.parameter },
-                                { label: labels.type },
-                                { label: labels.required },
-                                {
-                                  label:
-                                    labels.descriptionColumn ??
-                                    labels.description,
-                                  width: "40%",
-                                },
-                                { label: labels.defaultValue },
-                              ]}
-                              rows={Object.entries(properties).map(
-                                ([name, value]) => {
-                                  const property = object(value) ?? {};
-                                  return {
-                                    id: name,
-                                    cells: [
-                                      <code key="name" className="font-mono">
-                                        {name}
-                                      </code>,
-                                      schemaType(property),
-                                      required.has(name)
-                                        ? labels.required
-                                        : "—",
-                                      <span
-                                        key="description"
-                                        title={
-                                          typeof property.description ===
-                                          "string"
-                                            ? property.description
-                                            : undefined
-                                        }
-                                      >
-                                        {typeof property.description ===
-                                        "string"
-                                          ? property.description
-                                          : "—"}
-                                      </span>,
-                                      <code
-                                        key="default"
-                                        title={
-                                          formattedValue(property.default) ??
-                                          undefined
-                                        }
-                                      >
-                                        {formattedValue(property.default) ??
-                                          "—"}
-                                      </code>,
-                                    ],
-                                  };
-                                },
-                              )}
-                            />
-                          ) : (
-                            <p className="mt-2 text-sm text-muted-foreground">
-                              {labels.noArguments}
-                            </p>
-                          )}
-
-                          <BouncyAccordion
-                            items={[
-                              {
-                                id: "schema",
-                                title: <>{labels.schemaJson}</>,
-                                description: (
-                                  <>
-                                    <pre
-                                      // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the schema viewport.
-                                      tabIndex={0}
-                                      className="mt-2 max-h-[min(24rem,50dvh)] max-w-full overflow-auto overscroll-contain rounded-xl bg-background/70 p-3 font-mono text-xs leading-5 text-foreground"
-                                    >
-                                      {JSON.stringify(schema, null, 2)}
-                                    </pre>
-                                  </>
-                                ),
-                              },
-                            ]}
-                          />
-                        </section>
-                      </div>
-                    </>
-                  ),
-                },
-              ]}
-            />
-          );
-        })}
+                    ) : null}
+                  </span>
+                ),
+                description: (
+                  <div className="min-w-0 space-y-5 px-3 pb-4 sm:px-4 sm:pl-10">
+                    <section>
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {labels.instructions}
+                      </h3>
+                      <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-6 text-foreground">
+                        {tool.description?.trim() || labels.noDescription}
+                      </p>
+                    </section>
+                    <McpToolParametersView tool={tool} labels={labels} />
+                  </div>
+                ),
+              },
+            ]}
+          />
+        ))}
       </div>
     </section>
   );

@@ -4,6 +4,7 @@ import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
+  Braces,
   Check,
   Eye,
   EyeOff,
@@ -75,6 +76,7 @@ export function McpConfigDocumentEditor({
   view: McpConfigView;
 }) {
   const t = useTranslations("console.mcp");
+  const common = useTranslations("common");
   const router = useRouter();
   const [document, setDocument] = useState(view.document);
   const [preview, setPreview] = useState<PreviewSuccess | null>(null);
@@ -181,6 +183,17 @@ export function McpConfigDocumentEditor({
     setError(null);
   }
 
+  function handleFormat() {
+    if (!view.canManage || busy) return;
+    try {
+      const parsed: unknown = JSON.parse(document);
+      setDocument(JSON.stringify(parsed, null, 2));
+      setError(null);
+    } catch {
+      setError(t("config.errors.invalidConfig"));
+    }
+  }
+
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
@@ -203,6 +216,11 @@ export function McpConfigDocumentEditor({
             {!view.canManage ? (
               <AnimatedBadge status="warning" size="sm" showIcon={false}>
                 {t("config.readOnlyBadge")}
+              </AnimatedBadge>
+            ) : null}
+            {dirty ? (
+              <AnimatedBadge status="warning" size="sm" showIcon={false}>
+                {common("modified")}
               </AnimatedBadge>
             ) : null}
           </div>
@@ -253,6 +271,14 @@ export function McpConfigDocumentEditor({
               setPreview(null);
               setError(null);
             }}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                event.preventDefault();
+                if (view.canManage && !busy && document.trim().length > 0) {
+                  handlePreview();
+                }
+              }
+            }}
             spellCheck={false}
             aria-label={t("config.documentTitle")}
             aria-invalid={Boolean(error)}
@@ -273,6 +299,18 @@ export function McpConfigDocumentEditor({
 
         {view.canManage ? (
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {document.trim().startsWith("{") ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={handleFormat}
+              >
+                <Braces className="size-3.5" />
+                {t("formatJson")}
+              </Button>
+            ) : null}
             {dirty || preview ? (
               <Button
                 type="button"
@@ -797,30 +835,17 @@ export function McpConfigVariablesPanel({
                     ) : null}
                   </div>
 
-                  {canManage ? (
-                    row.removed ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => updateRow(row.id, { removed: false })}
-                      >
-                        <Undo2 className="size-3.5" />
-                        {t("config.undoRemoveVariable")}
-                      </Button>
-                    ) : row.isNew || row.set ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={isPending}
-                        aria-label={t("config.removeVariable")}
-                        onClick={() => removeRow(row)}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    ) : null
+                  {canManage && row.removed ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => updateRow(row.id, { removed: false })}
+                    >
+                      <Undo2 className="size-3.5" />
+                      {t("config.undoRemoveVariable")}
+                    </Button>
                   ) : null}
                 </div>
 
@@ -839,12 +864,14 @@ export function McpConfigVariablesPanel({
                       disabled={isPending}
                       error={revealFailedId === row.id || undefined}
                       className="min-w-0 flex-1 font-mono text-xs"
+                      classNames={{ field: "h-9" }}
                     />
                     {row.set || row.value.length > 0 ? (
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
+                        className="h-9 shrink-0 px-2.5"
                         disabled={isPending || revealingId === row.id}
                         aria-pressed={row.visible}
                         aria-label={
@@ -861,6 +888,19 @@ export function McpConfigVariablesPanel({
                         ) : (
                           <Eye className="size-3.5" />
                         )}
+                      </Button>
+                    ) : null}
+                    {row.isNew || row.set ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="h-9 shrink-0 px-2.5"
+                        disabled={isPending}
+                        aria-label={t("config.removeVariable")}
+                        onClick={() => removeRow(row)}
+                      >
+                        <Trash2 className="size-3.5" />
                       </Button>
                     ) : null}
                   </div>

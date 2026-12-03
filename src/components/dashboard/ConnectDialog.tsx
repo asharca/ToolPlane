@@ -149,11 +149,13 @@ export function ConnectDialog({
   name,
   label,
   variant = "banner",
+  size = "md",
 }: {
   endpoint: string;
   name: string;
   label?: string;
   variant?: "banner" | "outline";
+  size?: "sm" | "md";
 }) {
   const t = useTranslations("console.common");
   const [open, setOpen] = useState(false);
@@ -175,7 +177,7 @@ export function ConnectDialog({
         <Button
           type="button"
           variant={variant === "banner" ? "primary" : "secondary"}
-          size="md"
+          size={size}
         >
           {variant === "banner" ? <ArrowRight className="size-3.5" /> : null}
           {label ?? t("connectWith")}
