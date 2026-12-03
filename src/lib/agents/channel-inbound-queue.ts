@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { appendAgentChannelLog } from "./channel-runtime-logs";
-import { runPersistedChannelCallback } from "./message-service";
 import { runtimeCanOperate } from "@/lib/runtime/ownership-state";
 import { logSystemEvent } from "@/lib/observability/system";
 import { queueRunningChannelMessages } from "./channel-message-queue";
@@ -17,13 +16,22 @@ type Handler = (
   payload: Prisma.JsonValue,
   dedupeKey: string,
 ) => Promise<unknown>;
-const MAX_DRAINS = 8;
-type Slots = { available: number; waiters: (() => void)[] };
+// Regular turns: per connection and process-wide. Approval decisions use their own
+// pool because a turn waiting for approval keeps holding its regular drain.
+const MAX_CONNECTION_DRAINS = 4;
+const MAX_REGULAR_DRAINS = 32;
+const MAX_APPROVAL_DRAINS = 4;
+type RegularDrains = {
+  running: number;
+  connections: Map<string, number>;
+  waiters: { connectionId: string; resolve: () => void }[];
+};
+type ApprovalDrains = { running: number; waiters: (() => void)[] };
 type InboundState = {
   handlers: Map<string, Handler>;
   active: Map<string, Promise<void>>;
-  regularDrains: Slots;
-  approvalDrains: Slots;
+  regularDrains: RegularDrains;
+  approvalDrains: ApprovalDrains;
   recovery?: Promise<void>;
   timer?: NodeJS.Timeout;
   lastRetention: number;
@@ -35,14 +43,60 @@ const globals = globalThis as typeof globalThis & {
 globals.__toolplaneInbound ??= {
   handlers: new Map(),
   active: new Map(),
-  // A waiting approval holds its normal drain. Reserve one slot for decisions.
-  regularDrains: { available: MAX_DRAINS - 1, waiters: [] },
-  approvalDrains: { available: 1, waiters: [] },
+  regularDrains: { running: 0, connections: new Map(), waiters: [] },
+  approvalDrains: { running: 0, waiters: [] },
   lastRetention: 0,
   abort: new AbortController(),
 };
 const inbound: InboundState = globals.__toolplaneInbound;
 const { handlers, active, regularDrains, approvalDrains } = inbound;
+
+/** Grants waiting regular drains in arrival order, skipping connections at their cap. */
+function grantRegularDrains() {
+  const { connections, waiters } = regularDrains;
+  for (
+    let index = 0;
+    index < waiters.length && regularDrains.running < MAX_REGULAR_DRAINS;
+  ) {
+    const waiter = waiters[index];
+    const running = connections.get(waiter.connectionId) ?? 0;
+    if (running >= MAX_CONNECTION_DRAINS) {
+      index++;
+      continue;
+    }
+    waiters.splice(index, 1);
+    connections.set(waiter.connectionId, running + 1);
+    regularDrains.running++;
+    waiter.resolve();
+  }
+}
+
+async function acquireDrain(connectionId: string, approval: boolean) {
+  if (approval) {
+    if (approvalDrains.running < MAX_APPROVAL_DRAINS) approvalDrains.running++;
+    else {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      approvalDrains.waiters.push(resolve);
+      await promise;
+    }
+    return () => {
+      const next = approvalDrains.waiters.shift();
+      if (next) next();
+      else approvalDrains.running--;
+    };
+  }
+  const { promise, resolve } = Promise.withResolvers<void>();
+  regularDrains.waiters.push({ connectionId, resolve });
+  grantRegularDrains();
+  await promise;
+  return () => {
+    const running = (regularDrains.connections.get(connectionId) ?? 1) - 1;
+    if (running) regularDrains.connections.set(connectionId, running);
+    else regularDrains.connections.delete(connectionId);
+    regularDrains.running--;
+    grantRegularDrains();
+  };
+}
 
 export function startChannelInboundRecovery() {
   if (inbound.abort.signal.aborted) inbound.abort = new AbortController();
@@ -86,7 +140,6 @@ export async function persistChannelInboundEvent(input: {
   workspaceId: string;
   dedupeKey: string;
   queueKey: string;
-  kind: "hosted" | "callback";
   payload: Prisma.InputJsonValue;
 }) {
   if (
@@ -115,10 +168,7 @@ export async function persistChannelInboundEvent(input: {
           : duplicate.payload;
       if (payload && typeof payload === "object" && !Array.isArray(payload))
         delete payload.result;
-      if (
-        duplicate.kind !== input.kind ||
-        !isDeepStrictEqual(payload, input.payload)
-      )
+      if (!isDeepStrictEqual(payload, input.payload))
         throw new ChannelInboundConflictError();
       return { event: duplicate, duplicate: true };
     }
@@ -165,21 +215,15 @@ export async function processChannelInboundQueue(
     return pending;
   }
   const operation = (async () => {
-    const slots =
-      queueKey === `approval:${connectionId}` ? approvalDrains : regularDrains;
-    if (slots.available) slots.available--;
-    else {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      slots.waiters.push(resolve);
-      await promise;
-    }
+    const release = await acquireDrain(
+      connectionId,
+      queueKey === `approval:${connectionId}`,
+    );
     try {
       await drain(connectionId, queueKey);
     } finally {
       active.delete(key);
-      const next = slots.waiters.shift();
-      if (next) next();
-      else slots.available++;
+      release();
     }
   })();
   active.set(key, operation);
@@ -202,19 +246,7 @@ async function drain(connectionId: string, queueKey: string) {
       (row.status === "processing" && row.leaseUntil && row.leaseUntil > now)
     )
       return;
-    const handler =
-      row.kind === "hosted"
-        ? handlers.get(connectionId)
-        : row.kind === "callback"
-          ? async (payload: Prisma.JsonValue, dedupeKey: string) => {
-              return runPersistedChannelCallback(
-                connectionId,
-                payload,
-                inbound.abort.signal,
-                dedupeKey,
-              );
-            }
-          : undefined;
+    const handler = handlers.get(connectionId);
     if (!handler) return;
     if (row.attempts >= MAX_ATTEMPTS) {
       await db.agentChannelInboundEvent.updateMany({
@@ -255,23 +287,12 @@ async function drain(connectionId: string, queueKey: string) {
     }, LEASE_MS / 3);
     timer.unref?.();
     try {
-      const result = await handler(row.payload, row.dedupeKey);
+      await handler(row.payload, row.dedupeKey);
       clearInterval(timer);
       await heartbeat;
       await db.agentChannelInboundEvent.updateMany({
         where: { id: row.id, status: "processing", leaseUntil: lease },
-        data: {
-          status: "done",
-          leaseUntil: null,
-          lastError: null,
-          ...(row.kind === "callback"
-            ? {
-                payload: JSON.parse(
-                  JSON.stringify({ ...(row.payload as object), result }),
-                ) as Prisma.InputJsonValue,
-              }
-            : {}),
-        },
+        data: { status: "done", leaseUntil: null, lastError: null },
       });
     } catch (error) {
       clearInterval(timer);
@@ -346,11 +367,11 @@ async function recover(connectionId?: string) {
       for (
         let index = 0;
         index < keys.length && !inbound.abort.signal.aborted;
-        index += MAX_DRAINS
+        index += MAX_REGULAR_DRAINS
       ) {
         await Promise.all(
           keys
-            .slice(index, index + MAX_DRAINS)
+            .slice(index, index + MAX_REGULAR_DRAINS)
             .map((key) =>
               processChannelInboundQueue(key.connectionId, key.queueKey),
             ),

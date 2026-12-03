@@ -183,12 +183,8 @@ beforeAll(async () => {
     data: {
       workspaceId,
       agentId,
-      sandboxId,
       platform: "weixin",
       name: "Test WeChat",
-      inboundTokenHash: `composer-${Date.now()}`,
-      inboundTokenPrefix: "test",
-      inboundTokenSecret: {},
     },
   });
   skillId = (

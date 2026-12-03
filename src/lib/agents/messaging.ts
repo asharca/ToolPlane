@@ -146,6 +146,20 @@ export function buildMessagingSessionKey(
   return parts.join(":");
 }
 
+/** Routing used by hosted channels before group and thread sessions; finds their earlier conversations. */
+export function legacyChannelSource(
+  source: NormalizedMessagingSource,
+): NormalizedMessagingSource {
+  return {
+    ...source,
+    chatType: "dm",
+    threadId:
+      source.platform === "feishu" && source.threadId
+        ? `thread:${source.threadId}`
+        : undefined,
+  };
+}
+
 export type ParsedMessagingSession = {
   platform: string;
   chatType: "dm" | "group" | "channel" | "thread";

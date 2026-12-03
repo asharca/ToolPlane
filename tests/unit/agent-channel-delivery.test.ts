@@ -11,10 +11,14 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(async () => ({ count: 1 })),
   admit: vi.fn(),
   persist: vi.fn(),
+  conversation: vi.fn(),
   attachments: vi.fn(),
   readAttachment: vi.fn(),
   payload: null as unknown,
-  handler: null as ((payload: unknown) => Promise<unknown>) | null,
+  dedupeKey: "",
+  handler: null as
+    | ((payload: unknown, dedupeKey: string) => Promise<unknown>)
+    | null,
   pending: new Set<Promise<unknown>>(),
 }));
 vi.mock("@/lib/runtime/ownership-state", () => ({
@@ -24,6 +28,7 @@ vi.mock("@/lib/runtime/ownership-state", () => ({
 vi.mock("@/lib/db", () => ({
   db: {
     workspaceAttachment: { findMany: mocks.attachments },
+    conversation: { findFirst: mocks.conversation },
     agentChannelConnection: {
       findFirst: mocks.connection,
       updateMany: mocks.update,
@@ -43,9 +48,6 @@ vi.mock(import("@/lib/attachments/storage"), async (importOriginal) => ({
 vi.mock("@/lib/agents/channel-connections", () => ({
   decryptChannelCredentials: () => ({}),
 }));
-vi.mock("@/lib/agents/platform-runner", () => ({
-  hostedRunnerSpec: () => ({}),
-}));
 vi.mock("@/lib/agents/platforms", () => ({
   getMessagingPlatform: () => ({ credentials: [] }),
   missingStartCredentialNames: () => [],
@@ -63,7 +65,7 @@ vi.mock("@/lib/agents/channel-inbound-queue", () => ({
   persistChannelInboundEvent: mocks.persist,
   registerChannelInboundHandler: (
     _connectionId: string,
-    handler: (payload: unknown) => Promise<unknown>,
+    handler: (payload: unknown, dedupeKey: string) => Promise<unknown>,
   ) => {
     mocks.handler = handler;
     return () => {
@@ -71,7 +73,9 @@ vi.mock("@/lib/agents/channel-inbound-queue", () => ({
     };
   },
   processChannelInboundQueue: async () => {
-    const operation = mocks.handler?.(mocks.payload).catch(() => {});
+    const operation = mocks
+      .handler?.(mocks.payload, mocks.dedupeKey)
+      .catch(() => {});
     if (!operation) return;
     mocks.pending.add(operation);
     try {
@@ -85,9 +89,6 @@ vi.mock("@/lib/agents/channel-inbound-queue", () => ({
   stopChannelInboundRecovery: async () => {
     await Promise.allSettled([...mocks.pending]);
   },
-}));
-vi.mock("@/lib/agents/channel-sandboxes", () => ({
-  getChannelSandbox: vi.fn(),
 }));
 vi.mock("@/lib/agents/channels/create-adapter", () => ({
   createChannelAdapter: mocks.createAdapter,
@@ -139,25 +140,28 @@ const drain = async () => {
   await setImmediate();
   await Promise.allSettled([...mocks.pending]);
 };
+const connectionRow = {
+  id: "channel",
+  workspaceId: "workspace",
+  agentId: "agent",
+  platform: "weixin",
+  credentials: {},
+  groupTrigger: "mention",
+  groupSessionsPerUser: true,
+  threadSessionsPerUser: false,
+};
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.admit.mockResolvedValue({ allowed: true, role: "user" });
   mocks.persist.mockImplementation(async (input) => {
     mocks.payload = input.payload;
+    mocks.dedupeKey = input.dedupeKey;
     return { event: { queueKey: input.queueKey }, duplicate: false };
   });
   adapter = new TestAdapter();
   mocks.createAdapter.mockResolvedValue(adapter);
-  mocks.connection.mockResolvedValue({
-    id: "channel",
-    workspaceId: "workspace",
-    agentId: "agent",
-    sandboxId: null,
-    platform: "weixin",
-    credentials: {},
-    groupSessionsPerUser: true,
-    threadSessionsPerUser: false,
-  });
+  mocks.connection.mockResolvedValue(connectionRow);
+  mocks.conversation.mockResolvedValue(null);
   mocks.run.mockResolvedValue({
     status: 200,
     body: { delivery: "message", message: "Actual reply", files: [] },
@@ -184,13 +188,12 @@ describe("channel upstream execution delivery", () => {
         connectionId: "channel",
         workspaceId: "workspace",
         dedupeKey: "message-1",
-        kind: "hosted",
+        queueKey: "channel:channel:msg:weixin:dm:chat",
       }),
     );
     expect(mocks.run).toHaveBeenCalledWith(
       expect.objectContaining({
-        inboundPersisted: true,
-        hostedIngress: true,
+        inboundDedupeKey: "message-1",
         rawBody: expect.objectContaining({
           source: expect.objectContaining({ chatType: "dm", userId: "sender" }),
         }),
@@ -199,6 +202,69 @@ describe("channel upstream execution delivery", () => {
     expect(mocks.persist.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.run.mock.invocationCallOrder[0],
     );
+  });
+
+  it("handles only group messages addressed to the bot under the mention trigger", async () => {
+    let sequence = 0;
+    const group = (extra: object = {}) =>
+      adapter.emit("message", {
+        chatId: "room",
+        chatType: "group",
+        userId: "sender",
+        userName: "Sender",
+        text: "hello",
+        messageId: `group-${++sequence}`,
+        ...extra,
+      });
+    group();
+    group({ chatType: "thread", threadId: "quiet" });
+    await drain();
+    expect(mocks.admit).not.toHaveBeenCalled();
+    expect(mocks.persist).not.toHaveBeenCalled();
+
+    group({ mentioned: true });
+    group({ text: "/approve abc123" });
+    adapter.emit("command", {
+      chatId: "room",
+      chatType: "group",
+      userId: "sender",
+      userName: "Sender",
+      command: "status",
+      messageId: "command-1",
+    });
+    mocks.conversation.mockResolvedValueOnce({ id: "conversation" });
+    group({ chatType: "thread", threadId: "active" });
+    await drain();
+    expect(mocks.persist).toHaveBeenCalledTimes(4);
+    expect(mocks.conversation).toHaveBeenLastCalledWith({
+      where: {
+        agentId: "agent",
+        OR: [
+          {
+            runtimeSessionKey: "channel:channel:msg:weixin:thread:room:active",
+          },
+          {
+            runtimeSessionKey: {
+              startsWith: "channel:channel:msg:weixin:thread:room:active:",
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+
+    mocks.persist.mockClear();
+    mocks.connection.mockResolvedValue({
+      ...connectionRow,
+      groupTrigger: "off",
+    });
+    group({ mentioned: true });
+    incoming();
+    await drain();
+    expect(mocks.persist).toHaveBeenCalledTimes(1);
+    expect(mocks.persist.mock.calls[0]?.[0]).toMatchObject({
+      dedupeKey: "message-1",
+    });
   });
 
   it("delivers an admission reply without persisting or executing the rejected sender", async () => {
@@ -386,9 +452,24 @@ describe("channel upstream execution delivery", () => {
             filename: file.filename,
             size: file.size,
           },
+          expect.objectContaining({ replyToMessageId: "message-1" }),
         ],
       ]);
       expect(adapter.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the linked summary when the platform rejects the upload", async () => {
+      adapter.supportsFileDelivery = true;
+      adapter.sendFile.mockRejectedValueOnce(
+        new Error("Discord API error: HTTP 413"),
+      );
+      mocks.run.mockResolvedValueOnce({ status: 200, body });
+      incoming();
+      await drain();
+      expect(adapter.sendFile).toHaveBeenCalledTimes(1);
+      expect(adapter.sendMessage.mock.calls.map(([, text]) => text)).toEqual([
+        `已生成 1 个文件：report.pdf\n在 ToolPlane 中查看（需登录）：${detailUrl}`,
+      ]);
     });
 
     it("sends one linked summary after the reply for a non-native transport", async () => {

@@ -193,3 +193,103 @@ describe("Discord streamed replies", () => {
     for (let i = 0; i < 700; i++) expect(shown).toContain(`line-${i}`);
   });
 });
+
+describe("Discord file delivery", () => {
+  const file = {
+    data: Buffer.from("report").toString("base64"),
+    media_type: "application/pdf",
+    filename: "report.pdf",
+    size: 6,
+  };
+
+  it("uploads to the channel, or through the interaction webhook for slash-command replies", async () => {
+    const { adapter, receive } = setup();
+    const uploads: Array<{
+      method: string;
+      path: string;
+      auth: boolean;
+      payload: unknown;
+      name: string;
+      text: string;
+    }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init: RequestInit) => {
+        if (input.endsWith("/callback"))
+          return new Response(null, { status: 204 });
+        if (init.body instanceof FormData) {
+          const headers = new Headers(init.headers);
+          expect(headers.get("content-type")).toBeNull();
+          const upload = init.body.get("files[0]");
+          if (!(upload instanceof File)) throw new Error("Missing upload");
+          uploads.push({
+            method: String(init.method),
+            path: new URL(input).pathname,
+            auth: headers.has("authorization"),
+            payload: JSON.parse(String(init.body.get("payload_json"))),
+            name: upload.name,
+            text: await upload.text(),
+          });
+        }
+        return Response.json({ id: "reply" });
+      }),
+    );
+    await adapter.sendFile("channel:42", file, { replyToMessageId: "message" });
+    await receive("one", "status");
+    await adapter.sendMessage("channel:42", "Done", {
+      replyToMessageId: "one",
+    });
+    await adapter.sendFile("channel:42", file, { replyToMessageId: "one" });
+    // A file-only reply fills the deferred response instead of leaving it pending.
+    await receive("two", "status");
+    await adapter.sendFile("channel:42", file, { replyToMessageId: "two" });
+    await adapter.sendPendingReply("channel:42", "Ignored", {
+      replyToMessageId: "two",
+    });
+    await expect(
+      adapter.sendFile("channel:other", file, { replyToMessageId: "one" }),
+    ).rejects.toThrow(/channel mismatch/);
+    const payload = { attachments: [{ id: 0, filename: "report.pdf" }] };
+    const upload = { payload, name: "report.pdf", text: "report" };
+    expect(uploads).toEqual([
+      {
+        method: "POST",
+        path: "/api/v10/channels/42/messages",
+        auth: true,
+        ...upload,
+      },
+      {
+        method: "POST",
+        path: "/api/v10/webhooks/app/secret-one",
+        auth: false,
+        ...upload,
+      },
+      {
+        method: "PATCH",
+        path: "/api/v10/webhooks/app/secret-two/messages/@original",
+        auth: false,
+        ...upload,
+      },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it("rejects an oversized upload without leaking the interaction token", async () => {
+    const { adapter, receive } = setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) =>
+        input.endsWith("/callback")
+          ? new Response(null, { status: 204 })
+          : new Response("secret-one", { status: 413 }),
+      ),
+    );
+    await receive("one", "status");
+    const failure = adapter.sendFile("channel:42", file, {
+      replyToMessageId: "one",
+    });
+    await expect(failure).rejects.toThrow(/HTTP 413/);
+    await expect(failure).rejects.not.toThrow(/secret-one/);
+    await adapter.disconnect();
+  });
+});

@@ -12,7 +12,6 @@ import { randomUUID } from "node:crypto";
 import { TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { encryptSecretText } from "@/lib/security/secrets";
 import {
   runAgentChannelMessage,
   type AgentMessageResult,
@@ -31,8 +30,6 @@ import {
   registerChannelInboundHandler,
   processChannelInboundQueue,
 } from "@/lib/agents/channel-inbound-queue";
-import { POST as channelCallback } from "@/app/api/v1/agent-channels/[connectionId]/events/route";
-import { hashAgentChannelToken } from "@/lib/agents/channel-token";
 
 let workspaceId: string;
 let foreignWorkspaceId: string;
@@ -123,23 +120,18 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  const id = randomUUID();
   connectionId = (
     await db.agentChannelConnection.create({
       data: {
         workspaceId,
         agentId,
         platform: "telegram",
-        name: "Sessions",
-        status: "waiting_callback",
-        senderPolicyVersion: 2,
+        name: `Sessions ${randomUUID()}`,
+        status: "running",
         openToAll: true,
         adminUserIds: ["admin"],
         a2aActorId: userId,
         credentials: {},
-        inboundTokenHash: id,
-        inboundTokenPrefix: id.slice(0, 12),
-        inboundTokenSecret: encryptSecretText(id),
         groupSessionsPerUser: true,
       },
     })
@@ -160,13 +152,11 @@ async function command(
   message: string,
   sender = "admin",
   chatType: "dm" | "group" = "dm",
-  hostedIngress = false,
 ) {
   const result = await runAgentChannelMessage({
     workspaceId,
     agentId,
     connectionId,
-    hostedIngress,
     rawBody: {
       message,
       source: {
@@ -185,6 +175,38 @@ async function command(
 async function conversation(id: string) {
   return db.conversation.findFirstOrThrow({
     where: { id, agentId, agent: { workspaceId } },
+  });
+}
+
+/** Runs persisted hosted events the way the channel runtime does, minus the transport. */
+function handleHostedEvents() {
+  return registerChannelInboundHandler(connectionId, async (payload, key) => {
+    const { event } = z
+      .object({
+        event: z.object({
+          text: z.string(),
+          chatId: z.string(),
+          userId: z.string(),
+          messageId: z.string(),
+        }),
+      })
+      .parse(payload);
+    return runAgentChannelMessage({
+      workspaceId,
+      agentId,
+      connectionId,
+      inboundDedupeKey: key,
+      rawBody: {
+        message: event.text,
+        source: {
+          platform: "telegram",
+          chatType: "dm",
+          chatId: event.chatId,
+          userId: event.userId,
+          messageId: event.messageId,
+        },
+      },
+    });
   });
 }
 
@@ -350,8 +372,6 @@ describe("durable channel sessions", () => {
         agentId,
         connectionId,
         inboundFiles,
-        hostedIngress: true,
-        inboundPersisted: true,
         rawBody: {
           message: "Prepare the reports",
           source: {
@@ -492,135 +512,69 @@ describe("durable channel sessions", () => {
     }
   }, 30_000); // Multiple real Docker-backed transfers, not a text-only turn.
 
-  it("uses a stable hash when ingress has no platform message ID", async () => {
-    const rawBody = {
-      message: "/new now",
-      source: {
-        platform: "telegram",
-        chatId: "hash-chat",
-        chatType: "dm",
-        userId: "admin",
-      },
-    };
-    const first = await runAgentChannelMessage({
-      workspaceId,
-      agentId,
-      connectionId,
-      rawBody,
-    });
-    const duplicate = await runAgentChannelMessage({
-      workspaceId,
-      agentId,
-      connectionId,
-      rawBody,
-    });
-    expect(duplicate.body).toEqual(first.body);
-    expect(
-      await db.agentChannelInboundEvent.count({ where: { connectionId } }),
-    ).toBe(1);
-    expect(
-      await db.conversation.count({
-        where: {
-          agentId,
-          runtimeSessionKey: `channel:${connectionId}:msg:telegram:dm:hash-chat`,
-        },
-      }),
-    ).toBe(1);
-  });
-
-  it("does not conflate Telegram message IDs from different chats", async () => {
-    for (const chatId of ["telegram-a", "telegram-b"]) {
-      const result = await runAgentChannelMessage({
-        workspaceId,
-        agentId,
-        connectionId,
-        rawBody: {
-          message: "/new now",
-          source: {
-            platform: "telegram",
-            chatId,
-            chatType: "dm",
-            userId: "admin",
-            messageId: "1",
-          },
-        },
-      });
-      expect(result.status).toBe(200);
-    }
-    expect(
-      await db.agentChannelInboundEvent.count({ where: { connectionId } }),
-    ).toBe(2);
-    expect(
-      await db.conversation.count({
-        where: {
-          agentId,
-          runtimeSessionKey: { startsWith: `channel:${connectionId}:` },
-        },
-      }),
-    ).toBe(2);
-  });
-
   it("recovers an expired processing lease once and ignores platform redelivery", async () => {
-    const body = {
-      message: "/new now",
-      source: {
-        platform: "telegram",
+    const queueKey = `channel:${connectionId}:msg:telegram:dm:chat`;
+    const payload = {
+      event: {
+        text: "/new now",
         chatId: "chat",
-        chatType: "dm",
         userId: "admin",
         messageId: "recover-message",
       },
+      agentId,
     };
-    const queueKey = `channel:${connectionId}:msg:telegram:dm:chat`;
-    const saved = await persistChannelInboundEvent({
-      connectionId,
-      workspaceId,
-      queueKey,
-      dedupeKey: "recover-message",
-      kind: "callback",
-      payload: { body, workspaceId, agentId, sandboxId: null },
-    });
-    await db.agentChannelInboundEvent.update({
-      where: { id: saved.event.id },
-      data: {
-        status: "processing",
-        attempts: 1,
-        leaseUntil: new Date(Date.now() - 1000),
-      },
-    });
-    await recoverChannelInboundEvents(connectionId);
-    const completed = await db.agentChannelInboundEvent.findUniqueOrThrow({
-      where: { id: saved.event.id },
-    });
-    expect(completed.status).toBe("done");
-    expect(completed.attempts).toBe(2);
-    expect(
-      await db.conversation.count({
-        where: { agentId, runtimeSessionKey: queueKey },
-      }),
-    ).toBe(1);
-    const duplicate = await persistChannelInboundEvent({
-      connectionId,
-      workspaceId,
-      queueKey,
-      dedupeKey: "recover-message",
-      kind: "callback",
-      payload: { body, workspaceId, agentId, sandboxId: null },
-    });
-    expect(duplicate.duplicate).toBe(true);
-    await recoverChannelInboundEvents(connectionId);
-    expect(
-      await db.conversation.count({
-        where: { agentId, runtimeSessionKey: queueKey },
-      }),
-    ).toBe(1);
-    expect(
-      (
-        await db.agentChannelInboundEvent.findUniqueOrThrow({
-          where: { id: saved.event.id },
-        })
-      ).attempts,
-    ).toBe(2);
+    const unregister = handleHostedEvents();
+    try {
+      const saved = await persistChannelInboundEvent({
+        connectionId,
+        workspaceId,
+        queueKey,
+        dedupeKey: "recover-message",
+        payload,
+      });
+      await db.agentChannelInboundEvent.update({
+        where: { id: saved.event.id },
+        data: {
+          status: "processing",
+          attempts: 1,
+          leaseUntil: new Date(Date.now() - 1000),
+        },
+      });
+      await recoverChannelInboundEvents(connectionId);
+      const completed = await db.agentChannelInboundEvent.findUniqueOrThrow({
+        where: { id: saved.event.id },
+      });
+      expect(completed.status).toBe("done");
+      expect(completed.attempts).toBe(2);
+      expect(
+        await db.conversation.count({
+          where: { agentId, runtimeSessionKey: queueKey },
+        }),
+      ).toBe(1);
+      const duplicate = await persistChannelInboundEvent({
+        connectionId,
+        workspaceId,
+        queueKey,
+        dedupeKey: "recover-message",
+        payload,
+      });
+      expect(duplicate.duplicate).toBe(true);
+      await recoverChannelInboundEvents(connectionId);
+      expect(
+        await db.conversation.count({
+          where: { agentId, runtimeSessionKey: queueKey },
+        }),
+      ).toBe(1);
+      expect(
+        (
+          await db.agentChannelInboundEvent.findUniqueOrThrow({
+            where: { id: saved.event.id },
+          })
+        ).attempts,
+      ).toBe(2);
+    } finally {
+      unregister();
+    }
   });
 
   it("retries hosted command delivery without repeating new or shifting resume selection", async () => {
@@ -645,9 +599,7 @@ describe("durable channel sessions", () => {
           workspaceId,
           agentId,
           connectionId,
-          inboundPersisted: true,
           inboundDedupeKey: dedupeKey,
-          hostedIngress: true,
           rawBody: {
             message: saved.event.text,
             source: {
@@ -681,11 +633,9 @@ describe("durable channel sessions", () => {
           connectionId,
           queueKey,
           dedupeKey: `chat:${messageId}`,
-          kind: "hosted",
           payload: {
             event: { text, chatId: "chat", userId: "admin", messageId },
             agentId,
-            sandboxId: null,
           },
         });
         await processChannelInboundQueue(connectionId, queueKey);
@@ -718,104 +668,6 @@ describe("durable channel sessions", () => {
     }
   });
 
-  it("continues exact pre-redesign callback keys for Telegram topics, Discord DMs and Slack roots/replies", async () => {
-    const cases = [
-      {
-        platform: "telegram",
-        key: "msg:telegram:group:topic-chat:42",
-        body: {
-          message: {
-            text: "/status",
-            message_id: 1,
-            message_thread_id: 42,
-            chat: { id: "topic-chat", type: "supergroup" },
-            from: { id: "admin" },
-          },
-        },
-      },
-      {
-        platform: "discord",
-        key: "msg:discord:channel:dm-chat:admin",
-        body: {
-          content: "/status",
-          id: "discord-message",
-          channel_id: "dm-chat",
-          author: { id: "admin" },
-        },
-      },
-      {
-        platform: "slack",
-        key: "msg:slack:channel:root-chat:100.001",
-        body: {
-          event: {
-            text: "/status",
-            ts: "100.001",
-            channel: "root-chat",
-            channel_type: "channel",
-            user: "admin",
-          },
-        },
-      },
-      {
-        platform: "slack",
-        key: "msg:slack:channel:reply-chat:100.001",
-        body: {
-          event: {
-            text: "/status",
-            ts: "100.002",
-            thread_ts: "100.001",
-            channel: "reply-chat",
-            channel_type: "channel",
-            user: "admin",
-          },
-        },
-      },
-    ];
-    const token = randomUUID();
-    for (const fixture of cases) {
-      await db.agentChannelConnection.update({
-        where: { id: connectionId },
-        data: {
-          platform: fixture.platform,
-          inboundTokenHash: hashAgentChannelToken(token),
-        },
-      });
-      const key = `channel:${connectionId}:${fixture.key}`;
-      const legacy = await createConversation(
-        workspaceId,
-        agentId,
-        "Existing callback conversation",
-        { runtimeSessionKey: key },
-      );
-      if (!legacy) throw new Error("Legacy callback fixture not created");
-      const response = await channelCallback(
-        new Request("http://localhost/events", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(fixture.body),
-        }),
-        { params: Promise.resolve({ connectionId }) },
-      );
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        conversationId: legacy.id,
-        sessionKey: key,
-      });
-      expect((await conversation(legacy.id)).runtimeSessionKey).toBe(key);
-      expect(
-        await db.conversation.count({
-          where: {
-            agentId,
-            runtimeSessionKey: { startsWith: `channel:${connectionId}:` },
-          },
-        }),
-      ).toBe(cases.indexOf(fixture) + 1);
-    }
-  });
-
   it("honors group per-user routing and continues a hosted legacy dm key without rekeying", async () => {
     const first = await command("/new now", "one", "group");
     const second = await command("/new now", "two", "group");
@@ -842,9 +694,9 @@ describe("durable channel sessions", () => {
       { runtimeSessionKey: legacyKey },
     );
     if (!legacy) throw new Error("Legacy fixture not created");
-    expect(
-      (await command("/status", "one", "group", true)).conversationId,
-    ).toBe(legacy.id);
+    expect((await command("/status", "one", "group")).conversationId).toBe(
+      legacy.id,
+    );
     expect((await conversation(legacy.id)).runtimeSessionKey).toBe(legacyKey);
   });
 });

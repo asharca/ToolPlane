@@ -48,7 +48,6 @@ import {
 import {
   createAgentChannelConnection,
   deleteAgentChannelConnection,
-  findAgentChannelByInboundToken,
   listAgentChannelConnections,
   updateAgentChannelConnectionCredentials,
 } from "@/lib/agents/channel-connections";
@@ -1566,7 +1565,7 @@ describe("agents mutations", () => {
     await db.workspace.delete({ where: { id: other.id } });
   });
 
-  it("creates encrypted platform-owned channel connections", async () => {
+  it("creates encrypted channel connections and removes them with their Agent", async () => {
     const a = await createAgent(workspaceId, "Channels", { runtime: "pi-sdk" });
     const result = await createAgentChannelConnection({
       workspaceId,
@@ -1581,54 +1580,43 @@ describe("agents mutations", () => {
     expect(result.error).toBeUndefined();
     const connection = assertDefined(result.connection);
     expect(connection.platform).toBe("telegram");
-    expect(connection.inboundToken).toMatch(/^tpchan_/);
-    expect(connection.credentialNames).toEqual([
-      "TELEGRAM_ALLOWED_USERS",
-      "TELEGRAM_BOT_TOKEN",
-    ]);
+    expect(connection.credentialNames).toEqual(["TELEGRAM_BOT_TOKEN"]);
 
     const raw = await db.agentChannelConnection.findUnique({
       where: { id: connection.id },
     });
     expect(JSON.stringify(raw?.credentials)).not.toContain("123:abc");
-
-    const byToken = await findAgentChannelByInboundToken(
-      connection.id,
-      connection.inboundToken,
-    );
-    expect(byToken?.id).toBe(connection.id);
     expect(await listAgentChannelConnections(workspaceId, a.id)).toHaveLength(
       1,
     );
 
-    await deleteAgentChannelConnection(workspaceId, connection.id);
-    expect(await listAgentChannelConnections(workspaceId, a.id)).toHaveLength(
-      0,
-    );
+    await deleteAgent(workspaceId, a.id);
+    expect(
+      await db.agentChannelConnection.count({ where: { id: connection.id } }),
+    ).toBe(0);
   });
 
   it("creates QR setup channels before scan-returned credentials exist", async () => {
-    const a = await createAgent(workspaceId, "WeCom QR", { runtime: "pi-sdk" });
+    const a = await createAgent(workspaceId, "Weixin QR", {
+      runtime: "pi-sdk",
+    });
     const result = await createAgentChannelConnection({
       workspaceId,
       agentId: a.id,
-      platform: "wecom",
-      name: "WeCom setup",
+      platform: "weixin",
+      name: "Weixin setup",
       credentials: {},
     });
 
     expect(result.error).toBeUndefined();
     expect(result.connection?.status).toBe("setup_required");
-    expect(result.connection?.missingStartCredentialNames).toEqual(
-      expect.arrayContaining(["WECOM_BOT_ID", "WECOM_SECRET"]),
-    );
 
     const updated = await updateAgentChannelConnectionCredentials({
       workspaceId,
       connectionId: assertDefined(result.connection).id,
       credentials: {
-        WECOM_BOT_ID: "bot-id",
-        WECOM_SECRET: "secret",
+        WEIXIN_ACCOUNT_ID: "account",
+        WEIXIN_TOKEN: "token",
       },
     });
 
@@ -1640,75 +1628,6 @@ describe("agents mutations", () => {
       workspaceId,
       assertDefined(result.connection).id,
     );
-  });
-
-  it("requests WeCom QR and saves scan-returned credentials", async () => {
-    const a = await createAgent(workspaceId, "WeCom active QR", {
-      runtime: "pi-sdk",
-    });
-    const result = await createAgentChannelConnection({
-      workspaceId,
-      agentId: a.id,
-      platform: "wecom",
-      name: "WeCom active setup",
-      credentials: {},
-    });
-    const connectionId = assertDefined(result.connection).id;
-
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes("/generate")) {
-        return new Response(
-          JSON.stringify({
-            data: {
-              scode: "scode-1",
-              auth_url: "https://work.weixin.qq.com/auth/qr",
-            },
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.includes("/query_result")) {
-        return new Response(
-          JSON.stringify({
-            data: {
-              status: "success",
-              bot_info: { botid: "bot-id", secret: "secret" },
-            },
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response("{}", { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const requested = await requestAgentChannelPairing(
-      workspaceId,
-      connectionId,
-    );
-    expect(requested.error).toBeUndefined();
-    expect(requested.pairing?.qrPayload).toBe(
-      "https://work.weixin.qq.com/auth/qr",
-    );
-
-    const afterRequest = await listAgentChannelConnections(workspaceId, a.id);
-    expect(afterRequest[0].pairing?.status).toBe("waiting");
-    expect(afterRequest[0].pairing?.providerSessionId).toBe("scode-1");
-
-    const checked = await checkAgentChannelPairing(workspaceId, connectionId);
-    expect(checked.error).toBeUndefined();
-
-    const afterCheck = await listAgentChannelConnections(workspaceId, a.id);
-    expect(afterCheck[0].status).toBe("stopped");
-    expect(afterCheck[0].pairing?.status).toBe("ready");
-    expect(afterCheck[0].missingStartCredentialNames).toEqual([]);
-
-    const raw = await db.agentChannelConnection.findUnique({
-      where: { id: connectionId },
-    });
-    expect(JSON.stringify(raw?.credentials)).not.toContain("secret");
-
-    await deleteAgentChannelConnection(workspaceId, connectionId);
   });
 
   it("requests Weixin QR and saves confirmed login credentials", async () => {
@@ -1774,7 +1693,6 @@ describe("agents mutations", () => {
     expect(afterCheck[0].status).toBe("stopped");
     expect(afterCheck[0].pairing?.status).toBe("ready");
     expect(afterCheck[0].missingStartCredentialNames).toEqual([]);
-    expect(afterCheck[0].runnerSupported).toBe(true);
     expect(afterCheck[0].credentialNames).toEqual([
       "WEIXIN_ACCOUNT_ID",
       "WEIXIN_BASE_URL",
@@ -1785,102 +1703,6 @@ describe("agents mutations", () => {
       where: { id: connectionId },
     });
     expect(JSON.stringify(raw?.credentials)).not.toContain("wx-token-1");
-
-    await deleteAgentChannelConnection(workspaceId, connectionId);
-  });
-
-  it("requests DingTalk device QR and saves registered credentials", async () => {
-    const a = await createAgent(workspaceId, "DingTalk active QR", {
-      runtime: "pi-sdk",
-    });
-    const result = await createAgentChannelConnection({
-      workspaceId,
-      agentId: a.id,
-      platform: "dingtalk",
-      name: "DingTalk active setup",
-      credentials: {},
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.connection?.status).toBe("setup_required");
-    const connectionId = assertDefined(result.connection).id;
-
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}")) as Record<
-        string,
-        unknown
-      >;
-      if (url.endsWith("/app/registration/init")) {
-        expect(body.source).toBe("openClaw");
-        return new Response(
-          JSON.stringify({
-            errcode: 0,
-            nonce: "nonce-1",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/app/registration/begin")) {
-        expect(body.nonce).toBe("nonce-1");
-        return new Response(
-          JSON.stringify({
-            errcode: 0,
-            device_code: "device-1",
-            verification_uri_complete:
-              "https://oapi.dingtalk.com/device/verify?code=1",
-            expires_in: 7200,
-            interval: 3,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/app/registration/poll")) {
-        expect(body.device_code).toBe("device-1");
-        return new Response(
-          JSON.stringify({
-            errcode: 0,
-            status: "SUCCESS",
-            client_id: "ding-client-id",
-            client_secret: "ding-client-secret",
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response("{}", { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const requested = await requestAgentChannelPairing(
-      workspaceId,
-      connectionId,
-    );
-    expect(requested.error).toBeUndefined();
-    expect(requested.pairing?.provider).toBe("dingtalk_device_qr");
-    expect(requested.pairing?.qrPayload).toBe(
-      "https://oapi.dingtalk.com/device/verify?code=1",
-    );
-
-    const afterRequest = await listAgentChannelConnections(workspaceId, a.id);
-    expect(afterRequest[0].pairing?.status).toBe("waiting");
-    expect(afterRequest[0].pairing?.providerSessionId).toBe("device-1");
-
-    const checked = await checkAgentChannelPairing(workspaceId, connectionId);
-    expect(checked.error).toBeUndefined();
-
-    const afterCheck = await listAgentChannelConnections(workspaceId, a.id);
-    expect(afterCheck[0].status).toBe("stopped");
-    expect(afterCheck[0].pairing?.status).toBe("ready");
-    expect(afterCheck[0].missingStartCredentialNames).toEqual([]);
-    expect(afterCheck[0].credentialNames).toEqual([
-      "DINGTALK_CLIENT_ID",
-      "DINGTALK_CLIENT_SECRET",
-    ]);
-
-    const raw = await db.agentChannelConnection.findUnique({
-      where: { id: connectionId },
-    });
-    expect(JSON.stringify(raw?.credentials)).not.toContain(
-      "ding-client-secret",
-    );
 
     await deleteAgentChannelConnection(workspaceId, connectionId);
   });

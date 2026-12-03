@@ -7,7 +7,6 @@ import type {
 import { DiscordAdapter } from "@/lib/agents/channels/adapters/discord/DiscordAdapter";
 import { SlackAdapter } from "@/lib/agents/channels/adapters/slack/SlackAdapter";
 import { TelegramAdapter } from "@/lib/agents/channels/adapters/telegram/TelegramAdapter";
-import { normalizePlatformMessageBody } from "@/lib/agents/platforms";
 
 // Native channel execution rejects inbound events without a stable platform message ID.
 type Inbound = ChannelMessageEvent | ChannelCommandEvent;
@@ -36,7 +35,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("channel adapters carry platform message IDs", () => {
+describe("channel adapters carry platform message IDs and mention flags", () => {
   it("Discord messages, text commands and slash interactions", async () => {
     vi.stubGlobal(
       "fetch",
@@ -89,6 +88,25 @@ describe("channel adapters carry platform message IDs", () => {
       "thread",
     ]);
     expect(events[4].threadId).toBe("42");
+    Reflect.set(adapter, "botUserId", "999");
+    await dispatch("MESSAGE_CREATE", {
+      ...message("1006", "<@999> hi"),
+      mentions: [{ id: "999" }],
+    });
+    await dispatch("MESSAGE_CREATE", {
+      ...message("1007", "thanks"),
+      referenced_message: { author: { id: "999" } },
+    });
+    await dispatch("MESSAGE_CREATE", message("1008", "chatter"));
+    expect(
+      events
+        .slice(5)
+        .map((event) => [event.mentioned, "text" in event && event.text]),
+    ).toEqual([
+      [true, "hi"],
+      [true, "thanks"],
+      [false, "chatter"],
+    ]);
   });
 
   it("Slack messages, text commands and slash commands", async () => {
@@ -159,6 +177,33 @@ describe("channel adapters carry platform message IDs", () => {
       { chatType: "dm", threadId: undefined },
       { chatType: "channel", threadId: undefined },
       { chatType: "thread", threadId: "2" },
+    ]);
+    Reflect.set(adapter, "botUserId", "UBOT");
+    await receive(event("4", "<@UBOT> hello"));
+    await receive({
+      ...contextEvent("5", "channel", "4"),
+      payload: {
+        event: {
+          type: "message",
+          channel: "C1",
+          user: "U1",
+          text: "follow-up",
+          ts: "5",
+          channel_type: "channel",
+          thread_ts: "4",
+          parent_user_id: "UBOT",
+        },
+      },
+    });
+    await receive(contextEvent("6", "channel"));
+    expect(
+      events
+        .slice(6)
+        .map((item) => [item.mentioned, "text" in item && item.text]),
+    ).toEqual([
+      [true, "hello"],
+      [true, "follow-up"],
+      [false, "context"],
     ]);
   });
 
@@ -240,36 +285,40 @@ describe("channel adapters carry platform message IDs", () => {
       { chatType: "group", threadId: undefined },
       { chatType: "thread", threadId: "7" },
     ]);
+    const group = (id: number, text: string, extra: object = {}) =>
+      bot.handleUpdate({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: 0,
+          chat: { id: -9, type: "group", title: "Group" },
+          from: { id: 5, is_bot: false, first_name: "user" },
+          text,
+          ...extra,
+        },
+      });
+    await group(35, "@tp_bot summarize", {
+      entities: [{ type: "mention", offset: 0, length: 7 }],
+    });
+    await group(36, "and this", {
+      reply_to_message: {
+        message_id: 30,
+        date: 0,
+        chat: { id: -9, type: "group", title: "Group" },
+        from: { id: 123, is_bot: true, first_name: "bot" },
+        text: "earlier",
+      },
+    });
+    expect(
+      events
+        .slice(2)
+        .map((event) => [event.mentioned, "text" in event && event.text]),
+    ).toEqual([
+      [false, "group"],
+      [false, "topic"],
+      [true, "summarize"],
+      [true, "and this"],
+    ]);
     await adapter.disconnect();
   });
-});
-
-it("Slack callback normalization does not treat the root timestamp as a thread", () => {
-  expect(
-    normalizePlatformMessageBody("slack", {
-      event: {
-        text: "root",
-        channel: "C1",
-        channel_type: "channel",
-        ts: "1",
-        thread_ts: "1",
-      },
-    }).source,
-  ).toMatchObject({ chatType: "channel", threadId: undefined });
-  expect(
-    normalizePlatformMessageBody("slack", {
-      event: {
-        text: "reply",
-        channel: "C1",
-        channel_type: "channel",
-        ts: "2",
-        thread_ts: "1",
-      },
-    }).source,
-  ).toMatchObject({ chatType: "thread", threadId: "1" });
-  expect(
-    normalizePlatformMessageBody("slack", {
-      event: { text: "direct", channel: "D1", channel_type: "im", ts: "3" },
-    }).source,
-  ).toMatchObject({ chatType: "dm", threadId: undefined });
 });

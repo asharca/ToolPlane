@@ -247,6 +247,57 @@ describe("channel downloads and redirects", () => {
     expect(fetch).toHaveBeenCalledTimes(5);
   });
 
+  it("retries rate-limited requests after the platform's wait and stops at the retry budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const limited = (headers: HeadersInit, body?: object) =>
+        new Response(body ? JSON.stringify(body) : null, {
+          status: 429,
+          headers,
+        });
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(limited({ "retry-after": "2" }))
+        .mockResolvedValueOnce(limited({}, { retry_after: 0.5 }))
+        .mockResolvedValueOnce(new Response("sent"));
+      vi.stubGlobal("fetch", fetch);
+      const sent = channelFetch("https://slack.com/api/chat.postMessage", {
+        method: "POST",
+        body: "payload",
+      });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(await (await sent).text()).toBe("sent");
+      expect(fetch).toHaveBeenCalledTimes(3);
+
+      fetch.mockReset();
+      fetch.mockResolvedValue(limited({ "retry-after": "3600" }));
+      const exhausted = channelFetch("https://slack.com/api/chat.postMessage");
+      // Each wait is capped at 30 s; after two retries the 429 is returned.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await exhausted).status).toBe(429);
+      expect(fetch).toHaveBeenCalledTimes(3);
+
+      fetch.mockClear();
+      const stream = new ReadableStream({
+        start: (controller) => controller.close(),
+      });
+      expect(
+        (
+          await channelFetch("https://slack.com/api/files.upload", {
+            method: "POST",
+            body: stream,
+            duplex: "half",
+          } as RequestInit)
+        ).status,
+      ).toBe(429);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("detects real image bytes instead of trusting Content-Type and preserves file metadata", async () => {
     const png =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2l9sAAAAASUVORK5CYII=";

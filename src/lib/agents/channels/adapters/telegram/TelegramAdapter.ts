@@ -3,6 +3,7 @@ import {
   downloadFileAsBase64,
   downloadImageAsBase64,
   type FileAttachment,
+  hydratePendingMedia,
   type ImageAttachment,
   MAX_FILE_SIZE_BYTES,
 } from "../../media";
@@ -12,8 +13,14 @@ import { convert as toMarkdownV2 } from "telegram-markdown-v2";
 import {
   ChannelAdapter,
   type ChannelAdapterConfig,
+  type ChannelMessageEvent,
   type SendMessageOptions,
 } from "../../ChannelAdapter";
+import {
+  RATE_LIMIT_RETRIES,
+  rateLimitWaitMs,
+  waitForRateLimit,
+} from "../../http";
 
 const TELEGRAM_MAX_LENGTH = 4096;
 /**
@@ -46,13 +53,36 @@ function telegramContext(ctx: Context) {
   };
 }
 
+/** The message @-mentions this bot or replies to one of its messages. */
+function mentionsBot(ctx: Context) {
+  const message = ctx.message;
+  if (!message) return false;
+  if (message.reply_to_message?.from?.id === ctx.me.id) return true;
+  const text = message.text ?? message.caption ?? "";
+  const handle = `@${ctx.me.username}`.toLowerCase();
+  return (message.entities ?? message.caption_entities ?? []).some(
+    (entity) =>
+      (entity.type === "text_mention" && entity.user.id === ctx.me.id) ||
+      (entity.type === "mention" &&
+        text
+          .slice(entity.offset, entity.offset + entity.length)
+          .toLowerCase() === handle),
+  );
+}
+
+function withoutBotHandle(ctx: Context, text: string) {
+  const stripped = text
+    .replace(new RegExp(`@${ctx.me.username}\\b`, "gi"), "")
+    .trim();
+  return stripped || text;
+}
+
 export class TelegramAdapter extends ChannelAdapter {
   override get supportsFileDelivery(): boolean {
     return true;
   }
   private bot: Bot | null = null;
   private readonly botToken: string;
-  private readonly allowedChatIds: string[];
 
   // Long-polling reconnect with backoff. grammY rethrows fatal polling errors (401/409) out of
   // `bot.start()`; without this a recoverable 409/Conflict left the bot permanently down.
@@ -71,10 +101,7 @@ export class TelegramAdapter extends ChannelAdapter {
 
   constructor(config: ChannelAdapterConfig<"telegram">) {
     super(config);
-    const { bot_token, allowed_chat_ids } = config.channelConfig;
-    this.botToken = bot_token;
-    this.allowedChatIds = allowed_chat_ids ?? [];
-    this.notifyChatIds = [...this.allowedChatIds];
+    this.botToken = config.channelConfig.bot_token;
   }
 
   protected override async checkReady(): Promise<boolean> {
@@ -94,17 +121,19 @@ export class TelegramAdapter extends ChannelAdapter {
     const bot = new Bot(this.botToken);
     this.bot = bot;
 
-    // Auth middleware — must be first
-    bot.use(async (ctx, next) => {
-      const chatId = ctx.chat?.id?.toString();
-      if (
-        this.allowedChatIds.length > 0 &&
-        (!chatId || !this.allowedChatIds.includes(chatId))
-      ) {
-        this.log.debug("Dropping message from unauthorized chat", { chatId });
-        return;
+    // 429s are retried with the server's wait; long polling has its own backoff.
+    bot.api.config.use(async (prev, method, payload, signal) => {
+      for (let attempt = 0; ; attempt++) {
+        const result = await prev(method, payload, signal);
+        if (
+          result.ok ||
+          result.error_code !== 429 ||
+          method === "getUpdates" ||
+          attempt >= RATE_LIMIT_RETRIES
+        )
+          return result;
+        await waitForRateLimit(rateLimitWaitMs(null, result));
       }
-      await next();
     });
 
     for (const command of SLASH_COMMANDS) {
@@ -145,39 +174,31 @@ export class TelegramAdapter extends ChannelAdapter {
         userId: ctx.from?.id?.toString() ?? "",
         userName: ctx.from?.first_name ?? "",
         messageId: String(ctx.message.message_id),
-        text: ctx.message.text,
+        text: withoutBotHandle(ctx, ctx.message.text),
+        mentioned: mentionsBot(ctx),
       });
     });
 
-    // Photo message handler — download the largest resolution and emit with caption
-    bot.on("message:photo", async (ctx) => {
-      const photos = ctx.message.photo;
-      if (!photos || photos.length === 0) return;
-
-      // Last element is the highest resolution
-      const largest = photos[photos.length - 1];
-      const images = await this.downloadTelegramFile(largest.file_id);
-      const text = ctx.message.caption?.trim() ?? "";
-
-      if (!text && images.length === 0) return;
-
+    // Photos and documents are referenced here and downloaded only after admission.
+    bot.on("message:photo", (ctx) => {
+      const largest = ctx.message.photo.at(-1);
+      if (!largest) return;
       this.emit("message", {
         chatId: ctx.chat.id.toString(),
         ...telegramContext(ctx),
         userId: ctx.from?.id?.toString() ?? "",
         userName: ctx.from?.first_name ?? "",
         messageId: String(ctx.message.message_id),
-        text,
-        ...(images.length > 0 ? { images } : {}),
+        text: withoutBotHandle(ctx, ctx.message.caption?.trim() ?? ""),
+        mentioned: mentionsBot(ctx),
+        pendingMedia: [
+          { kind: "image", id: largest.file_id, size: largest.file_size },
+        ],
       });
     });
 
-    // Document/file handler — download and emit as file attachment
-    bot.on("message:document", async (ctx) => {
+    bot.on("message:document", (ctx) => {
       const doc = ctx.message.document;
-      if (!doc) return;
-
-      // Skip files that are too large
       if (doc.file_size && doc.file_size > MAX_FILE_SIZE_BYTES) {
         this.log.warn("Document too large, skipping", {
           filename: doc.file_name,
@@ -185,24 +206,23 @@ export class TelegramAdapter extends ChannelAdapter {
         });
         return;
       }
-
-      const files = await this.downloadTelegramDocument(
-        doc.file_id,
-        doc.file_name ?? "document",
-        doc.mime_type,
-      );
-      const text = ctx.message.caption?.trim() ?? "";
-
-      if (!text && files.length === 0) return;
-
       this.emit("message", {
         chatId: ctx.chat.id.toString(),
         ...telegramContext(ctx),
         userId: ctx.from?.id?.toString() ?? "",
         userName: ctx.from?.first_name ?? "",
         messageId: String(ctx.message.message_id),
-        text,
-        ...(files.length > 0 ? { files } : {}),
+        text: withoutBotHandle(ctx, ctx.message.caption?.trim() ?? ""),
+        mentioned: mentionsBot(ctx),
+        pendingMedia: [
+          {
+            kind: "file",
+            id: doc.file_id,
+            name: doc.file_name ?? "document",
+            mimeType: doc.mime_type,
+            size: doc.file_size,
+          },
+        ],
       });
     });
 
@@ -296,6 +316,22 @@ export class TelegramAdapter extends ChannelAdapter {
       this.bot = null;
       this.log.info("Telegram bot stopped");
     }
+  }
+
+  override async hydrateInbound(
+    event: ChannelMessageEvent,
+  ): Promise<ChannelMessageEvent> {
+    return hydratePendingMedia(event, async (media) =>
+      media.kind === "image"
+        ? ((await this.downloadTelegramFile(media.id))[0] ?? null)
+        : ((
+            await this.downloadTelegramDocument(
+              media.id,
+              media.name ?? "document",
+              media.mimeType,
+            )
+          )[0] ?? null),
+    );
   }
 
   private async downloadTelegramFile(

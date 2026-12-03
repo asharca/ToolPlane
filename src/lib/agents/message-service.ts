@@ -28,7 +28,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { Prisma } from "@prisma/client";
 import { admitChannelSender } from "./channel-sender-access";
-import { buildMessagingSessionKey } from "./messaging";
+import { buildMessagingSessionKey, legacyChannelSource } from "./messaging";
 import {
   channelConversationIds,
   assertChannelConversationIdle,
@@ -38,12 +38,6 @@ import {
   AgentConversationRevisionError,
 } from "./conversation-revisions";
 import { resolveAgentModelOverride } from "./turn-model";
-import {
-  persistChannelInboundEvent,
-  processChannelInboundQueue,
-  channelInboundDedupeKey,
-  ChannelInboundConflictError,
-} from "./channel-inbound-queue";
 import {
   runAgentEntry,
   agentEntryResult,
@@ -56,11 +50,7 @@ import { getAgent, getAgentForRequest } from "./queries";
 import { createConversation } from "./conversation-mutations";
 import { parseAgentMessageBody, type AgentMessageBody } from "./chat-body";
 import { isSilentAgentReply, normalizeAgentMessageEvent } from "./messaging";
-import {
-  decryptChannelCredentials,
-  touchAgentChannelEvent,
-} from "./channel-connections";
-import { getChannelSandbox } from "./channel-sandboxes";
+import { touchAgentChannelEvent } from "./channel-connections";
 import {
   acquireConversationOperation,
   waitForConversationOperation,
@@ -256,8 +246,7 @@ export async function runWorkspaceAgentMessage(params: {
 export async function runAgentChannelMessage(params: {
   connectionId: string;
   workspaceId: string;
-  agentId: string | null;
-  sandboxId?: string | null;
+  agentId: string;
   rawBody: unknown;
   defaults?: Partial<AgentMessageBody>;
   inboundFiles?: ChannelInboundFile[];
@@ -265,10 +254,7 @@ export async function runAgentChannelMessage(params: {
   onUiRequired?: (message: string) => Promise<void>;
   /** Latest reply segments while the Agent works; must not block. */
   onReplySegments?: (segments: readonly string[]) => void;
-  inboundPersisted?: boolean;
-  hostedIngress?: boolean;
   inboundDedupeKey?: string;
-  legacySessionKey?: string;
 }): Promise<AgentMessageResult> {
   params.signal?.throwIfAborted();
   const channel = await db.agentChannelConnection.findFirst({
@@ -276,26 +262,10 @@ export async function runAgentChannelMessage(params: {
       id: params.connectionId,
       workspaceId: params.workspaceId,
       agentId: params.agentId,
-      sandboxId: params.sandboxId,
     },
   });
   if (!channel) return { status: 404, body: { error: "Channel not found" } };
-  if (!params.agentId)
-    return { status: 409, body: { error: "Channel has no bound agent" } };
-  if (channel.sandboxId) {
-    const sandbox = await getChannelSandbox(
-      params.workspaceId,
-      channel.sandboxId,
-    );
-    if (sandbox?.agentId !== params.agentId)
-      return {
-        status: 409,
-        body: {
-          error: "Channel sandbox binding changed. Restart the channel.",
-        },
-      };
-  }
-  if (!["running", "starting", "waiting_callback"].includes(channel.status))
+  if (!["running", "starting"].includes(channel.status))
     return { status: 409, body: { error: "Channel is stopped" } };
   const body = parseAgentMessageBody(params.rawBody);
   if (!body) return { status: 400, body: { error: "Bad request" } };
@@ -303,7 +273,6 @@ export async function runAgentChannelMessage(params: {
   const event = normalizeAgentMessageEvent(body);
   const decision = await admitChannelSender({
     connection: channel,
-    credentials: decryptChannelCredentials(channel.credentials),
     source: event.source,
     roleIds: body.metadata?.roleIds,
   });
@@ -360,7 +329,7 @@ export async function runAgentChannelMessage(params: {
       },
     };
   // A command's receipt commits with its mutation, before hosted reply delivery.
-  if (params.inboundPersisted && params.inboundDedupeKey) {
+  if (params.inboundDedupeKey) {
     const inbound = await db.agentChannelInboundEvent.findFirst({
       where: {
         connectionId: channel.id,
@@ -407,17 +376,7 @@ export async function runAgentChannelMessage(params: {
     11,
   );
   if (!ids.length) {
-    const legacySource = params.hostedIngress
-      ? {
-          ...event.source,
-          chatType: "dm" as const,
-          threadId:
-            event.source.platform === "feishu" && event.source.threadId
-              ? `thread:${event.source.threadId}`
-              : undefined,
-        }
-      : event.source;
-    const legacyKey = `channel:${channel.id}:${!params.hostedIngress && params.legacySessionKey ? params.legacySessionKey : buildMessagingSessionKey(legacySource)}`;
+    const legacyKey = `channel:${channel.id}:${buildMessagingSessionKey(legacyChannelSource(event.source))}`;
     if (legacyKey !== sessionKey) {
       const legacyIds = await channelConversationIds(
         agent.id,
@@ -443,99 +402,6 @@ export async function runAgentChannelMessage(params: {
     }))
   )
     return { status: 404, body: { error: "Conversation not found" } };
-  if (!params.inboundPersisted) {
-    // A callback with server-supplied bytes must remain a file message if the
-    // queue drains after this observer is gone. Never take bytes from rawBody.
-    const files = params.inboundFiles;
-    const attachments = body.attachments.length
-      ? body.attachments
-      : (files ?? []).map((file): AgentMessageBody["attachments"][number] => ({
-          type: "file",
-          name: file.filename,
-          mimeType: file.mediaType,
-          size: file.size,
-        }));
-    const normalizedBody = {
-      message: body.message,
-      conversationId: body.conversationId,
-      messageType: body.messageType,
-      source: event.source,
-      attachments: attachments.map(({ type, url, name, mimeType, size }) => ({
-        type,
-        url,
-        name,
-        mimeType,
-        size,
-      })),
-      metadata: {
-        roleIds: Array.isArray(body.metadata?.roleIds)
-          ? body.metadata.roleIds.filter(
-              (id): id is string => typeof id === "string",
-            )
-          : [],
-      },
-    };
-    const dedupeKey = channelInboundDedupeKey(
-      event.source.messageId,
-      files?.length
-        ? { ...normalizedBody, inboundFiles: files }
-        : normalizedBody,
-      channel.platform === "telegram" ? event.source.chatId : undefined,
-    );
-    normalizedBody.source.messageId ??= dedupeKey;
-    const saved = await persistChannelInboundEvent({
-      connectionId: channel.id,
-      workspaceId: channel.workspaceId,
-      queueKey: sessionKey,
-      dedupeKey,
-      kind: "callback",
-      payload: JSON.parse(
-        JSON.stringify({
-          body: normalizedBody,
-          ...(files?.length ? { inboundFiles: files } : {}),
-          dedupeKey,
-          hostedIngress: Boolean(params.hostedIngress),
-          legacySessionKey: params.legacySessionKey,
-          workspaceId: channel.workspaceId,
-          agentId: channel.agentId,
-          sandboxId: channel.sandboxId,
-        }),
-      ) as Prisma.InputJsonValue,
-    }).catch((error: unknown) => {
-      if (error instanceof ChannelInboundConflictError) return null;
-      throw error;
-    });
-    if (!saved)
-      return {
-        status: 400,
-        body: {
-          error: "Channel message ID was reused with different content.",
-        },
-      };
-    const observerKey = `${channel.id}:${dedupeKey}`;
-    const observer = {
-      signal: params.signal,
-      onUiRequired: params.onUiRequired,
-    };
-    if (!callbackObservers.has(observerKey))
-      callbackObservers.set(observerKey, observer);
-    try {
-      await processChannelInboundQueue(channel.id, saved.event.queueKey);
-    } finally {
-      if (callbackObservers.get(observerKey) === observer)
-        callbackObservers.delete(observerKey);
-    }
-    params.signal?.throwIfAborted();
-    const completed = await db.agentChannelInboundEvent.findUniqueOrThrow({
-      where: { id: saved.event.id },
-    });
-    const payload = completed.payload as { result?: AgentMessageResult };
-    if (payload.result) return payload.result;
-    return {
-      status: 409,
-      body: { error: "Channel message is queued for delivery." },
-    };
-  }
   const command = body.message
     .trim()
     .match(/^\/([a-z][a-z0-9_:-]{0,99})(?:@\w+)?(?:\s+([\s\S]*))?$/i);
@@ -1544,63 +1410,4 @@ function confirmChannelCommand(input: {
     return false;
   pendingConfirmations.delete(key);
   return true;
-}
-
-const callbackObservers = new Map<
-  string,
-  {
-    signal?: AbortSignal;
-    onUiRequired?: (message: string) => Promise<void>;
-  }
->();
-
-export async function runPersistedChannelCallback(
-  connectionId: string,
-  payload: Prisma.JsonValue,
-  signal?: AbortSignal,
-  inboundDedupeKey?: string,
-): Promise<AgentMessageResult> {
-  const saved = payload as {
-    body: unknown;
-    inboundFiles?: ChannelInboundFile[];
-    dedupeKey?: string;
-    hostedIngress?: boolean;
-    legacySessionKey?: string;
-    workspaceId: string;
-    agentId: string | null;
-    sandboxId: string | null;
-  };
-  const connection = await db.agentChannelConnection.findUnique({
-    where: { id: connectionId },
-  });
-  if (!connection) return { status: 404, body: { error: "Channel not found" } };
-  if (
-    connection.workspaceId !== saved.workspaceId ||
-    connection.agentId !== saved.agentId ||
-    connection.sandboxId !== saved.sandboxId
-  )
-    return {
-      status: 409,
-      body: {
-        error: "Channel binding changed before this message was processed.",
-      },
-    };
-  const observer = callbackObservers.get(`${connectionId}:${saved.dedupeKey}`);
-  const observerSignal = observer?.signal;
-  return runAgentChannelMessage({
-    connectionId,
-    workspaceId: connection.workspaceId,
-    agentId: connection.agentId,
-    rawBody: saved.body,
-    inboundPersisted: true,
-    inboundDedupeKey: inboundDedupeKey ?? saved.dedupeKey,
-    hostedIngress: saved.hostedIngress,
-    legacySessionKey: saved.legacySessionKey,
-    signal:
-      signal && observerSignal
-        ? AbortSignal.any([signal, observerSignal])
-        : (observerSignal ?? signal),
-    onUiRequired: observer?.onUiRequired,
-    inboundFiles: saved.inboundFiles,
-  });
 }

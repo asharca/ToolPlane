@@ -4,7 +4,7 @@ import {
   downloadFileAsBase64,
   downloadImageAsBase64,
   type FileAttachment,
-  type ImageAttachment,
+  hydratePendingMedia,
   MAX_FILE_SIZE_BYTES,
 } from "../../media";
 import { streamTail } from "../../text";
@@ -14,9 +14,14 @@ import WebSocket from "ws";
 import {
   ChannelAdapter,
   type ChannelAdapterConfig,
+  type ChannelMessageEvent,
   type SendMessageOptions,
 } from "../../ChannelAdapter";
-import { isSlashCommand, SLASH_COMMANDS } from "../../constants";
+import {
+  isSlashCommand,
+  MAX_PENDING_MEDIA,
+  SLASH_COMMANDS,
+} from "../../constants";
 import { FlushController } from "../../FlushController";
 import { splitMessage } from "../../utils";
 
@@ -34,9 +39,6 @@ const OP_RECONNECT = 7;
 const OP_INVALID_SESSION = 9;
 const OP_HELLO = 10;
 const OP_HEARTBEAT_ACK = 11;
-
-// Message Flags
-const DISCORD_FLAG_EPHEMERAL = 64;
 
 // Gateway Intents
 const INTENTS = {
@@ -65,6 +67,8 @@ type DiscordMessage = {
   member?: { roles?: string[] };
   content: string;
   attachments?: DiscordAttachment[];
+  mentions?: { id: string }[];
+  referenced_message?: { author?: { id: string } } | null;
   timestamp: string;
 };
 
@@ -223,8 +227,7 @@ class DiscordStreamingController {
 // Discord Interaction types
 const INTERACTION_TYPE_PING = 1;
 const INTERACTION_TYPE_APPLICATION_COMMAND = 2;
-// Interaction callback response types
-const INTERACTION_CALLBACK_CHANNEL_MESSAGE = 4;
+// Interaction callback response type
 const INTERACTION_CALLBACK_DEFERRED_CHANNEL_MESSAGE = 5;
 
 type DiscordInteraction = {
@@ -247,15 +250,17 @@ type DiscordInteraction = {
 export class DiscordAdapter extends ChannelAdapter {
   private ws: WebSocket | null = null;
   private readonly botToken: string;
-  private readonly allowedChannelIds: string[];
+  private botUserId: string | null = null;
   private readonly channelTypes = new Map<string, number>();
   // Interaction tokens are short-lived capabilities: never persist or log them.
+  // A completed entry stays until the token expires so files can follow up.
   private readonly interactionReplies = new Map<
     string,
     {
       applicationId: string;
       token: string;
       chatId: string;
+      completed: boolean;
       timer: ReturnType<typeof setTimeout>;
     }
   >();
@@ -282,10 +287,11 @@ export class DiscordAdapter extends ChannelAdapter {
 
   constructor(config: ChannelAdapterConfig<"discord">) {
     super(config);
-    const { bot_token, allowed_channel_ids } = config.channelConfig;
-    this.botToken = bot_token;
-    this.allowedChannelIds = allowed_channel_ids ?? [];
-    this.notifyChatIds = [...this.allowedChannelIds];
+    this.botToken = config.channelConfig.bot_token;
+  }
+
+  override get supportsFileDelivery(): boolean {
+    return true;
   }
 
   protected override async checkReady(): Promise<boolean> {
@@ -541,6 +547,7 @@ export class DiscordAdapter extends ChannelAdapter {
         this.sessionId = ready.session_id;
         this.resumeGatewayUrl = ready.resume_gateway_url;
         this.applicationId = ready.application.id;
+        this.botUserId = ready.user.id;
         this.reconnectAttempts = 0;
         this.markConnected();
         this.log.info(`Discord bot ready (user: ${ready.user.username})`);
@@ -578,10 +585,21 @@ export class DiscordAdapter extends ChannelAdapter {
       msg.channel?.type,
     );
 
-    if (!this.isAllowed(chatId, msg.channel_id)) return;
-
-    const { text, imageUrls, fileAttachments } = this.parseMessageContent(msg);
-    if (!text && imageUrls.length === 0 && fileAttachments.length === 0) return;
+    const text = msg.content.replace(/<@!?\d+>/g, "").trim();
+    const pendingMedia = (msg.attachments ?? [])
+      .filter((att) => att.size <= MAX_FILE_SIZE_BYTES)
+      .slice(0, MAX_PENDING_MEDIA)
+      .map((att) => ({
+        kind: att.content_type?.startsWith("image/")
+          ? ("image" as const)
+          : ("file" as const),
+        id: att.id,
+        name: att.filename,
+        ...(att.content_type ? { mimeType: att.content_type } : {}),
+        size: att.size,
+        url: att.url,
+      }));
+    if (!text && pendingMedia.length === 0) return;
 
     if (isSlashCommand(text)) {
       const cmd = text.split(/\s+/)[0].slice(1) as
@@ -600,32 +618,6 @@ export class DiscordAdapter extends ChannelAdapter {
         args: text.split(/\s+/).slice(1).join(" "),
       });
     } else {
-      // Download images in parallel, converting to base64
-      let images: ImageAttachment[] | undefined;
-      if (imageUrls.length > 0) {
-        const results = await Promise.all(
-          imageUrls.map((url) => downloadImageAsBase64(url)),
-        );
-        const downloaded = results.filter(
-          (r): r is ImageAttachment => r !== null,
-        );
-        if (downloaded.length > 0) images = downloaded;
-      }
-
-      // Download non-image file attachments in parallel
-      let files: FileAttachment[] | undefined;
-      if (fileAttachments.length > 0) {
-        const results = await Promise.all(
-          fileAttachments.map((att) =>
-            downloadFileAsBase64(att.url, att.filename),
-          ),
-        );
-        const downloaded = results.filter(
-          (r): r is FileAttachment => r !== null,
-        );
-        if (downloaded.length > 0) files = downloaded;
-      }
-
       this.emit("message", {
         chatId,
         ...context,
@@ -634,44 +626,24 @@ export class DiscordAdapter extends ChannelAdapter {
         roleIds: msg.member?.roles,
         messageId: msg.id,
         text,
-        images,
-        files,
+        mentioned:
+          this.botUserId !== null &&
+          (msg.mentions?.some((user) => user.id === this.botUserId) === true ||
+            msg.referenced_message?.author?.id === this.botUserId),
+        ...(pendingMedia.length ? { pendingMedia } : {}),
       });
     }
   }
 
-  /**
-   * Parse message text, extract image URLs and downloadable file attachments.
-   */
-  private parseMessageContent(msg: DiscordMessage): {
-    text: string;
-    imageUrls: string[];
-    fileAttachments: DiscordAttachment[];
-  } {
-    const text = msg.content.replace(/<@!?\d+>/g, "").trim();
-    const imageUrls: string[] = [];
-    const fileAttachments: DiscordAttachment[] = [];
-
-    if (msg.attachments?.length) {
-      for (const att of msg.attachments) {
-        if (att.content_type?.startsWith("image/")) {
-          imageUrls.push(att.url);
-        } else if (att.size <= MAX_FILE_SIZE_BYTES) {
-          fileAttachments.push(att);
-        }
-      }
-    }
-
-    return { text, imageUrls, fileAttachments };
-  }
-
-  private isAllowed(chatId: string, rawChannelId?: string): boolean {
-    if (this.allowedChannelIds.length === 0) return true;
-    return (
-      this.allowedChannelIds.includes(chatId) ||
-      (rawChannelId !== undefined &&
-        this.allowedChannelIds.includes(rawChannelId))
-    );
+  override async hydrateInbound(
+    event: ChannelMessageEvent,
+  ): Promise<ChannelMessageEvent> {
+    return hydratePendingMedia(event, async (media) => {
+      if (!media.url) return null;
+      return media.kind === "image"
+        ? downloadImageAsBase64(media.url)
+        : downloadFileAsBase64(media.url, media.name ?? "file");
+    });
   }
 
   // ─── Slash Commands ──────────────────────────────────────────
@@ -755,15 +727,6 @@ export class DiscordAdapter extends ChannelAdapter {
       ? `channel:${interaction.channel_id}`
       : `dm:${interaction.channel_id}`;
 
-    if (!this.isAllowed(chatId, interaction.channel_id)) {
-      await this.respondToInteraction(
-        interaction,
-        "This bot is not enabled in this channel.",
-        true,
-      );
-      return;
-    }
-
     // A deferred acknowledgement must be completed on the original interaction.
     await this.ackInteraction(interaction);
     const timer = setTimeout(
@@ -777,6 +740,7 @@ export class DiscordAdapter extends ChannelAdapter {
       applicationId: interaction.application_id,
       token: interaction.token,
       chatId,
+      completed: false,
       timer,
     });
 
@@ -798,27 +762,6 @@ export class DiscordAdapter extends ChannelAdapter {
             ?.map((option) => String(option.value))
             .join(" "),
     });
-  }
-
-  private async respondToInteraction(
-    interaction: DiscordInteraction,
-    content: string,
-    ephemeral = false,
-  ): Promise<void> {
-    await this.interactionRequest(
-      `${DISCORD_API_BASE}/interactions/${interaction.id}/${interaction.token}/callback`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: INTERACTION_CALLBACK_CHANNEL_MESSAGE,
-          data: {
-            content,
-            ...(ephemeral ? { flags: DISCORD_FLAG_EPHEMERAL } : {}),
-          },
-        }),
-      },
-    );
   }
 
   private async ackInteraction(interaction: DiscordInteraction): Promise<void> {
@@ -863,7 +806,10 @@ export class DiscordAdapter extends ChannelAdapter {
     text: string,
     opts?: SendMessageOptions,
   ): Promise<void> {
-    if (this.interactionReplies.has(String(opts?.replyToMessageId ?? "")))
+    const interaction = this.interactionReplies.get(
+      String(opts?.replyToMessageId ?? ""),
+    );
+    if (interaction && !interaction.completed)
       await this.sendMessage(chatId, text, opts);
   }
 
@@ -875,7 +821,8 @@ export class DiscordAdapter extends ChannelAdapter {
     const chunks = splitMessage(text, DISCORD_MAX_LENGTH);
     const channelId = chatId.split(":")[1];
     const replyId = String(opts?.replyToMessageId ?? "");
-    const interaction = this.interactionReplies.get(replyId);
+    const pending = this.interactionReplies.get(replyId);
+    const interaction = pending?.completed ? undefined : pending;
     if (interaction && interaction.chatId !== chatId)
       throw new Error("Discord interaction reply channel mismatch.");
 
@@ -920,10 +867,51 @@ export class DiscordAdapter extends ChannelAdapter {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
-    if (interaction) {
-      clearTimeout(interaction.timer);
-      this.interactionReplies.delete(replyId);
+    if (interaction) interaction.completed = true;
+  }
+
+  /**
+   * Upload one file. A slash-command reply goes through the interaction
+   * webhook: it fills a still-deferred response, otherwise adds a follow-up.
+   */
+  override async sendFile(
+    chatId: string,
+    file: FileAttachment,
+    opts?: SendMessageOptions,
+  ): Promise<void> {
+    const interaction = this.interactionReplies.get(
+      String(opts?.replyToMessageId ?? ""),
+    );
+    if (interaction && interaction.chatId !== chatId)
+      throw new Error("Discord interaction reply channel mismatch.");
+    const form = new FormData();
+    form.set(
+      "payload_json",
+      JSON.stringify({ attachments: [{ id: 0, filename: file.filename }] }),
+    );
+    form.set(
+      "files[0]",
+      new Blob([Buffer.from(file.data, "base64")], { type: file.media_type }),
+      file.filename,
+    );
+    if (!interaction) {
+      await this.apiRequest(
+        `${DISCORD_API_BASE}/channels/${chatId.split(":")[1]}/messages`,
+        { method: "POST", body: form },
+      );
+    } else {
+      const webhook = `${DISCORD_API_BASE}/webhooks/${interaction.applicationId}/${interaction.token}`;
+      if (interaction.completed)
+        await this.interactionRequest(webhook, { method: "POST", body: form });
+      else {
+        await this.interactionRequest(`${webhook}/messages/@original`, {
+          method: "PATCH",
+          body: form,
+        });
+        interaction.completed = true;
+      }
     }
+    this.log.info("Sent file", { chatId, filename: file.filename });
   }
 
   async sendTypingIndicator(chatId: string): Promise<void> {
@@ -985,17 +973,26 @@ export class DiscordAdapter extends ChannelAdapter {
     url: string,
     options?: {
       method?: string;
-      body?: Record<string, unknown> | Record<string, unknown>[];
+      body?: Record<string, unknown> | Record<string, unknown>[] | FormData;
     },
   ): Promise<Response> {
+    // fetch sets the multipart boundary itself.
+    const form = options?.body instanceof FormData;
     const response = await fetch(url, {
       method: options?.method ?? "GET",
       headers: {
         Authorization: `Bot ${this.botToken}`,
-        "Content-Type": "application/json",
+        ...(form ? {} : { "Content-Type": "application/json" }),
         "User-Agent": USER_AGENT,
       },
-      ...(options?.body ? { body: JSON.stringify(options.body) } : {}),
+      ...(options?.body
+        ? {
+            body:
+              options.body instanceof FormData
+                ? options.body
+                : JSON.stringify(options.body),
+          }
+        : {}),
     });
 
     if (!response.ok) {

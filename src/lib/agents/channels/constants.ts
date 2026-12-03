@@ -1,5 +1,7 @@
 // Adapted from Cherry Studio. See NOTICE for source and license.
 export const MAX_INBOUND_PAYLOAD_BYTES = 32 * 1024 * 1024;
+/** Attachments referenced per inbound message; the runtime keeps at most this many. */
+export const MAX_PENDING_MEDIA = 20;
 
 export const SLASH_COMMANDS = [
   { name: "new", description: "Start a new conversation" },

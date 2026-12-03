@@ -165,7 +165,7 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
   it.each(ENTRY_KINDS)(
     "grants runtime access to the %s entry",
     async (kind) => {
-      const { agent, sandbox, revision, conversation } = await fixture();
+      const { agent, revision, conversation } = await fixture();
       const scope = { workspaceId, agentId: agent.id };
       let sourceId = conversation.id;
       let channelId: string | undefined;
@@ -186,14 +186,10 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
         const channel = await db.agentChannelConnection.create({
           data: {
             ...scope,
-            sandboxId: sandbox.id,
             a2aActorId: userId,
             name: "Runtime grant fixture",
             platform: "weixin",
             status: "running",
-            inboundTokenHash: randomUUID(),
-            inboundTokenSecret: {},
-            inboundTokenPrefix: "fixture",
           },
         });
         channelId = channel.id;
@@ -638,9 +634,6 @@ describe.sequential("Agent execution entrance revision boundaries", () => {
             agentId: channelAgentId,
             platform: "telegram",
             name: "Delivery fixture",
-            inboundTokenHash: randomUUID(),
-            inboundTokenSecret: {},
-            inboundTokenPrefix: "fixture",
           },
         });
       const foreignConnections = [

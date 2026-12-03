@@ -2813,14 +2813,10 @@ describe("unified native ingress mappings", () => {
         data: {
           workspaceId: ws,
           agentId: agents[0],
-          sandboxId: sandboxes[0],
           a2aActorId: user,
           name: `Entry ${randomUUID()}`,
           platform: "weixin",
           status: "running",
-          inboundTokenHash: randomUUID(),
-          inboundTokenSecret: {},
-          inboundTokenPrefix: "fixture",
           credentials: { token: "channel-private-fixture" },
         },
       });
@@ -3134,7 +3130,6 @@ describe("unified native ingress mappings", () => {
     await db.agentChannelConnection.update({
       where: { id: connectionId },
       data: {
-        senderPolicyVersion: 2,
         adminUserIds: ["authorized"],
         credentials: encryptSecretRecord({}),
       },
@@ -5374,9 +5369,6 @@ describe("unified native ingress mappings", () => {
         platform: "telegram",
         name: "Fixture",
         status: "running",
-        inboundTokenHash: randomUUID(),
-        inboundTokenSecret: {},
-        inboundTokenPrefix: "test",
       },
     });
     const conversation = await db.conversation.create({

@@ -23,7 +23,6 @@ import {
 import { sanitizeLog } from "@/lib/observability/redaction";
 import { getLogContext } from "@/lib/observability/context";
 import { admitChannelSender } from "@/lib/agents/channel-sender-access";
-import { decryptChannelCredentials } from "@/lib/agents/channel-connections";
 import type { NormalizedMessagingSource } from "@/lib/agents/messaging";
 import { notifyTaskOutput } from "./live-output";
 import { sendChannelApprovalNotice } from "@/lib/agents/channel-runtime";
@@ -440,7 +439,7 @@ export async function channelToolApprovalReply(input: {
       id: input.connectionId,
       workspaceId: input.workspaceId,
       agentId: input.agentId,
-      status: { in: ["running", "starting", "waiting_callback"] },
+      status: { in: ["running", "starting"] },
     },
   });
   if (
@@ -448,7 +447,6 @@ export async function channelToolApprovalReply(input: {
     !(
       await admitChannelSender({
         connection,
-        credentials: decryptChannelCredentials(connection.credentials),
         source: input.source,
         roleIds: input.roleIds,
       })

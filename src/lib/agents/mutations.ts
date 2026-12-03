@@ -33,6 +33,7 @@ import {
 } from "./agent-draft-mutations";
 import { AgentConfigurationError, uniqueIds } from "./agent-mutation-guards";
 import { lockProvider } from "./provider-mutations";
+import { stopAgentChannelRunner } from "./channel-runtime";
 
 function slugify(input: string): string {
   const base = input
@@ -721,6 +722,13 @@ export async function deleteAgent(
         workspaceId,
         agentId: targetId,
       });
+    // Channels cascade with their Agent; stop live runners before the rows disappear.
+    const channels = await db.agentChannelConnection.findMany({
+      where: { workspaceId, agentId: { in: agentIds } },
+      select: { id: true },
+    });
+    for (const channel of channels)
+      await stopAgentChannelRunner(workspaceId, channel.id);
     await beforeDelete?.();
     await deleteAgentRecords(workspaceId, agentId);
   };

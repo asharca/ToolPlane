@@ -32,10 +32,12 @@ import {
   ChevronUp,
   MoreHorizontal,
   LoaderCircle,
+  Play,
   Plus,
   QrCode,
   Radio,
   Trash2,
+  UserRound,
 } from "lucide-react";
 
 import { QrPairingDisplay } from "@/components/dashboard/agents/QrPairingDisplay";
@@ -61,7 +63,7 @@ const PLATFORMS: MessagingPlatformSlug[] = [
   "discord",
   "slack",
 ];
-const ICONS: Record<string, string> = {
+const ICONS: Record<MessagingPlatformSlug, string> = {
   feishu: "feishu.jpeg",
   telegram: "telegram.png",
   qqbot: "qq.svg",
@@ -69,7 +71,7 @@ const ICONS: Record<string, string> = {
   discord: "discord.svg",
   slack: "slack.svg",
 };
-const PRIMARY_FIELDS: Partial<Record<MessagingPlatformSlug, string[]>> = {
+const PRIMARY_FIELDS: Record<MessagingPlatformSlug, string[]> = {
   feishu: [
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
@@ -83,13 +85,17 @@ const PRIMARY_FIELDS: Partial<Record<MessagingPlatformSlug, string[]>> = {
   discord: ["DISCORD_BOT_TOKEN"],
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
 };
+const GROUP_TRIGGERS: Channel["access"]["groupTrigger"][] = [
+  "mention",
+  "all",
+  "off",
+];
+type IdList =
+  | "allowedUserIds"
+  | "allowedChatIds"
+  | "allowedRoleIds"
+  | "adminUserIds";
 type Agent = { id: string; name: string };
-type Sandbox = {
-  id: string;
-  name: string;
-  agentId: string | null;
-  agentName: string | null;
-};
 type Command = {
   action:
     | "create"
@@ -105,12 +111,9 @@ type Command = {
   connectionId?: string;
   platform?: string;
   name?: string;
-  agentId?: string | null;
-  sandboxId?: string;
+  agentId?: string;
   credentials?: Record<string, string>;
-  access?: Partial<
-    Pick<Channel["access"], "openToAll" | "unauthorizedDm" | "adminUserIds">
-  >;
+  access?: Partial<Omit<Channel["access"], "pendingCount">>;
   sessions?: Partial<Channel["sessions"]>;
   requestId?: string;
   platformUserId?: string;
@@ -119,14 +122,25 @@ type Command = {
 type ChannelResponse = {
   connections?: Channel[];
   agents?: Agent[];
-  sandboxes?: Sandbox[];
+  viewerId?: string;
   connectionId?: string;
   upgraded?: number;
   skipped?: number;
 };
 
-function PlatformIcon({ platform }: { platform: string }) {
-  return ICONS[platform] ? (
+function parseIds(value: string) {
+  return [
+    ...new Set(
+      value
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function PlatformIcon({ platform }: { platform: MessagingPlatformSlug }) {
+  return (
     // These small, local brand assets retain their intrinsic colors.
     <Image
       unoptimized
@@ -136,8 +150,6 @@ function PlatformIcon({ platform }: { platform: string }) {
       height={20}
       className="size-5 shrink-0 rounded-lg object-contain"
     />
-  ) : (
-    <Radio className="size-5 shrink-0 text-muted-foreground" />
   );
 }
 
@@ -192,7 +204,6 @@ function ChannelEditor({
   channel,
   endpoint,
   view,
-  agents,
   pending,
   error,
   send,
@@ -201,7 +212,6 @@ function ChannelEditor({
   channel: Channel;
   endpoint: string;
   view: "configure" | "access";
-  agents: Agent[];
   pending: boolean;
   error: string;
   send: (command: Command) => Promise<ChannelResponse | null>;
@@ -210,17 +220,17 @@ function ChannelEditor({
   const t = useTranslations("console.agentMessaging");
   const platform = getMessagingPlatform(channel.platform);
   const [name, setName] = useState(channel.name);
-  const [agentId, setAgentId] = useState(channel.agentId ?? "");
   const [values, setValues] = useState<Record<string, string>>({});
-  const [adminIds, setAdminIds] = useState<string | null>(null);
+  const [idDrafts, setIdDrafts] = useState<Partial<Record<IdList, string>>>({});
   const idPrefix = useId();
   const pairing = channel.pairing;
   const waiting =
     pairing?.status === "waiting" || pairing?.status === "scanned";
   const credentialValue = (key: string, fallback = "") =>
     values[key] ?? channel.credentialValues[key] ?? fallback;
-  const update = (changes: Omit<Command, "action" | "connectionId">) =>
-    send({ action: "update", connectionId: channel.id, ...changes });
+  const update = (
+    changes: Omit<Command, "action" | "connectionId" | "agentId">,
+  ) => send({ action: "update", connectionId: channel.id, ...changes });
   const saveCredentials = async (credentials: Record<string, string>) => {
     if (!(await update({ credentials }))) return;
     setValues((current) => {
@@ -239,41 +249,48 @@ function ChannelEditor({
       void saveCredentials({ [key]: values[key] });
     }
   };
-  const saveAdminIds = async () => {
-    if (adminIds === null) return;
-    const value = adminIds;
-    const adminUserIds = [
-      ...new Set(
-        value
-          .split(",")
-          .map((id) => id.trim())
-          .filter(Boolean),
-      ),
-    ];
-    if (await update({ access: { adminUserIds } }))
-      setAdminIds((current) => (current === value ? null : current));
+  const clearIdDraft = (key: IdList, value: string) =>
+    setIdDrafts((current) => {
+      if (current[key] !== value) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  const saveIds = async (key: IdList) => {
+    const value = idDrafts[key];
+    if (value === undefined) return;
+    if (value === channel.access[key].join(", ")) {
+      clearIdDraft(key, value);
+      return;
+    }
+    const access: Partial<Record<IdList, string[]>> = {
+      [key]: parseIds(value),
+    };
+    if (await update({ access })) clearIdDraft(key, value);
   };
   if (!platform)
     throw new Error(`Unsupported messaging platform: ${channel.platform}`);
   const primary = PRIMARY_FIELDS[channel.platform];
-  const permissionFields = platform.credentials.filter((field) =>
-    /ALLOWED|REQUIRE_MENTION/.test(field.name),
+  const fields = platform.credentials.filter((field) =>
+    primary.includes(field.name),
   );
-  const basicFields = platform.credentials.filter(
-    (field) => !permissionFields.includes(field),
+  const advanced = platform.credentials.filter(
+    (field) => !primary.includes(field.name),
   );
-  const fields = basicFields.filter(
-    (field) => !primary || primary.includes(field.name),
-  );
-  const advanced = basicFields.filter(
-    (field) => primary && !primary.includes(field.name),
-  );
+  const idLists: IdList[] = [
+    "allowedUserIds",
+    "allowedChatIds",
+    ...(channel.platform === "discord" ? (["allowedRoleIds"] as const) : []),
+    "adminUserIds",
+  ];
+  const draftAccess = Object.fromEntries(
+    Object.entries(idDrafts).map(([key, value]) => [key, parseIds(value)]),
+  ) as Partial<Record<IdList, string[]>>;
   const renderField = (field: MessagingCredential) => {
     const label = t.has?.(`fields.${field.name}`)
       ? t(`fields.${field.name}`)
       : field.label;
     const value = credentialValue(field.name, field.defaultValue);
-    const boolean = field.inputType === "boolean";
     const id = `${idPrefix}-${field.name}`;
     const dirty =
       values[field.name] !== undefined &&
@@ -283,39 +300,19 @@ function ChannelEditor({
       <DialogField
         key={field.name}
         label={label}
-        htmlFor={boolean ? undefined : id}
+        htmlFor={id}
         dirty={dirty}
-        className={
-          boolean || field.secret || field.name.includes("ALLOWED")
-            ? "sm:col-span-2"
-            : undefined
-        }
+        className={field.secret ? "sm:col-span-2" : undefined}
       >
-        {boolean ? (
-          <Switch
-            checked={value === "true"}
-            ariaLabel={label}
-            onCheckedChange={(checked) => {
-              setValues((current) => ({
-                ...current,
-                [field.name]: String(checked),
-              }));
-              void saveCredentials({ [field.name]: String(checked) });
-            }}
-          />
-        ) : field.options ? (
+        {field.options ? (
           <FormSelect
             id={id}
             value={value}
             label={label}
-            options={[
-              field.options.map((option) => ({
-                value: option.value,
-                label: option.label,
-              })),
-            ]
-              .flat()
-              .filter((option) => option != null)}
+            options={field.options.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))}
             onValueChange={(value) => {
               setValues((current) => ({ ...current, [field.name]: value }));
               void saveCredentials({ [field.name]: value });
@@ -353,21 +350,9 @@ function ChannelEditor({
           if (
             await update({
               name: name.trim(),
-              ...(!channel.sandboxId ? { agentId: agentId || null } : {}),
               credentials: values,
-              ...(adminIds !== null
-                ? {
-                    access: {
-                      adminUserIds: [
-                        ...new Set(
-                          adminIds
-                            .split(",")
-                            .map((id) => id.trim())
-                            .filter(Boolean),
-                        ),
-                      ],
-                    },
-                  }
+              ...(Object.keys(draftAccess).length
+                ? { access: draftAccess }
                 : {}),
             })
           )
@@ -377,56 +362,24 @@ function ChannelEditor({
         <DialogBody>
           {view === "configure" && (
             <>
-              <div className="grid gap-5 md:grid-cols-2">
-                <DialogField
-                  label={t("connectionName")}
-                  htmlFor={`${idPrefix}-name`}
-                  dirty={name.trim() !== channel.name}
-                >
-                  <Input
-                    id={`${idPrefix}-name`}
-                    required
-                    maxLength={120}
-                    onBlur={() => {
-                      if (name.trim() && name.trim() !== channel.name)
-                        void update({ name: name.trim() });
-                    }}
-                    value={String(name)}
-                    className="w-full"
-                    onChange={(value) => setName(value)}
-                  />
-                </DialogField>
-                <DialogField
-                  label={t("bindAgent")}
-                  htmlFor={`${idPrefix}-agent`}
-                  dirty={
-                    !channel.sandboxId && agentId !== (channel.agentId ?? "")
-                  }
-                >
-                  <FormSelect
-                    id={`${idPrefix}-agent`}
-                    disabled={Boolean(channel.sandboxId)}
-                    value={
-                      channel.sandboxId ? (channel.agentId ?? "") : agentId
-                    }
-                    label={t("bindAgent")}
-                    options={[
-                      { value: "", label: t("noAgent") },
-                      agents.map((agent) => ({
-                        value: agent.id,
-                        label: agent.name,
-                      })),
-                    ]
-                      .flat()
-                      .filter((option) => option != null)}
-                    onValueChange={(value) => {
-                      setAgentId(value);
-                      void update({ agentId: value || null });
-                    }}
-                    className="w-full"
-                  />
-                </DialogField>
-              </div>
+              <DialogField
+                label={t("connectionName")}
+                htmlFor={`${idPrefix}-name`}
+                dirty={name.trim() !== channel.name}
+              >
+                <Input
+                  id={`${idPrefix}-name`}
+                  required
+                  maxLength={120}
+                  onBlur={() => {
+                    if (name.trim() && name.trim() !== channel.name)
+                      void update({ name: name.trim() });
+                  }}
+                  value={String(name)}
+                  className="w-full"
+                  onChange={(value) => setName(value)}
+                />
+              </DialogField>
               {hasBuiltInPairingProvider(platform) && (
                 <section className="space-y-3 border-y border-border py-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -597,26 +550,56 @@ function ChannelEditor({
                   />
                 </DialogField>
                 <DialogField
-                  label={t("adminUserIds")}
-                  htmlFor={`${idPrefix}-admins`}
-                  dirty={
-                    adminIds !== null &&
-                    adminIds !== channel.access.adminUserIds.join(", ")
-                  }
+                  label={t("groupTrigger")}
+                  htmlFor={`${idPrefix}-group-trigger`}
                 >
-                  <Input
-                    id={`${idPrefix}-admins`}
-                    value={adminIds ?? channel.access.adminUserIds.join(", ")}
-                    placeholder={t("adminUserIdsPlaceholder")}
-                    onChange={setAdminIds}
-                    onBlur={() => void saveAdminIds()}
+                  <FormSelect
+                    id={`${idPrefix}-group-trigger`}
+                    value={channel.access.groupTrigger}
+                    disabled={pending}
+                    label={t("groupTrigger")}
+                    options={GROUP_TRIGGERS.map((value) => ({
+                      value,
+                      label: t(`groupTriggerOptions.${value}`),
+                    }))}
+                    onValueChange={(value) =>
+                      void update({
+                        access: {
+                          groupTrigger:
+                            value as Channel["access"]["groupTrigger"],
+                        },
+                      })
+                    }
                     className="w-full"
                   />
                 </DialogField>
+                {idLists.map((key) => {
+                  const saved = channel.access[key].join(", ");
+                  const draft = idDrafts[key];
+                  return (
+                    <DialogField
+                      key={key}
+                      label={t(key)}
+                      htmlFor={`${idPrefix}-${key}`}
+                      dirty={draft !== undefined && draft !== saved}
+                    >
+                      <Input
+                        id={`${idPrefix}-${key}`}
+                        value={draft ?? saved}
+                        placeholder={t(`${key}Placeholder`)}
+                        onChange={(value) =>
+                          setIdDrafts((current) => ({
+                            ...current,
+                            [key]: value,
+                          }))
+                        }
+                        onBlur={() => void saveIds(key)}
+                        className="w-full"
+                      />
+                    </DialogField>
+                  );
+                })}
               </section>
-              <div className="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
-                {permissionFields.map(renderField)}
-              </div>
               <ChannelAccessPanel
                 endpoint={endpoint}
                 connectionId={channel.id}
@@ -676,10 +659,11 @@ export function AgentMessagingPanel({
   const [moreId, setMoreId] = useState<string | null>(null);
   const [connections, setConnections] = useState(initialConnections);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [sandboxes, setSandboxes] = useState<Sandbox[]>([]);
+  const [viewerId, setViewerId] = useState("");
   const [moveId, setMoveId] = useState<string | null>(null);
-  const [targetSandboxId, setTargetSandboxId] = useState("");
-  const targetSandboxFieldId = useId();
+  const [targetAgentId, setTargetAgentId] = useState("");
+  const [startId, setStartId] = useState<string | null>(null);
+  const listId = useId();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settingsView, setSettingsView] = useState<"configure" | "access">(
     "configure",
@@ -712,6 +696,7 @@ export function AgentMessagingPanel({
         return null;
       }
       if (result.data.connections) setConnections(result.data.connections);
+      if (result.data.viewerId) setViewerId(result.data.viewerId);
       return result.data;
     },
     [canManage, endpoint, requestFailed],
@@ -735,7 +720,7 @@ export function AgentMessagingPanel({
           if (data.connections && version === revision.current)
             setConnections(data.connections);
           if (data.agents) setAgents(data.agents);
-          if (data.sandboxes) setSandboxes(data.sandboxes);
+          if (data.viewerId) setViewerId(data.viewerId);
         }
       }
       if (!cancelled) timer = setTimeout(refresh, 3000);
@@ -773,40 +758,36 @@ export function AgentMessagingPanel({
   }, [editingId, pairingStatus, pairingInterval, send]);
 
   const visible = connections.filter((channel) => channel.agentId === agentId);
-  const platforms = [
-    ...PLATFORMS,
-    ...new Set(
-      visible
-        .map((channel) => channel.platform)
-        .filter((platform) => !PLATFORMS.includes(platform)),
-    ),
-  ];
   const selectedChannels = visible.filter(
     (channel) => selected === "all" || channel.platform === selected,
   );
-  const statusText = (status: string) =>
+  const statusText = (status: Channel["status"]) =>
     t(
       {
         running: "statusRunning",
         starting: "statusStarting",
         error: "statusError",
         setup_required: "statusSetupRequired",
-        waiting_callback: "statusWaitingCallback",
-      }[status] ?? "statusStopped",
+        stopped: "statusStopped",
+      }[status],
     );
-  const platformName = (platform: string) =>
-    PLATFORMS.includes(platform as MessagingPlatformSlug)
-      ? t(`platforms.${platform}`)
-      : (getMessagingPlatform(platform)?.label ?? platform);
+  const platformName = (platform: MessagingPlatformSlug) =>
+    t(`platforms.${platform}`);
   const deleteChannel = connections.find((channel) => channel.id === deleteId);
-
   const moveChannel = connections.find((channel) => channel.id === moveId);
-  const targetSandbox = sandboxes.find(
-    (sandbox) => sandbox.id === targetSandboxId,
+  const startChannel = connections.find(
+    (channel) =>
+      channel.id === startId &&
+      channel.operator &&
+      channel.operator.id !== viewerId,
+  );
+  const targetAgent = agents.find(
+    (agent) => agent.id === targetAgentId && agent.id !== moveChannel?.agentId,
   );
   function closeDetails() {
     setEditingId(null);
     setMoveId(null);
+    setStartId(null);
     setDeleteId(null);
   }
   function openDetail(id: string, view: string) {
@@ -816,10 +797,18 @@ export function AgentMessagingPanel({
     if (view === "configure" || view === "access") {
       setSettingsView(view);
       setEditingId(id);
-    } else if (view === "migrate") {
-      setTargetSandboxId("");
+    } else if (view === "move") {
+      setTargetAgentId("");
       setMoveId(id);
-    } else if (view === "delete") setDeleteId(id);
+    } else if (view === "start") setStartId(id);
+    else if (view === "delete") setDeleteId(id);
+  }
+  function toggleRunning(channel: Channel) {
+    if (["running", "starting"].includes(channel.status))
+      void send({ action: "stop", connectionId: channel.id });
+    else if (channel.operator && channel.operator.id !== viewerId)
+      openDetail(channel.id, "start");
+    else void send({ action: "start", connectionId: channel.id });
   }
   async function add(platformSlug: MessagingPlatformSlug) {
     const names = new Set(
@@ -852,12 +841,14 @@ export function AgentMessagingPanel({
         await send({ action: "pair", connectionId: created.connectionId });
     }
   }
-  const detailChannel = editing ?? moveChannel ?? deleteChannel;
+  const detailChannel = editing ?? moveChannel ?? startChannel ?? deleteChannel;
   const detailView = editing
     ? settingsView
     : moveChannel
-      ? "migrate"
-      : "delete";
+      ? "move"
+      : startChannel
+        ? "start"
+        : "delete";
   const detailContent = (
     <>
       {editing && (
@@ -866,7 +857,6 @@ export function AgentMessagingPanel({
           channel={editing}
           endpoint={endpoint}
           view={settingsView}
-          agents={agents}
           pending={Boolean(pending)}
           error={error}
           send={send}
@@ -876,49 +866,35 @@ export function AgentMessagingPanel({
 
       {moveChannel && (
         <ChannelDetailPanel
-          title={t("migrateTitle", { name: moveChannel.name })}
+          title={t("moveTitle", { name: moveChannel.name })}
           onClose={() => {
             if (!pending) setMoveId(null);
           }}
         >
           <DialogBody>
             <DialogField
-              label={t("targetSandbox")}
-              htmlFor={targetSandboxFieldId}
-              dirty={targetSandboxId !== ""}
+              label={t("targetAgent")}
+              htmlFor={`${listId}-target-agent`}
+              dirty={targetAgentId !== ""}
             >
               <FormSelect
-                id={targetSandboxFieldId}
-                value={targetSandboxId}
+                id={`${listId}-target-agent`}
+                value={targetAgentId}
                 disabled={Boolean(pending)}
-                label={t("targetSandbox")}
+                label={t("targetAgent")}
                 options={[
-                  { value: "", label: t("selectSandbox") },
-                  sandboxes
-                    .filter((sandbox) => sandbox.id !== moveChannel.sandboxId)
-                    .map((sandbox) => ({
-                      value: sandbox.id,
-                      label: [
-                        sandbox.name,
-                        "/",
-                        sandbox.agentName ?? t("noAgent"),
-                      ].join(" "),
-                    })),
-                ]
-                  .flat()
-                  .filter((option) => option != null)}
-                onValueChange={(value) => setTargetSandboxId(value)}
+                  { value: "", label: t("selectAgent") },
+                  ...agents
+                    .filter((agent) => agent.id !== moveChannel.agentId)
+                    .map((agent) => ({ value: agent.id, label: agent.name })),
+                ]}
+                onValueChange={(value) => setTargetAgentId(value)}
                 className="w-full"
               />
             </DialogField>
             <p className="text-sm text-muted-foreground">
-              {t("migrateConfirmation")}
+              {t("moveConfirmation")}
             </p>
-            {targetSandbox && !targetSandbox.agentId && (
-              <p className="text-sm text-muted-foreground">
-                {t("targetHasNoAgent")}
-              </p>
-            )}
             {error && (
               <p role="alert" className="break-words text-sm text-destructive">
                 {error}
@@ -935,22 +911,76 @@ export function AgentMessagingPanel({
           >
             <Button
               type="button"
-              disabled={Boolean(pending) || !targetSandbox}
+              disabled={Boolean(pending) || !targetAgent}
               onClick={async () => {
+                if (!targetAgent) return;
                 if (
                   await send({
                     action: "move",
                     connectionId: moveChannel.id,
-                    sandboxId: targetSandboxId,
+                    agentId: targetAgent.id,
                   })
-                )
+                ) {
                   setMoveId(null);
+                  notify(
+                    t("channelMoved", {
+                      name: moveChannel.name,
+                      agent: targetAgent.name,
+                    }),
+                  );
+                }
               }}
               variant="primary"
               size="md"
             >
               <ArrowRightLeft className="size-4" />
-              {t("migrate")}
+              {t("move")}
+            </Button>
+          </DialogFooter>
+        </ChannelDetailPanel>
+      )}
+      {startChannel?.operator && (
+        <ChannelDetailPanel
+          title={t("startTitle", { name: startChannel.name })}
+          onClose={() => {
+            if (!pending) setStartId(null);
+          }}
+        >
+          <DialogBody>
+            <p className="text-sm text-muted-foreground">
+              {t("startAsViewer", { operator: startChannel.operator.name })}
+            </p>
+            {error && (
+              <p role="alert" className="break-words text-sm text-destructive">
+                {error}
+              </p>
+            )}
+          </DialogBody>
+          <DialogFooter
+            cancel={
+              <ChannelPanelCancel
+                disabled={Boolean(pending)}
+                onClick={() => setStartId(null)}
+              />
+            }
+          >
+            <Button
+              type="button"
+              disabled={Boolean(pending)}
+              onClick={async () => {
+                if (
+                  await send({
+                    action: "start",
+                    connectionId: startChannel.id,
+                  })
+                )
+                  setStartId(null);
+              }}
+              variant="primary"
+              size="md"
+            >
+              <Play className="size-4" />
+              {t("start")}
             </Button>
           </DialogFooter>
         </ChannelDetailPanel>
@@ -1063,7 +1093,7 @@ export function AgentMessagingPanel({
           {t("allChannels")}{" "}
           <span className="text-muted-foreground">{visible.length}</span>
         </Button>
-        {platforms.map((platform) => (
+        {PLATFORMS.map((platform) => (
           <Button
             key={platform}
             type="button"
@@ -1110,7 +1140,7 @@ export function AgentMessagingPanel({
           {selectedChannels.map((channel) => {
             const active = ["running", "starting"].includes(channel.status);
             const expanded = detailChannel?.id === channel.id;
-            const panelId = `${targetSandboxFieldId}-${channel.id}`;
+            const panelId = `${listId}-${channel.id}`;
             return (
               <div
                 key={channel.id}
@@ -1149,8 +1179,26 @@ export function AgentMessagingPanel({
                         </AnimatedBadge>
                       )}
                     </div>
-                    <p className="mt-1 truncate text-xs text-muted-foreground">
-                      {platformName(channel.platform)}
+                    <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="shrink-0">
+                        {platformName(channel.platform)}
+                      </span>
+                      {channel.operator && (
+                        <span
+                          className="flex min-w-0 items-center gap-1"
+                          title={t("operator")}
+                        >
+                          <span aria-hidden="true">·</span>
+                          <UserRound
+                            className="size-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">{t("operator")}</span>
+                          <span className="truncate">
+                            {channel.operator.name}
+                          </span>
+                        </span>
+                      )}
                     </p>
                     {channel.lastError && (
                       <p className="mt-1 break-words text-xs text-destructive">
@@ -1243,12 +1291,10 @@ export function AgentMessagingPanel({
                                 variant="ghost"
                                 size="sm"
                                 className="justify-start"
-                                onClick={() =>
-                                  openDetail(channel.id, "migrate")
-                                }
+                                onClick={() => openDetail(channel.id, "move")}
                               >
                                 <ArrowRightLeft className="size-4" />
-                                {t("migrate")}
+                                {t("move")}
                               </Button>
                               <Button
                                 variant="ghost"
@@ -1266,17 +1312,12 @@ export function AgentMessagingPanel({
                           checked={active}
                           disabled={Boolean(pending)}
                           ariaLabel={`${t(active ? "stop" : "start")} ${channel.name}`}
-                          onCheckedChange={() =>
-                            void send({
-                              action: active ? "stop" : "start",
-                              connectionId: channel.id,
-                            })
-                          }
+                          onCheckedChange={() => toggleRunning(channel)}
                         />
                       </>
                     ) : (
                       <ButtonLink
-                        href={`/app/${encodeURIComponent(slug)}/observability?tab=channels&channelId=${encodeURIComponent(channel.id)}${channel.agentId ? `&agentId=${encodeURIComponent(channel.agentId)}` : ""}`}
+                        href={`/app/${encodeURIComponent(slug)}/observability?tab=channels&channelId=${encodeURIComponent(channel.id)}&agentId=${encodeURIComponent(channel.agentId)}`}
                         variant="ghost"
                         size="sm"
                       >
@@ -1287,7 +1328,9 @@ export function AgentMessagingPanel({
                 </div>
                 {canManage && expanded && (
                   <div id={panelId} className="min-w-0 border-t border-border">
-                    {detailView === "migrate" || detailView === "delete" ? (
+                    {detailView === "move" ||
+                    detailView === "start" ||
+                    detailView === "delete" ? (
                       detailContent
                     ) : (
                       <Tabs
@@ -1329,7 +1372,7 @@ export function AgentMessagingPanel({
                         </div>
                         <div className="px-6 pb-4">
                           <ButtonLink
-                            href={`/app/${encodeURIComponent(slug)}/observability?tab=channels&channelId=${encodeURIComponent(channel.id)}${channel.agentId ? `&agentId=${encodeURIComponent(channel.agentId)}` : ""}`}
+                            href={`/app/${encodeURIComponent(slug)}/observability?tab=channels&channelId=${encodeURIComponent(channel.id)}&agentId=${encodeURIComponent(channel.agentId)}`}
                             variant="ghost"
                             size="sm"
                           >

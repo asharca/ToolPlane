@@ -8,10 +8,10 @@ import { db } from "@/lib/db";
 import { parseAgentMessageBody } from "./chat-body";
 import {
   buildMessagingSessionKey,
+  legacyChannelSource,
   normalizeAgentMessageEvent,
 } from "./messaging";
 import { admitChannelSender } from "./channel-sender-access";
-import { decryptChannelCredentials } from "./channel-connections";
 import {
   runningChannelMessageQueue,
   AgentMessageQueueError,
@@ -22,12 +22,7 @@ function normalized(
   connection: AgentChannelConnection,
 ) {
   const saved = row.payload as Record<string, unknown>;
-  if (
-    saved.agentId !== connection.agentId ||
-    saved.sandboxId !== connection.sandboxId
-  )
-    return null;
-  if (row.kind === "callback") return parseAgentMessageBody(saved.body);
+  if (saved.agentId !== connection.agentId) return null;
   const event = saved.event as
     | {
         text: string;
@@ -41,14 +36,14 @@ function normalized(
         roleIds?: string[];
         images?: unknown[];
         files?: unknown[];
-        slackFileIds?: string[];
+        pendingMedia?: unknown[];
       }
     | undefined;
   if (
     !event ||
     event.images?.length ||
     event.files?.length ||
-    event.slackFileIds?.length
+    event.pendingMedia?.length
   )
     return null;
   return parseAgentMessageBody({
@@ -76,9 +71,8 @@ export async function queueRunningChannelMessages(
     where: { id: connectionId },
   });
   if (
-    !connection?.agentId ||
-    !connection.a2aActorId ||
-    !["running", "starting", "waiting_callback"].includes(connection.status)
+    !connection?.a2aActorId ||
+    !["running", "starting"].includes(connection.status)
   )
     return;
   const rows = await db.agentChannelInboundEvent.findMany({
@@ -93,7 +87,6 @@ export async function queueRunningChannelMessages(
     const event = normalizeAgentMessageEvent(body);
     const decision = await admitChannelSender({
       connection,
-      credentials: decryptChannelCredentials(connection.credentials),
       source: event.source,
       roleIds: body.metadata?.roleIds,
     });
@@ -109,27 +102,10 @@ export async function queueRunningChannelMessages(
       ...scope,
       sessionKey: queueKey,
     });
-    if (!control) {
-      const saved = row.payload as {
-        hostedIngress?: boolean;
-        legacySessionKey?: string;
-      };
-      const source =
-        row.kind === "hosted" || saved.hostedIngress
-          ? {
-              ...event.source,
-              chatType: "dm" as const,
-              threadId:
-                event.source.platform === "feishu" && event.source.threadId
-                  ? `thread:${event.source.threadId}`
-                  : undefined,
-            }
-          : event.source;
-      control = runningChannelMessageQueue({
-        ...scope,
-        sessionKey: `channel:${connection.id}:${saved.legacySessionKey ?? buildMessagingSessionKey(source)}`,
-      });
-    }
+    control ??= runningChannelMessageQueue({
+      ...scope,
+      sessionKey: `channel:${connection.id}:${buildMessagingSessionKey(legacyChannelSource(event.source))}`,
+    });
     if (!control) return;
     try {
       const result = await control.send({

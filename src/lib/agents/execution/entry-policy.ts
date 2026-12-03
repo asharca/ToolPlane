@@ -103,15 +103,12 @@ export async function createEntryPolicy(
           workspaceId: grant.workspaceId,
           agentId: grant.agentId,
           a2aActorId: grant.actorId,
-          status: { in: ["running", "starting", "waiting_callback"] },
+          status: { in: ["running", "starting"] },
         },
         select: {
           agentId: true,
-          sandboxId: true,
           platform: true,
-          config: true,
           credentials: true,
-          inboundTokenHash: true,
           a2aActorId: true,
         },
       });

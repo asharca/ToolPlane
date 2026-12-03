@@ -1,9 +1,12 @@
 import {
   ChannelAdapter,
   type ChannelAdapterConfig,
+  type ChannelMessageEvent,
+  type ChannelPendingMedia,
 } from "../../ChannelAdapter";
+import { MAX_PENDING_MEDIA } from "../../constants";
 import { FILE_EXTENSION_MIME_MAP, splitMessage } from "../../utils";
-import type { FileAttachment, ImageAttachment } from "../../media";
+import { type FileAttachment, hydratePendingMedia } from "../../media";
 import { WeixinBot } from "./WeChatProtocol";
 
 // Cherry's iLink transport, with credentials supplied by ToolPlane's encrypted DB.
@@ -38,35 +41,26 @@ export class WeChatAdapter extends ChannelAdapter {
     this.bot = bot;
     bot.onMessage(async (message) => {
       if (signal.aborted) return;
-      const allowed = config.allowed_chat_ids ?? [];
-      if (allowed.length && !allowed.includes(message.userId)) return;
-      const images: ImageAttachment[] = [];
-      for (const item of message._imageItems ?? []) {
-        const data = await bot.downloadImage(item);
-        const match = data?.match(/^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/);
-        if (match) images.push({ media_type: match[1], data: match[2] });
-      }
-      const files = [];
-      for (const item of message._fileItems ?? []) {
-        const file = await bot.downloadFile(item);
-        if (file)
-          files.push({
-            filename: file.filename,
-            data: file.data.toString("base64"),
-            size: file.data.length,
-            media_type:
-              file.mediaType === "application/octet-stream"
-                ? FILE_EXTENSION_MIME_MAP[
-                    file.filename.split(".").at(-1)?.toLowerCase() ?? ""
-                  ] || file.mediaType
-                : file.mediaType,
-          });
-      }
-      if (
-        signal.aborted ||
-        (!message.text.trim() && !images.length && !files.length)
-      )
-        return;
+      // CDN media references are downloaded only after admission.
+      const pendingMedia: ChannelPendingMedia[] = [
+        ...(message._imageItems ?? []).map(
+          (item, index): ChannelPendingMedia => ({
+            kind: "image",
+            id: `${message.messageId}:image:${index}`,
+            extra: { item: JSON.stringify(item) },
+          }),
+        ),
+        ...(message._fileItems ?? []).map(
+          (file, index): ChannelPendingMedia => ({
+            kind: "file",
+            id: `${message.messageId}:file:${index}`,
+            name: file.filename,
+            mimeType: file.mediaType,
+            extra: { item: JSON.stringify(file.item) },
+          }),
+        ),
+      ].slice(0, MAX_PENDING_MEDIA);
+      if (!message.text.trim() && !pendingMedia.length) return;
       this.emit("message", {
         chatId: message.userId,
         chatType: "dm",
@@ -74,8 +68,7 @@ export class WeChatAdapter extends ChannelAdapter {
         userName: message.userId,
         messageId: message.messageId,
         text: message.text,
-        images,
-        files,
+        ...(pendingMedia.length ? { pendingMedia } : {}),
       });
     });
     void bot.run().catch((error: unknown) => {
@@ -90,6 +83,38 @@ export class WeChatAdapter extends ChannelAdapter {
   protected async performDisconnect() {
     await this.bot?.stop();
     this.bot = null;
+  }
+  override async hydrateInbound(
+    event: ChannelMessageEvent,
+  ): Promise<ChannelMessageEvent> {
+    const bot = this.bot;
+    if (!bot) throw new Error("WeChat is not connected.");
+    return hydratePendingMedia(event, async (media) => {
+      const item = JSON.parse(media.extra?.item ?? "null");
+      if (!item) return null;
+      if (media.kind === "image") {
+        const data = await bot.downloadImage(item);
+        const match = data?.match(/^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/);
+        return match ? { media_type: match[1], data: match[2] } : null;
+      }
+      const file = await bot.downloadFile({
+        item,
+        filename: media.name ?? "file",
+        mediaType: media.mimeType ?? "application/octet-stream",
+      });
+      if (!file) return null;
+      return {
+        filename: file.filename,
+        data: file.data.toString("base64"),
+        size: file.data.length,
+        media_type:
+          file.mediaType === "application/octet-stream"
+            ? FILE_EXTENSION_MIME_MAP[
+                file.filename.split(".").at(-1)?.toLowerCase() ?? ""
+              ] || file.mediaType
+            : file.mediaType,
+      };
+    });
   }
   async sendMessage(chatId: string, text: string) {
     const bot = this.bot;

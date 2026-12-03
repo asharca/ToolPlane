@@ -39,7 +39,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { budgetDto, groupedUsage, usageTotals, utcMonth } from "./usage";
 import { parseRuntimeFailure } from "./runtime-failure";
-import { hostedRunnerSpec } from "./platform-runner";
+import { getMessagingPlatform } from "./platforms";
 import { liveAgentChannelStatus } from "./channel-runtime";
 import { parseMessagingPromptSource } from "./messaging";
 
@@ -75,7 +75,7 @@ async function deliveryData(
     where: { id: parsed.data.connectionId, workspaceId, agentId },
     select: { platform: true },
   });
-  if (!connection || !hostedRunnerSpec(connection.platform)) return null;
+  if (!connection || !getMessagingPlatform(connection.platform)) return null;
   return {
     deliveryConnectionId: parsed.data.connectionId,
     deliveryChatId: parsed.data.chatId,
@@ -272,7 +272,7 @@ export async function handleAgentAutomation(
     });
     const connections = await Promise.all(
       rows
-        .filter((row) => hostedRunnerSpec(row.platform))
+        .filter((row) => getMessagingPlatform(row.platform))
         .map(async (row) => {
           const conversations = await db.conversation.findMany({
             where: {
