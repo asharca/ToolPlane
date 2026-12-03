@@ -28,7 +28,6 @@ import {
   nativeUiProjection,
 } from "@/lib/agents/execution/native-ui";
 import type { Prisma } from "@prisma/client";
-import { encryptSecretText } from "@/lib/security/secrets";
 import { publishFixtureAgentRevision } from "./agent-revision-fixture";
 import { GET, POST } from "@/app/api/v1/workspaces/[slug]/agent-channels/route";
 import {
@@ -246,9 +245,6 @@ it("reads channel history with isolated, gap-free live and older cursors", async
       platform: "telegram",
       name: "History",
       credentials: {},
-      inboundTokenHash: randomUUID(),
-      inboundTokenSecret: encryptSecretText("history-fixture-token"),
-      inboundTokenPrefix: "history-fixture",
     },
   });
   const conversation = await db.conversation.create({
@@ -440,9 +436,6 @@ it("keeps channel interjections durable on an ended-round race, rechecks sender 
       platform: "weixin",
       name: "Follow-up queue",
       credentials: {},
-      inboundTokenHash: randomUUID(),
-      inboundTokenSecret: encryptSecretText("queue-fixture-token"),
-      inboundTokenPrefix: "queue-fixture",
       status: "running",
       openToAll: true,
       a2aActorId: assertDefined(identity.user).id,
@@ -458,19 +451,13 @@ it("keeps channel interjections durable on an ended-round race, rechecks sender 
     workspaceId: workspace.id,
     queueKey: sessionKey,
     dedupeKey: randomUUID(),
-    kind: "callback" as const,
     payload: {
-      workspaceId: workspace.id,
       agentId,
-      sandboxId: channel.sandboxId,
-      body: {
-        message: "The next message",
-        source: {
-          platform: "weixin",
-          chatId: "pi-commands-user",
-          userId: "external-sender-not-platform-actor",
-          messageId: randomUUID(),
-        },
+      event: {
+        text: "The next message",
+        chatId: "pi-commands-user",
+        userId: "external-sender-not-platform-actor",
+        messageId: randomUUID(),
       },
     },
   };
@@ -511,11 +498,7 @@ it("keeps channel interjections durable on an ended-round race, rechecks sender 
     ended = false;
     await db.agentChannelConnection.update({
       where: { id: channel.id },
-      data: {
-        senderPolicyVersion: 2,
-        openToAll: false,
-        unauthorizedDm: "ignore",
-      },
+      data: { openToAll: false, unauthorizedDm: "ignore" },
     });
     await queueRunningChannelMessages(channel.id, sessionKey);
     expect(delivered).toEqual([]);
@@ -1013,10 +996,9 @@ describe("workspace channels", () => {
     ).toBe(1);
   });
 
-  it("isolates sandbox configuration, migrates credentials, and routes pinned SDK turns to the target Agent session", async () => {
-    const sandboxes = await Promise.all(
+  it("moves a channel to another Agent with its credentials and routes pinned SDK turns to the target Agent session", async () => {
+    const [source, target] = await Promise.all(
       ["Source", "Target"].map(async (name) => {
-        const sandbox = await createSandbox(workspace.id, name);
         const agent = await db.agent.create({
           data: {
             workspaceId: workspace.id,
@@ -1027,21 +1009,24 @@ describe("workspace channels", () => {
             model: "test",
           },
         });
-        await db.agentSandbox.create({
-          data: { agentId: agent.id, sandboxId: sandbox.id, isDefault: true },
-        });
-        await enableNativeAgent(agent.id, sandbox.id);
-        return { ...sandbox, agent };
+        await enableNativeAgent(agent.id);
+        return agent;
       }),
     );
-    const [source, target] = sandboxes;
-    const foreign = await createSandbox(other.id, "Foreign sandbox");
+    const foreignAgent = await db.agent.create({
+      data: {
+        workspaceId: other.id,
+        name: "Foreign",
+        slug: `foreign-move-${randomUUID()}`,
+        runtimeKind: "pi-sdk",
+      },
+    });
     vi.mocked(startAgentChannelRunner).mockResolvedValue({});
     const rawCreate = await command({
       action: "create",
       platform: "weixin",
-      name: "WeChat sandbox",
-      agentId: source.agent.id,
+      name: "WeChat move",
+      agentId: source.id,
       credentials: {
         WEIXIN_TOKEN: "wechat-private-token",
         WEIXIN_ACCOUNT_ID: "wechat-account",
@@ -1052,41 +1037,23 @@ describe("workspace channels", () => {
     const before = await db.agentChannelConnection.findUniqueOrThrow({
       where: { id: connectionId },
     });
-    expect(before).toMatchObject({
-      sandboxId: source.id,
-      agentId: source.agent.id,
-    });
+    expect(before).toMatchObject({ agentId: source.id });
     const listing = await GET(
-      new Request(`http://localhost?agentId=${target.agent.id}`),
+      new Request(`http://localhost?agentId=${target.id}`),
       { params: Promise.resolve({ slug: workspace.slug }) },
     );
     expect((await listing.json()).connections).toEqual([]);
-    expect(
-      (
-        await command({
-          action: "create",
-          platform: "weixin",
-          sandboxId: foreign.id,
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await command({
-          action: "update",
-          connectionId,
-          agentId: target.agent.id,
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (await command({ action: "move", connectionId, sandboxId: foreign.id }))
-        .status,
-    ).toBe(400);
+    for (const body of [
+      { action: "create", platform: "weixin" },
+      { action: "update", connectionId, agentId: target.id },
+      { action: "move", connectionId },
+      { action: "move", connectionId, agentId: foreignAgent.id },
+    ])
+      expect((await command(body)).status).toBe(400);
     expect(
       (
         await command(
-          { action: "move", connectionId, sandboxId: target.id },
+          { action: "move", connectionId, agentId: target.id },
           other.slug,
         )
       ).status,
@@ -1100,12 +1067,11 @@ describe("workspace channels", () => {
         a2aActorId: assertDefined(identity.user).id,
       },
     });
-    const run = (agent: string, sandbox: string, conversationId?: string) =>
+    const run = (agent: string, conversationId?: string) =>
       runAgentChannelMessage({
         workspaceId: workspace.id,
         connectionId,
         agentId: agent,
-        sandboxId: sandbox,
         rawBody: {
           message: "Hello",
           conversationId,
@@ -1116,7 +1082,7 @@ describe("workspace channels", () => {
           },
         },
       });
-    const original = await run(source.agent.id, source.id);
+    const original = await run(source.id);
     expect(original.status).toBe(200);
     const historyId = (original.body as { conversationId: string })
       .conversationId;
@@ -1127,7 +1093,7 @@ describe("workspace channels", () => {
     const moved = await command({
       action: "move",
       connectionId,
-      sandboxId: target.id,
+      agentId: target.id,
     });
     expect(moved.status).toBe(200);
     expect(JSON.stringify(await moved.json())).not.toContain(
@@ -1137,11 +1103,9 @@ describe("workspace channels", () => {
       where: { id: connectionId },
     });
     expect(after).toMatchObject({
-      sandboxId: target.id,
-      agentId: target.agent.id,
+      agentId: target.id,
       credentials: before.credentials,
       config: before.config,
-      inboundTokenHash: before.inboundTokenHash,
     });
     expect(
       vi.mocked(stopAgentChannelRunner).mock.invocationCallOrder[0],
@@ -1156,67 +1120,45 @@ describe("workspace channels", () => {
         a2aActorId: assertDefined(identity.user).id,
       },
     });
-    expect((await run(source.agent.id, source.id)).status).toBe(404);
-    expect((await run(target.agent.id, target.id, historyId)).status).toBe(404);
-    const targetReply = await run(target.agent.id, target.id);
+    expect((await run(source.id)).status).toBe(404);
+    expect((await run(target.id, historyId)).status).toBe(404);
+    const targetReply = await run(target.id);
     expect(targetReply.status).toBe(200);
     const targetBinding = await nativeBinding(
       (targetReply.body as { conversationId: string }).conversationId,
     );
     expect(targetBinding.context).toMatchObject({
       targetKind: "local",
-      agentId: target.agent.id,
+      agentId: target.id,
     });
     expect(targetBinding.lastTask.grant).toMatchObject({
       actorId: assertDefined(identity.user).id,
     });
-    expect((await nativeBinding(historyId)).context.agentId).toBe(
-      source.agent.id,
-    );
+    expect((await nativeBinding(historyId)).context.agentId).toBe(source.id);
     expect(runAgentEntry).toHaveBeenLastCalledWith(
       expect.objectContaining({
         kind: "channel",
         channelId: connectionId,
         actorId: assertDefined(identity.user).id,
-        agentId: target.agent.id,
+        agentId: target.id,
       }),
     );
     expect(
       await db.conversation.findUnique({ where: { id: historyId } }),
-    ).toMatchObject({ agentId: source.agent.id });
+    ).toMatchObject({ agentId: source.id });
 
     vi.mocked(startAgentChannelRunner)
       .mockResolvedValueOnce({ error: "Cannot connect" })
       .mockResolvedValue({});
     expect(
-      (await command({ action: "move", connectionId, sandboxId: source.id }))
+      (await command({ action: "move", connectionId, agentId: source.id }))
         .status,
     ).toBe(400);
     expect(
       await db.agentChannelConnection.findUnique({
         where: { id: connectionId },
       }),
-    ).toMatchObject({
-      sandboxId: target.id,
-      agentId: target.agent.id,
-      credentials: before.credentials,
-    });
-
-    const empty = await createSandbox(workspace.id, "Unassigned");
-    expect(
-      (await command({ action: "move", connectionId, sandboxId: empty.id }))
-        .status,
-    ).toBe(200);
-    expect(
-      await db.agentChannelConnection.findUnique({
-        where: { id: connectionId },
-      }),
-    ).toMatchObject({
-      sandboxId: empty.id,
-      agentId: null,
-      status: "stopped",
-      credentials: before.credentials,
-    });
+    ).toMatchObject({ agentId: target.id, credentials: before.credentials });
     await command({ action: "delete", connectionId });
   });
 
@@ -1281,12 +1223,9 @@ describe("workspace channels", () => {
     const updated = await command({
       action: "update",
       connectionId,
-      agentId,
       name: "Renamed",
-      credentials: {
-        DISCORD_BOT_TOKEN: "private-bot-secret",
-        DISCORD_ALLOWED_USERS: "42",
-      },
+      credentials: { DISCORD_BOT_TOKEN: "private-bot-secret" },
+      access: { allowedUserIds: ["42"] },
     });
     expect(updated.status).toBe(200);
     const view = await updated.json();
@@ -1298,14 +1237,15 @@ describe("workspace channels", () => {
     ).toMatchObject({
       name: "Renamed",
       agentId,
-      credentialValues: { DISCORD_ALLOWED_USERS: "42" },
+      credentialValues: {},
+      access: { allowedUserIds: ["42"] },
     });
     expect(
       (
         await command({
           action: "update",
           connectionId,
-          credentials: { DISCORD_BOT_TOKEN: "", DISCORD_ALLOWED_USERS: "" },
+          credentials: { DISCORD_BOT_TOKEN: "" },
         })
       ).status,
     ).toBe(200);
@@ -1326,7 +1266,6 @@ describe("workspace channels", () => {
         })
       ).status,
     ).toBe(400);
-    const moveTarget = await createSandbox(other.id, "Foreign move target");
     for (const input of [
       { action: "update", connectionId },
       { action: "start", connectionId },
@@ -1334,7 +1273,7 @@ describe("workspace channels", () => {
       { action: "delete", connectionId },
       { action: "pair", connectionId },
       { action: "check", connectionId },
-      { action: "move", connectionId, sandboxId: moveTarget.id },
+      { action: "move", connectionId, agentId: foreignAgentId },
     ]) {
       const response = await command(input, other.slug);
       expect(response.status).toBe(404);
@@ -1437,10 +1376,7 @@ describe("workspace channels", () => {
           agentId,
           platform: "telegram",
           name,
-          credentials: {
-            TELEGRAM_BOT_TOKEN: "test-token",
-            TELEGRAM_ALLOWED_USERS: "42",
-          },
+          credentials: { TELEGRAM_BOT_TOKEN: "test-token" },
         }),
       ),
     );
@@ -1452,6 +1388,7 @@ describe("workspace channels", () => {
       data: {
         status: "running",
         unauthorizedDm: "ignore",
+        allowedUserIds: ["42"],
         a2aActorId: assertDefined(identity.user).id,
       },
     });
@@ -1517,20 +1454,6 @@ describe("workspace channels", () => {
       data: { status: "stopped" },
     });
     expect((await run(first.id, "Stopped")).status).toBe(409);
-    await db.agentChannelConnection.update({
-      where: { id: first.id },
-      data: { agentId: null },
-    });
-    expect(
-      (
-        await runAgentChannelMessage({
-          connectionId: first.id,
-          workspaceId: workspace.id,
-          agentId: null,
-          rawBody: { message: "Unbound" },
-        })
-      ).status,
-    ).toBe(409);
   });
 });
 

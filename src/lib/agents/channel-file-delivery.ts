@@ -72,12 +72,16 @@ export async function deliverChannelReplyFiles({
           const bytes = Buffer.from(await new Response(stream).arrayBuffer());
           if (bytes.length !== row.size)
             throw new Error("Attachment size mismatch.");
-          await adapter.sendFile(chatId, {
-            data: bytes.toString("base64"),
-            media_type: row.mimeType,
-            filename: row.name,
-            size: row.size,
-          });
+          await adapter.sendFile(
+            chatId,
+            {
+              data: bytes.toString("base64"),
+              media_type: row.mimeType,
+              filename: row.name,
+              size: row.size,
+            },
+            options,
+          );
           continue;
         } catch {
           // Transport errors may include request bodies; never log their contents.

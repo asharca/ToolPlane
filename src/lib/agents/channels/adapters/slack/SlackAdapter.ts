@@ -1,8 +1,9 @@
 // Adapted from Cherry Studio. See NOTICE for source and license.
 import { getTransportSettings } from "@/lib/admin/transport-settings";
 import {
-  type FileAttachment,
-  type ImageAttachment,
+  downloadFileAsBase64,
+  downloadImageAsBase64,
+  hydratePendingMedia,
   MAX_FILE_SIZE_BYTES,
 } from "../../media";
 import { streamTail } from "../../text";
@@ -14,9 +15,10 @@ import {
   type ChannelAdapterConfig,
   type ChannelAdmissionReceipt,
   type ChannelMessageEvent,
+  type ChannelPendingMedia,
   type SendMessageOptions,
 } from "../../ChannelAdapter";
-import { isSlashCommand, MAX_INBOUND_PAYLOAD_BYTES } from "../../constants";
+import { isSlashCommand, MAX_PENDING_MEDIA } from "../../constants";
 import { FlushController } from "../../FlushController";
 import { splitMessage } from "../../utils";
 import { toSlackMarkdown } from "./slackMarkdown";
@@ -49,6 +51,7 @@ type SlackMessageEvent = {
   files?: SlackFile[];
   ts: string;
   thread_ts?: string;
+  parent_user_id?: string;
   channel_type?: string; // 'im' for DMs, 'channel'/'group' for channels
 };
 
@@ -227,7 +230,6 @@ export class SlackAdapter extends ChannelAdapter {
   private ws: WebSocket | null = null;
   private readonly botToken: string;
   private readonly appToken: string;
-  private readonly allowedChannelIds: string[];
 
   private botUserId: string | null = null;
   private reconnectAttempts = 0;
@@ -248,11 +250,9 @@ export class SlackAdapter extends ChannelAdapter {
 
   constructor(config: ChannelAdapterConfig<"slack">) {
     super(config);
-    const { bot_token, app_token, allowed_channel_ids } = config.channelConfig;
+    const { bot_token, app_token } = config.channelConfig;
     this.botToken = bot_token;
     this.appToken = app_token;
-    this.allowedChannelIds = allowed_channel_ids ?? [];
-    this.notifyChatIds = [...this.allowedChannelIds];
   }
 
   protected override async checkReady(): Promise<boolean> {
@@ -442,7 +442,6 @@ export class SlackAdapter extends ChannelAdapter {
       return receipt.acknowledge();
 
     const chatId = event.channel;
-    if (!this.isAllowed(chatId)) return receipt.acknowledge();
 
     const userId = event.user ?? "";
     const userName = userId;
@@ -462,16 +461,28 @@ export class SlackAdapter extends ChannelAdapter {
       replyInThread: Boolean(threadId),
     };
 
-    // Strip bot mentions from text
     const rawText = event.text ?? "";
+    const mentioned =
+      this.botUserId !== null &&
+      (rawText.includes(`<@${this.botUserId}>`) ||
+        rawText.includes(`<@${this.botUserId}|`) ||
+        (threadId !== undefined && event.parent_user_id === this.botUserId));
     const text = rawText.replace(/<@[A-Z0-9]+>/g, "").trim();
 
-    // Store stable file IDs. Profile lookups and authenticated downloads run after ACK.
-    const slackFileIds = event.files
+    // Store stable file IDs. Profile lookups and authenticated downloads run after admission.
+    const pendingMedia = event.files
       ?.filter((file) => file.size <= MAX_FILE_SIZE_BYTES)
-      .slice(0, 20)
-      .map((file) => file.id);
-    if (!text && !slackFileIds?.length) return receipt.acknowledge();
+      .slice(0, MAX_PENDING_MEDIA)
+      .map(
+        (file): ChannelPendingMedia => ({
+          kind: file.mimetype?.startsWith("image/") ? "image" : "file",
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimetype,
+          size: file.size,
+        }),
+      );
+    if (!text && !pendingMedia?.length) return receipt.acknowledge();
 
     if (isSlashCommand(text)) {
       const cmd = text.split(/\s+/)[0].slice(1) as
@@ -502,7 +513,8 @@ export class SlackAdapter extends ChannelAdapter {
           userName,
           messageId: event.ts,
           text,
-          slackFileIds,
+          mentioned,
+          ...(pendingMedia?.length ? { pendingMedia } : {}),
         },
         receipt,
       );
@@ -513,38 +525,17 @@ export class SlackAdapter extends ChannelAdapter {
     event: ChannelMessageEvent,
   ): Promise<ChannelMessageEvent> {
     const userName = await this.resolveUserName(event.userId);
-    if (!event.slackFileIds?.length) return { ...event, userName };
-    const images: ImageAttachment[] = [];
-    const files: FileAttachment[] = [];
-    let bytes = Buffer.byteLength(JSON.stringify(event));
-    for (const id of event.slackFileIds) {
-      const { file } = (await this.apiRequest("files.info", { file: id })) as {
-        file: SlackFile;
-      };
-      if (bytes + 4 * Math.ceil(file.size / 3) > MAX_INBOUND_PAYLOAD_BYTES)
-        throw new Error(
-          "Channel inbound payload exceeds the attachment limit.",
-        );
-      if (file.mimetype.startsWith("image/")) {
-        const image = await this.downloadSlackFile(file.url_private);
-        if (!image) throw new Error("Slack attachment download failed.");
-        bytes += image.data.length;
-        images.push(image);
-      } else {
-        const attachment = await this.downloadSlackFileAsAttachment(
-          file.url_private,
-          file.name,
-        );
-        if (!attachment) throw new Error("Slack attachment download failed.");
-        bytes += attachment.data.length;
-        files.push(attachment);
-      }
-      if (bytes > MAX_INBOUND_PAYLOAD_BYTES)
-        throw new Error(
-          "Channel inbound payload exceeds the attachment limit.",
-        );
-    }
-    return { ...event, userName, images, files };
+    const init = { headers: { Authorization: `Bearer ${this.botToken}` } };
+    return hydratePendingMedia({ ...event, userName }, async (media) => {
+      const { file } = (await this.apiRequest("files.info", {
+        file: media.id,
+      })) as { file: SlackFile };
+      const attachment = file.mimetype.startsWith("image/")
+        ? await downloadImageAsBase64(file.url_private, init)
+        : await downloadFileAsBase64(file.url_private, file.name, init);
+      if (!attachment) throw new Error("Slack attachment download failed.");
+      return attachment;
+    });
   }
 
   private async handleSlashCommand(
@@ -557,7 +548,6 @@ export class SlackAdapter extends ChannelAdapter {
     const userName = payload.user_name ?? "";
 
     if (!chatId) return;
-    if (!this.isAllowed(chatId)) return;
 
     if (command) {
       this.emit("command", {
@@ -574,11 +564,6 @@ export class SlackAdapter extends ChannelAdapter {
 
   // ─── Helpers ────────────────────────────────────────────────
 
-  private isAllowed(chatId: string): boolean {
-    if (this.allowedChannelIds.length === 0) return true;
-    return this.allowedChannelIds.includes(chatId);
-  }
-
   private async resolveUserName(userId: string): Promise<string> {
     if (!userId) return "";
     const cached = this.userNameCache.get(userId);
@@ -593,59 +578,6 @@ export class SlackAdapter extends ChannelAdapter {
       return name;
     } catch {
       return userId;
-    }
-  }
-
-  /**
-   * Download a Slack private file URL using bot token authorization.
-   * Slack file URLs (url_private) require Bearer auth.
-   */
-  private async downloadSlackFile(
-    url: string,
-  ): Promise<ImageAttachment | null> {
-    try {
-      const response = await fetch(url, {
-        headers: { Authorization: `Bearer ${this.botToken}` },
-      });
-      if (!response.ok) return null;
-      const contentLength = response.headers.get("content-length");
-      if (
-        contentLength &&
-        Number.parseInt(contentLength, 10) > MAX_FILE_SIZE_BYTES
-      )
-        return null;
-      const contentType = response.headers.get("content-type") || "image/png";
-      const mediaType = contentType.split(";")[0].trim();
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length > MAX_FILE_SIZE_BYTES) return null;
-      return { data: buffer.toString("base64"), media_type: mediaType };
-    } catch {
-      return null;
-    }
-  }
-
-  private async downloadSlackFileAsAttachment(
-    url: string,
-    filename: string,
-  ): Promise<FileAttachment | null> {
-    try {
-      const response = await fetch(url, {
-        headers: { Authorization: `Bearer ${this.botToken}` },
-      });
-      if (!response.ok) return null;
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length > MAX_FILE_SIZE_BYTES) return null;
-      const contentType =
-        response.headers.get("content-type") || "application/octet-stream";
-      const mediaType = contentType.split(";")[0].trim();
-      return {
-        filename,
-        data: buffer.toString("base64"),
-        media_type: mediaType,
-        size: buffer.length,
-      };
-    } catch {
-      return null;
     }
   }
 

@@ -15,7 +15,6 @@ import {
   updateAgentChannelConnectionCredentials,
   moveAgentChannelConnection,
 } from "@/lib/agents/channel-connections";
-import { listChannelSandboxes } from "@/lib/agents/channel-sandboxes";
 import { toAgentChannelConnectionClientView } from "@/lib/agents/channel-connection-client";
 import {
   liveAgentChannelStatus,
@@ -31,7 +30,6 @@ import {
   requestAgentChannelPairing,
 } from "@/lib/agents/channel-pairing";
 import { getMessagingPlatform } from "@/lib/agents/platforms";
-import { hostedRunnerSpec } from "@/lib/agents/platform-runner";
 import {
   listChannelSenderAccess,
   approveChannelPairing,
@@ -47,6 +45,11 @@ export const maxDuration = 60;
 declare global {
   var __toolplaneChannelCommands: Map<string, Promise<Response>> | undefined;
 }
+
+const idList = z
+  .array(z.string().trim().min(1).max(200))
+  .max(500)
+  .transform((ids) => [...new Set(ids)]);
 
 const commandSchema = z
   .object({
@@ -68,8 +71,7 @@ const commandSchema = z
     connectionId: z.string().min(1).max(200).optional(),
     platform: z.string().max(40).optional(),
     name: z.string().trim().min(1).max(120).optional(),
-    agentId: z.string().min(1).max(200).nullable().optional(),
-    sandboxId: z.string().min(1).max(200).optional(),
+    agentId: z.string().min(1).max(200).optional(),
     credentials: z.record(z.string().max(80), z.string().max(8000)).default({}),
     requestId: z.string().min(1).max(200).optional(),
     platformUserId: z.string().trim().min(1).max(200).optional(),
@@ -78,10 +80,11 @@ const commandSchema = z
       .object({
         openToAll: z.boolean().optional(),
         unauthorizedDm: z.enum(["pair", "ignore", "decline"]).optional(),
-        adminUserIds: z
-          .array(z.string().trim().min(1).max(200))
-          .max(500)
-          .optional(),
+        adminUserIds: idList.optional(),
+        allowedUserIds: idList.optional(),
+        allowedChatIds: idList.optional(),
+        allowedRoleIds: idList.optional(),
+        groupTrigger: z.enum(["mention", "all", "off"]).optional(),
       })
       .strict()
       .optional(),
@@ -94,8 +97,11 @@ const commandSchema = z
       .optional(),
   })
   .strict()
-  .refine((input) => input.action !== "move" || Boolean(input.sandboxId))
-  .refine((input) => input.action !== "create" || Boolean(input.agentId))
+  // An Agent is chosen at creation and changed only by an explicit move.
+  .refine(
+    (input) =>
+      ["create", "move"].includes(input.action) === Boolean(input.agentId),
+  )
   .refine(
     (input) =>
       !["approvePairing", "dismissPairing"].includes(input.action) ||
@@ -164,7 +170,7 @@ export const GET = withRequestLogging(
       }
       const scope = {
         conversation: {
-          agentId: channel.agentId ?? "",
+          agentId: channel.agentId,
           agent: { workspaceId: workspace.id },
           runtimeSessionKey: { startsWith: `channel:${channel.id}:` },
         },
@@ -248,17 +254,16 @@ export const GET = withRequestLogging(
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    const [connections, agents, sandboxes] = await Promise.all([
+    const [connections, agents] = await Promise.all([
       channelList(workspace.id, query.get("agentId") || undefined),
       db.agent.findMany({
         where: { workspaceId: workspace.id, ...ORDINARY_AGENT_FILTER },
         select: { id: true, name: true },
         orderBy: { name: "asc" },
       }),
-      listChannelSandboxes(workspace.id),
     ]);
     return Response.json(
-      { connections, agents, sandboxes },
+      { connections, agents, viewerId: workspace.actorId },
       { headers: { "Cache-Control": "no-store" } },
     );
   },
@@ -298,10 +303,7 @@ export const POST = withRequestLogging(
     const platform = getMessagingPlatform(
       existing?.platform ?? input.platform ?? "",
     );
-    if (
-      !platform ||
-      (input.action === "create" && !hostedRunnerSpec(platform.slug))
-    ) {
+    if (!platform) {
       return Response.json(
         { error: "Unsupported channel platform" },
         { status: 400 },
@@ -313,10 +315,8 @@ export const POST = withRequestLogging(
         return (
           !field ||
           (value !== "" &&
-            ((field.inputType === "boolean" &&
-              !["true", "false"].includes(value)) ||
-              (field.options &&
-                !field.options.some((option) => option.value === value))))
+            field.options &&
+            !field.options.some((option) => option.value === value))
         );
       },
     );
@@ -348,9 +348,6 @@ export const POST = withRequestLogging(
             });
         });
       };
-      if (existing && !["stop", "delete"].includes(input.action)) {
-        await bindOperator(existing.id, input.action === "start");
-      }
       let result: { error?: string; upgraded?: number; skipped?: number } = {};
       if (input.action === "create") {
         const created = await createAgentChannelConnection({
@@ -367,8 +364,7 @@ export const POST = withRequestLogging(
           await bindOperator(connectionId);
           if (
             platform.slug === "weixin" &&
-            created.connection?.agentId &&
-            !created.connection.missingStartCredentialNames.length
+            !created.connection?.missingStartCredentialNames.length
           ) {
             result = await startAgentChannelRunner(workspace.id, connectionId);
           }
@@ -383,7 +379,6 @@ export const POST = withRequestLogging(
               workspaceId: workspace.id,
               connectionId: existingConnectionId,
               name: input.name,
-              agentId: input.agentId,
               credentials: input.credentials,
               access: input.access,
               sessions: input.sessions,
@@ -399,6 +394,8 @@ export const POST = withRequestLogging(
             clearAgentChannelLogs(existingConnectionId);
             break;
           case "start":
+            // Starting is the explicit choice of whose authority the channel runs with.
+            await bindOperator(existingConnectionId, true);
             result = await startAgentChannelRunner(
               workspace.id,
               existingConnectionId,
@@ -427,7 +424,8 @@ export const POST = withRequestLogging(
                 workspace.id,
                 existingConnectionId,
               );
-              if (paired?.pairing?.status === "ready" && paired.agentId) {
+              if (paired?.pairing?.status === "ready") {
+                await bindOperator(existingConnectionId, true);
                 result = await startAgentChannelRunner(
                   workspace.id,
                   existingConnectionId,
@@ -436,7 +434,7 @@ export const POST = withRequestLogging(
             }
             break;
           case "move":
-            if (!input.sandboxId)
+            if (!input.agentId)
               return Response.json(
                 { error: "Invalid channel configuration" },
                 { status: 400 },
@@ -444,7 +442,7 @@ export const POST = withRequestLogging(
             result = await moveAgentChannelConnection(
               workspace.id,
               existingConnectionId,
-              input.sandboxId,
+              input.agentId,
             );
             break;
           case "approvePairing":
@@ -518,6 +516,7 @@ export const POST = withRequestLogging(
             ? { upgraded: result.upgraded, skipped: result.skipped }
             : {}),
           connections: await channelList(workspace.id),
+          viewerId: workspace.actorId,
         },
         {
           status: result.error ? 400 : 200,

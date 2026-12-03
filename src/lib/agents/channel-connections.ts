@@ -1,17 +1,11 @@
 import "server-only";
+import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
   encryptSecretRecord,
   decryptSecretRecord,
-  encryptSecretText,
-  decryptSecretText,
 } from "@/lib/security/secrets";
-import {
-  createAgentChannelToken,
-  hashAgentChannelToken,
-  tokenPrefix,
-} from "@/lib/agents/channel-token";
 import {
   pairingFromConfig,
   type AgentChannelPairingState,
@@ -23,39 +17,44 @@ import {
   type MessagingPlatform,
   type MessagingPlatformSlug,
 } from "@/lib/agents/platforms";
-import { hostedRunnerSpec } from "@/lib/agents/platform-runner";
 import { ORDINARY_AGENT_FILTER } from "@/lib/agents/queries";
-import { agentChannelSandboxId, getChannelSandbox } from "./channel-sandboxes";
-import { channelLegacyPolicyBackfill } from "./channel-sender-access";
 import { writeAudit } from "@/lib/observability/audit";
+
+export type AgentChannelStatus =
+  | "running"
+  | "starting"
+  | "stopped"
+  | "error"
+  | "setup_required";
+export type AgentChannelGroupTrigger = "mention" | "all" | "off";
+
+export type AgentChannelAccess = {
+  openToAll: boolean;
+  unauthorizedDm: "pair" | "ignore" | "decline";
+  adminUserIds: string[];
+  allowedUserIds: string[];
+  allowedChatIds: string[];
+  allowedRoleIds: string[];
+  groupTrigger: AgentChannelGroupTrigger;
+  pendingCount: number;
+};
 
 export type AgentChannelConnectionView = {
   id: string;
-  agentId: string | null;
-  sandboxId: string | null;
+  agentId: string;
   workspaceId: string;
   platform: MessagingPlatformSlug;
   platformLabel: string;
   name: string;
-  status: string;
-  publicEndpointRequired: boolean;
-  setupFlow: string;
-  connectionMode: string;
-  runnerSupported: boolean;
+  status: AgentChannelStatus;
   credentialNames: string[];
   credentialValues: Record<string, string>;
   missingStartCredentialNames: string[];
   pairing: AgentChannelPairingState | null;
-  access: {
-    openToAll: boolean;
-    unauthorizedDm: "pair" | "ignore" | "decline";
-    adminUserIds: string[];
-    pendingCount: number;
-  };
+  access: AgentChannelAccess;
   sessions: { groupSessionsPerUser: boolean; threadSessionsPerUser: boolean };
   revisions: { currentVersion: number | null; outdatedConversations: number };
-  inboundToken: string;
-  inboundTokenPrefix: string;
+  operator: { id: string; name: string } | null;
   runnerPid: number | null;
   lastError: string | null;
   lastStartedAt: Date | null;
@@ -64,9 +63,20 @@ export type AgentChannelConnectionView = {
   updatedAt: Date;
 };
 
-type ChannelRow = Awaited<
-  ReturnType<typeof db.agentChannelConnection.findFirstOrThrow>
->;
+const channelInclude = {
+  a2aActor: { select: { id: true, name: true, email: true } },
+} satisfies Prisma.AgentChannelConnectionInclude;
+type ChannelRow = Prisma.AgentChannelConnectionGetPayload<{
+  include: typeof channelInclude;
+}>;
+
+const STATUSES: readonly string[] = [
+  "running",
+  "starting",
+  "stopped",
+  "error",
+  "setup_required",
+] satisfies AgentChannelStatus[];
 
 function asCredentialNames(raw: Prisma.JsonValue | null): string[] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
@@ -105,10 +115,16 @@ function statusForCredentials(
   platform: MessagingPlatform,
   credentials: Record<string, string>,
 ) {
-  if (missingStartCredentialNames(platform, credentials).length)
-    return "setup_required";
-  if (platform.publicEndpointRequired) return "waiting_callback";
-  return "stopped";
+  return missingStartCredentialNames(platform, credentials).length
+    ? "setup_required"
+    : "stopped";
+}
+
+function isUniqueViolation(error: unknown) {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  );
 }
 
 type ChannelSummary = {
@@ -161,15 +177,12 @@ function toView(
     id: row.id,
     workspaceId: row.workspaceId,
     agentId: row.agentId,
-    sandboxId: row.sandboxId,
     platform: platform.slug,
     platformLabel: platform.label,
     name: row.name,
-    status: row.status,
-    publicEndpointRequired: platform.publicEndpointRequired,
-    setupFlow: platform.setupFlow,
-    connectionMode: platform.connectionMode,
-    runnerSupported: Boolean(hostedRunnerSpec(platform.slug)),
+    status: STATUSES.includes(row.status)
+      ? (row.status as AgentChannelStatus)
+      : "stopped",
     credentialNames: asCredentialNames(row.credentials),
     credentialValues: Object.fromEntries(
       platform.credentials
@@ -190,6 +203,13 @@ function toView(
           ? row.unauthorizedDm
           : "pair",
       adminUserIds: row.adminUserIds,
+      allowedUserIds: row.allowedUserIds,
+      allowedChatIds: row.allowedChatIds,
+      allowedRoleIds: row.allowedRoleIds,
+      groupTrigger:
+        row.groupTrigger === "all" || row.groupTrigger === "off"
+          ? row.groupTrigger
+          : "mention",
       pendingCount,
     },
     sessions: {
@@ -197,8 +217,12 @@ function toView(
       threadSessionsPerUser: row.threadSessionsPerUser,
     },
     revisions: { currentVersion, outdatedConversations },
-    inboundToken: decryptSecretText(row.inboundTokenSecret),
-    inboundTokenPrefix: row.inboundTokenPrefix,
+    operator: row.a2aActor
+      ? {
+          id: row.a2aActor.id,
+          name: row.a2aActor.name ?? row.a2aActor.email,
+        }
+      : null,
     runnerPid: row.runnerPid,
     lastError: row.lastError,
     lastStartedAt: row.lastStartedAt,
@@ -214,6 +238,7 @@ export async function listAgentChannelConnections(
 ) {
   const rows = await db.agentChannelConnection.findMany({
     where: { workspaceId, agentId },
+    include: channelInclude,
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
   });
   return channelViews(rows, workspaceId);
@@ -225,15 +250,11 @@ export async function getAgentChannelConnection(
 ) {
   const row = await db.agentChannelConnection.findFirst({
     where: { id: connectionId, workspaceId },
+    include: channelInclude,
   });
   return row ? ((await channelViews([row], workspaceId))[0] ?? null) : null;
 }
 
-export async function getAgentChannelConnectionRaw(connectionId: string) {
-  return db.agentChannelConnection.findUnique({ where: { id: connectionId } });
-}
-
-/** Channels belong to an Agent; their sandbox link is derived from it, never chosen. */
 export async function createAgentChannelConnection(params: {
   workspaceId: string;
   agentId: string;
@@ -246,10 +267,6 @@ export async function createAgentChannelConnection(params: {
   if (!platform) return { error: `Unsupported platform: ${params.platform}` };
   if (!(await hasChannelAgent(params.workspaceId, params.agentId)))
     return { error: "Agent not found." };
-  const sandboxId = await agentChannelSandboxId(
-    params.workspaceId,
-    params.agentId,
-  );
 
   const cleaned = cleanCredentials(
     platformCredentials(platform, params.credentials),
@@ -258,36 +275,26 @@ export async function createAgentChannelConnection(params: {
   if (!params.draft && missing.length)
     return { error: `Missing required credentials: ${missing.join(", ")}` };
 
-  const token = createAgentChannelToken();
   const name = params.name?.trim() || platform.label;
   try {
     const row = await db.agentChannelConnection.create({
       data: {
         workspaceId: params.workspaceId,
         agentId: params.agentId,
-        sandboxId,
         platform: platform.slug,
         name,
         status: statusForCredentials(platform, cleaned),
-        config: {
-          setupFlow: platform.setupFlow,
-          connectionMode: platform.connectionMode,
-          publicEndpointRequired: platform.publicEndpointRequired,
-          runner: hostedRunnerSpec(platform.slug),
-        },
         credentials: encryptSecretRecord(cleaned) as Prisma.InputJsonValue,
-        inboundTokenHash: hashAgentChannelToken(token),
-        inboundTokenSecret: encryptSecretText(token) as Prisma.InputJsonValue,
-        inboundTokenPrefix: tokenPrefix(token),
       },
+      include: channelInclude,
     });
     return {
       connection: (await channelViews([row], params.workspaceId))[0] ?? null,
     };
-  } catch {
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error;
     return {
-      error:
-        "A channel with that platform and name already exists in this sandbox.",
+      error: "This Agent already has a channel with that platform and name.",
     };
   }
 }
@@ -297,14 +304,8 @@ export async function updateAgentChannelConnectionCredentials(params: {
   connectionId: string;
   credentials: Record<string, string>;
   name?: string;
-  agentId?: string | null;
   actorId?: string;
-  access?: Partial<
-    Pick<
-      AgentChannelConnectionView["access"],
-      "openToAll" | "unauthorizedDm" | "adminUserIds"
-    >
-  >;
+  access?: Partial<Omit<AgentChannelAccess, "pendingCount">>;
   sessions?: Partial<AgentChannelConnectionView["sessions"]>;
 }): Promise<{
   error?: string;
@@ -316,59 +317,29 @@ export async function updateAgentChannelConnectionCredentials(params: {
   if (!row) return { error: "Channel connection not found." };
   const platform = getMessagingPlatform(row.platform);
   if (!platform) return { error: `Unsupported platform: ${row.platform}` };
-  if (
-    params.agentId &&
-    !(await hasChannelAgent(params.workspaceId, params.agentId))
-  ) {
-    return { error: "Agent not found." };
-  }
-  const sandbox = row.sandboxId
-    ? await getChannelSandbox(params.workspaceId, row.sandboxId)
-    : null;
-  if (
-    row.sandboxId &&
-    (!sandbox ||
-      (params.agentId !== undefined && params.agentId !== sandbox.agentId))
-  ) {
-    return { error: "Use channel migration to change its sandbox and Agent." };
-  }
-  const sandboxId =
-    row.sandboxId ??
-    (params.agentId
-      ? await agentChannelSandboxId(params.workspaceId, params.agentId)
-      : null);
   if (params.name !== undefined && !params.name.trim())
     return { error: "Channel name is required." };
+  if (platform.slug !== "discord" && params.access?.allowedRoleIds?.length)
+    return { error: "Role allowlists are only supported for Discord." };
 
   const current = decryptChannelCredentials(row.credentials);
   const changes = platformCredentials(platform, params.credentials);
-  // Empty password inputs preserve secrets; empty non-secret fields clear allowlists/settings.
+  // Empty password inputs preserve secrets; empty non-secret fields clear the setting.
   for (const field of platform.credentials) {
     if (field.secret && !changes[field.name]) delete changes[field.name];
   }
   const next = cleanCredentials({ ...current, ...changes });
-  const legacyKey = `${row.platform.toUpperCase()}_ALLOW_ALL_USERS`;
-  const migratePolicy =
-    row.senderPolicyVersion === 1 ||
-    legacyKey in current ||
-    legacyKey in params.credentials;
-  const legacyCredentials = {
-    ...next,
-    ...(legacyKey in params.credentials
-      ? { [legacyKey]: params.credentials[legacyKey] }
-      : {}),
-  };
-  const legacyOpenToAll = migratePolicy
-    ? channelLegacyPolicyBackfill(row.platform, legacyCredentials)
-    : undefined;
-  delete next[legacyKey];
+  const credentialsChanged = !isDeepStrictEqual(next, current);
 
+  // channel-runtime imports this module; load it lazily to break the cycle.
   const {
     liveAgentChannelStatus,
     stopAgentChannelRunner,
     startAgentChannelRunner,
   } = await import("@/lib/agents/channel-runtime");
-  const restart = liveAgentChannelStatus(row.id) !== "stopped";
+  // Only a transport change needs a new connection; access and sessions are read per message.
+  const restart =
+    credentialsChanged && liveAgentChannelStatus(row.id) !== "stopped";
   if (restart) await stopAgentChannelRunner(params.workspaceId, row.id);
   try {
     const updated = await db.$transaction(async (tx) => {
@@ -376,18 +347,11 @@ export async function updateAgentChannelConnectionCredentials(params: {
         where: { id: row.id, workspaceId: params.workspaceId },
         data: {
           name: params.name?.trim(),
-          agentId: params.agentId,
-          sandboxId,
-          status: statusForCredentials(platform, next),
-          lastError: null,
-          credentials: encryptSecretRecord(next) as Prisma.InputJsonValue,
-          ...(migratePolicy
+          ...(credentialsChanged
             ? {
-                senderPolicyVersion: 2,
-                openToAll: legacyOpenToAll,
-                ...(row.senderPolicyVersion === 1
-                  ? { groupSessionsPerUser: !hostedRunnerSpec(row.platform) }
-                  : {}),
+                status: statusForCredentials(platform, next),
+                lastError: null,
+                credentials: encryptSecretRecord(next) as Prisma.InputJsonValue,
               }
             : {}),
           ...params.access,
@@ -409,11 +373,7 @@ export async function updateAgentChannelConnectionCredentials(params: {
         });
       return updated;
     });
-    if (
-      restart &&
-      updated.agentId &&
-      !missingStartCredentialNames(platform, next).length
-    ) {
+    if (restart && !missingStartCredentialNames(platform, next).length) {
       const result = await startAgentChannelRunner(params.workspaceId, row.id);
       if (result.error) return result;
     }
@@ -425,33 +385,28 @@ export async function updateAgentChannelConnectionCredentials(params: {
     };
   } catch (error) {
     if (restart) await startAgentChannelRunner(params.workspaceId, row.id);
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === "P2002"
-    ) {
+    if (isUniqueViolation(error))
       return {
-        error:
-          "A channel with that platform and name already exists in this sandbox.",
+        error: "This Agent already has a channel with that platform and name.",
       };
-    }
     throw error;
   }
 }
 
+/** Rebinds a channel to another ordinary Agent of the same workspace. */
 export async function moveAgentChannelConnection(
   workspaceId: string,
   connectionId: string,
-  sandboxId: string,
+  agentId: string,
 ) {
   const row = await db.agentChannelConnection.findFirst({
     where: { id: connectionId, workspaceId },
   });
   if (!row) return { error: "Channel connection not found." };
-  const target = await getChannelSandbox(workspaceId, sandboxId);
-  if (!target) return { error: "Target sandbox not found." };
-  if (row.sandboxId === target.id && row.agentId === target.agentId) return {};
+  if (row.agentId === agentId) return {};
+  if (!(await hasChannelAgent(workspaceId, agentId)))
+    return { error: "Agent not found." };
+  // channel-runtime imports this module; load it lazily to break the cycle.
   const {
     liveAgentChannelStatus,
     startAgentChannelRunner,
@@ -462,17 +417,11 @@ export async function moveAgentChannelConnection(
   let moved = false;
   try {
     await db.agentChannelConnection.update({
-      where: { id: connectionId },
-      data: {
-        sandboxId: target.id,
-        agentId: target.agentId,
-        status: "stopped",
-        runnerPid: null,
-        lastError: null,
-      },
+      where: { id: connectionId, workspaceId },
+      data: { agentId, status: "stopped", runnerPid: null, lastError: null },
     });
     moved = true;
-    if (restart && target.agentId) {
+    if (restart) {
       const result = await startAgentChannelRunner(workspaceId, connectionId);
       if (result.error) throw new Error(result.error);
     }
@@ -481,23 +430,15 @@ export async function moveAgentChannelConnection(
     if (moved) {
       await stopAgentChannelRunner(workspaceId, connectionId);
       await db.agentChannelConnection.update({
-        where: { id: connectionId },
-        data: {
-          sandboxId: row.sandboxId,
-          agentId: row.agentId,
-          status: "stopped",
-        },
+        where: { id: connectionId, workspaceId },
+        data: { agentId: row.agentId, status: "stopped" },
       });
     }
     if (restart) await startAgentChannelRunner(workspaceId, connectionId);
     return {
-      error:
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "P2002"
-          ? "The target sandbox already has a channel with this platform and name."
-          : "Channel migration failed; its original binding was retained.",
+      error: isUniqueViolation(error)
+        ? "The target Agent already has a channel with this platform and name."
+        : "Channel move failed; its original Agent was retained.",
     };
   }
 }
@@ -511,38 +452,11 @@ export async function deleteAgentChannelConnection(
   });
 }
 
-export async function updateAgentChannelStatus(
-  workspaceId: string,
-  connectionId: string,
-  data: {
-    status: string;
-    runnerPid?: number | null;
-    lastError?: string | null;
-    lastStartedAt?: Date | null;
-    lastEventAt?: Date | null;
-  },
-) {
-  await db.agentChannelConnection.updateMany({
-    where: { id: connectionId, workspaceId },
-    data,
-  });
-}
-
 export async function touchAgentChannelEvent(connectionId: string) {
   await db.agentChannelConnection.update({
     where: { id: connectionId },
     data: { lastEventAt: new Date(), lastError: null },
   });
-}
-
-export async function findAgentChannelByInboundToken(
-  connectionId: string,
-  token: string,
-) {
-  const row = await db.agentChannelConnection.findFirst({
-    where: { id: connectionId, inboundTokenHash: hashAgentChannelToken(token) },
-  });
-  return row;
 }
 
 export function decryptChannelCredentials(

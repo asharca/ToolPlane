@@ -167,9 +167,10 @@ async function sessionScope(
   agent: Agent,
   sandboxId: string,
 ): Promise<Prisma.ConversationWhereInput> {
+  // Channel history belongs to the Agent's channels, whichever sandbox the turn ran in.
   const channels = await db.agentChannelConnection.findMany({
-    where: { workspaceId: agent.workspaceId, sandboxId },
-    select: { id: true, agentId: true },
+    where: { workspaceId: agent.workspaceId, agentId: agent.id },
+    select: { id: true },
   });
   return {
     agent: { workspaceId: agent.workspaceId, ...ORDINARY_AGENT_FILTER },
@@ -194,16 +195,10 @@ async function sessionScope(
           },
         },
       },
-      ...channels.flatMap((channel) =>
-        channel.agentId
-          ? [
-              {
-                agentId: channel.agentId,
-                runtimeSessionKey: { startsWith: `channel:${channel.id}:` },
-              },
-            ]
-          : [],
-      ),
+      ...channels.map((channel) => ({
+        agentId: agent.id,
+        runtimeSessionKey: { startsWith: `channel:${channel.id}:` },
+      })),
     ],
   };
 }

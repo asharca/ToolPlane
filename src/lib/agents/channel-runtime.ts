@@ -1,5 +1,4 @@
 import "server-only";
-import { channelToolApprovalReply } from "./execution/tool-approvals";
 import type { NormalizedMessagingSource } from "./messaging";
 import {
   assertRuntimeOwner,
@@ -11,7 +10,6 @@ import { db } from "@/lib/db";
 import { logSystemEvent } from "@/lib/observability/system";
 import { defineFailures } from "@/lib/errors/registry";
 import { decryptChannelCredentials } from "./channel-connections";
-import { hostedRunnerSpec } from "./platform-runner";
 import { getMessagingPlatform, missingStartCredentialNames } from "./platforms";
 import { appendAgentChannelLog } from "./channel-runtime-logs";
 import { admitChannelSender } from "./channel-sender-access";
@@ -25,10 +23,8 @@ import {
   startChannelInboundRecovery,
   stopChannelInboundRecovery,
 } from "./channel-inbound-queue";
-import type { Prisma } from "@prisma/client";
-import { getChannelSandbox } from "./channel-sandboxes";
+import type { AgentChannelConnection, Prisma } from "@prisma/client";
 import { ORDINARY_AGENT_FILTER } from "./queries";
-import { isAgentEndpointRuntimeSandboxConfig } from "./public-api/tool-policy";
 import { createChannelAdapter } from "./channels/create-adapter";
 import {
   runAgentChannelMessage,
@@ -63,16 +59,60 @@ function undeliveredReply(reply: string, delivered: readonly string[]) {
   return reply.slice(position).trim();
 }
 
+/**
+ * Whether a group, channel or thread message is meant for the bot. Direct messages,
+ * platform commands and approval replies always are; otherwise `groupTrigger` decides.
+ * In `mention` mode a thread the bot already has a conversation in keeps following up
+ * without a mention.
+ */
+async function addressedToChannel(
+  connection: Pick<
+    AgentChannelConnection,
+    "id" | "agentId" | "platform" | "groupTrigger"
+  >,
+  event: ChannelMessageEvent,
+  command: boolean,
+) {
+  const chatType = event.chatType ?? "dm";
+  if (chatType === "dm") return true;
+  if (connection.groupTrigger === "off") return false;
+  if (
+    connection.groupTrigger === "all" ||
+    command ||
+    event.mentioned ||
+    /^\/(approve|deny)(?:[\s@]|$)/i.test(event.text.trim())
+  )
+    return true;
+  if (!event.threadId) return false;
+  const thread = `channel:${connection.id}:${buildMessagingSessionKey({
+    platform: connection.platform,
+    chatType,
+    chatId: event.chatId,
+    threadId: event.threadId,
+  })}`;
+  return Boolean(
+    await db.conversation.findFirst({
+      where: {
+        agentId: connection.agentId,
+        OR: [
+          { runtimeSessionKey: thread },
+          { runtimeSessionKey: { startsWith: `${thread}:` } },
+        ],
+      },
+      select: { id: true },
+    }),
+  );
+}
+
 type RunnerState = {
   adapter: ChannelAdapter;
   workspaceId: string;
   agentId: string;
-  sandboxId: string | null;
   status: "running" | "starting";
   cleanup: () => void;
   pendingWrite: Promise<unknown>;
 };
-type Restart = Pick<RunnerState, "workspaceId" | "sandboxId" | "agentId"> & {
+type Restart = Pick<RunnerState, "workspaceId" | "agentId"> & {
   attempts: number;
   due: number;
 };
@@ -111,47 +151,23 @@ async function checkRunnerBindings() {
   }
   monitor.checking = true;
   try {
+    // A channel stays bound while it exists and its Agent is still an ordinary Agent.
     const rows = await db.agentChannelConnection.findMany({
-      where: { id: { in: [...new Set([...live.keys(), ...retry.keys()])] } },
-      select: {
-        id: true,
-        workspaceId: true,
-        agentId: true,
-        sandboxId: true,
-        status: true,
-        sandbox: {
-          select: {
-            workspaceId: true,
-            config: true,
-            agentLinks: {
-              where: { agent: ORDINARY_AGENT_FILTER },
-              select: { agent: { select: { id: true, workspaceId: true } } },
-            },
-          },
-        },
+      where: {
+        id: { in: [...new Set([...live.keys(), ...retry.keys()])] },
+        agent: ORDINARY_AGENT_FILTER,
       },
+      select: { id: true, workspaceId: true, agentId: true, status: true },
     });
     const bound = new Map(rows.map((row) => [row.id, row]));
     const matches = (
       id: string,
-      expected: Pick<RunnerState, "workspaceId" | "agentId" | "sandboxId">,
+      expected: Pick<RunnerState, "workspaceId" | "agentId">,
     ) => {
       const row = bound.get(id);
-      if (
-        !row ||
-        row.workspaceId !== expected.workspaceId ||
-        row.agentId !== expected.agentId ||
-        row.sandboxId !== expected.sandboxId
-      )
-        return false;
-      if (!row.sandboxId) return true;
-      const sandbox = row.sandbox;
       return (
-        sandbox?.workspaceId === expected.workspaceId &&
-        !isAgentEndpointRuntimeSandboxConfig(sandbox.config) &&
-        sandbox.agentLinks.find(
-          ({ agent }) => agent.workspaceId === expected.workspaceId,
-        )?.agent.id === expected.agentId
+        row?.workspaceId === expected.workspaceId &&
+        row.agentId === expected.agentId
       );
     };
     for (const [id, state] of live) {
@@ -236,12 +252,12 @@ export function liveAgentChannelStatus(
 export async function reconcileAgentChannelRunners() {
   startChannelInboundRecovery();
   const channels = await db.agentChannelConnection.findMany({
-    where: { status: { in: ["running", "starting"] }, agentId: { not: null } },
+    where: { status: { in: ["running", "starting"] } },
     select: { id: true, workspaceId: true, platform: true },
   });
   let started = 0;
   for (const channel of channels) {
-    if (!hostedRunnerSpec(channel.platform)) continue;
+    if (!getMessagingPlatform(channel.platform)) continue;
     try {
       if (
         !(await startAgentChannelRunner(channel.workspaceId, channel.id)).error
@@ -333,28 +349,9 @@ async function start(
     restart &&
     (restart.workspaceId !== workspaceId ||
       restart.agentId !== row.agentId ||
-      restart.sandboxId !== row.sandboxId ||
       !["starting", "running", "error"].includes(row.status))
   )
     return { error: "Channel binding changed." };
-  if (row.sandboxId) {
-    const sandbox = await getChannelSandbox(workspaceId, row.sandboxId);
-    if (!sandbox?.agentId)
-      return {
-        error: "Assign an Agent to this sandbox before starting the channel.",
-      };
-    if (row.agentId !== sandbox.agentId) {
-      if (restart || runners().has(connectionId))
-        return { error: "Stop the channel before changing its sandbox Agent." };
-      await db.agentChannelConnection.update({
-        where: { id: row.id },
-        data: { agentId: sandbox.agentId },
-      });
-      row.agentId = sandbox.agentId;
-    }
-  }
-  if (!row.agentId)
-    return { error: "Bind an agent before starting the channel." };
   const agent = await db.agent.findFirst({
     where: { id: row.agentId, workspaceId },
     select: { runtimeKind: true, currentRevisionVersion: true },
@@ -366,7 +363,7 @@ async function start(
     };
   if (runners().has(connectionId)) return {};
   const platform = getMessagingPlatform(row.platform);
-  if (!platform || !hostedRunnerSpec(row.platform))
+  if (!platform)
     return { error: "This platform has no native channel transport." };
   const credentials = decryptChannelCredentials(row.credentials);
   const secrets = platform.credentials
@@ -396,7 +393,6 @@ async function start(
       adapter,
       workspaceId,
       agentId: row.agentId,
-      sandboxId: row.sandboxId,
       status: "starting",
       cleanup: () => {},
       pendingWrite: Promise.resolve(),
@@ -450,7 +446,6 @@ async function start(
         deferRestart(connectionId, {
           workspaceId,
           agentId: active.agentId,
-          sandboxId: active.sandboxId,
           attempts: restarts.get(connectionId)?.attempts ?? 0,
           due: 0,
         });
@@ -468,7 +463,6 @@ async function start(
                   id: connectionId,
                   workspaceId,
                   agentId: active.agentId,
-                  sandboxId: active.sandboxId,
                   status: { in: ["running", "starting"] },
                 },
                 data: {
@@ -558,53 +552,24 @@ async function start(
     ) => {
       if (!current()) throw new Error("Channel runner unavailable.");
       const connection = await db.agentChannelConnection.findFirst({
-        where: {
-          id: connectionId,
-          workspaceId,
-          agentId: active.agentId,
-          sandboxId: active.sandboxId,
-        },
+        where: { id: connectionId, workspaceId, agentId: active.agentId },
+        select: { id: true },
       });
       if (!connection) return;
-      const admission = await admitChannelSender({
-        connection,
-        credentials: decryptChannelCredentials(connection.credentials),
-        source: event,
-        roleIds: event.roleIds,
-      });
-      if (!admission.allowed) {
-        if (admission.reply)
-          await adapter.sendMessage(event.chatId, admission.reply, {
-            replyToMessageId: event.messageId,
-          });
-        else
-          await adapter.sendPendingReply(
+      // Media is fetched only for admitted senders; admission ran before persistence.
+      if (adapter.hydrateInbound) {
+        try {
+          event = await adapter.hydrateInbound(event);
+        } catch {
+          log("error", "Channel attachments could not be downloaded.");
+          await adapter.sendMessage(
             event.chatId,
-            "This command is not allowed by the channel access policy.",
+            "附件超出大小限制或无法下载，未处理这条消息。",
             { replyToMessageId: event.messageId },
           );
-        return;
+          return;
+        }
       }
-      const approvalReply = await channelToolApprovalReply({
-        connectionId,
-        workspaceId,
-        agentId: active.agentId,
-        source: {
-          ...event,
-          platform: row.platform,
-          chatType: event.chatType ?? "dm",
-        },
-        text: event.text,
-        roleIds: event.roleIds,
-      });
-      if (approvalReply !== null) {
-        await adapter.sendMessage(event.chatId, approvalReply, {
-          replyToMessageId: event.threadId ?? event.messageId,
-          replyInThread: event.replyInThread,
-        });
-        return;
-      }
-      if (adapter.hydrateInbound) event = await adapter.hydrateInbound(event);
       const replyOptions = {
         replyToMessageId:
           row.platform === "telegram"
@@ -668,12 +633,9 @@ async function start(
         workspaceId,
         connectionId,
         agentId: active.agentId,
-        sandboxId: active.sandboxId,
+        inboundDedupeKey: dedupeKey,
         inboundFiles,
         signal: controller.signal,
-        inboundPersisted: true,
-        inboundDedupeKey: dedupeKey,
-        hostedIngress: true,
         onUiRequired: async (message) => {
           if (current() && !controller.signal.aborted)
             await adapter
@@ -805,34 +767,28 @@ async function start(
         const saved = payload as unknown as {
           event: ChannelMessageEvent;
           agentId: string;
-          sandboxId: string | null;
         };
-        if (
-          saved.agentId !== active.agentId ||
-          saved.sandboxId !== active.sandboxId
-        )
-          return;
+        if (saved.agentId !== active.agentId) return;
         await processEvent(saved.event, dedupeKey);
       },
     );
     const enqueue = (
       event: ChannelMessageEvent,
       receipt?: ChannelAdmissionReceipt,
+      command = false,
     ) => {
       void (async () => {
         if (!current()) return;
         const connection = await db.agentChannelConnection.findFirst({
-          where: {
-            id: connectionId,
-            workspaceId,
-            agentId: active.agentId,
-            sandboxId: active.sandboxId,
-          },
+          where: { id: connectionId, workspaceId, agentId: active.agentId },
         });
         if (!connection) return;
+        if (!(await addressedToChannel(connection, event, command))) {
+          receipt?.acknowledge();
+          return;
+        }
         const decision = await admitChannelSender({
           connection,
-          credentials: decryptChannelCredentials(connection.credentials),
           source: event,
           roleIds: event.roleIds,
         });
@@ -861,7 +817,8 @@ async function start(
           conversationId: event.conversationId,
           roleIds: event.roleIds,
           replyInThread: event.replyInThread,
-          slackFileIds: event.slackFileIds,
+          mentioned: event.mentioned,
+          pendingMedia: event.pendingMedia?.slice(0, 20),
           images: event.images?.slice(0, 20),
           files: event.files?.slice(
             0,
@@ -886,13 +843,8 @@ async function start(
           workspaceId,
           queueKey,
           dedupeKey,
-          kind: "hosted",
           payload: JSON.parse(
-            JSON.stringify({
-              event: bounded,
-              agentId: active.agentId,
-              sandboxId: active.sandboxId,
-            }),
+            JSON.stringify({ event: bounded, agentId: active.agentId }),
           ) as Prisma.InputJsonValue,
         });
         receipt?.acknowledge();
@@ -919,6 +871,7 @@ async function start(
             text: `/${event.command}${event.args ? ` ${event.args}` : ""}`,
           },
           receipt,
+          true,
         ),
     );
     watchRunnerBindings();

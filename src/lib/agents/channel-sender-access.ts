@@ -9,8 +9,9 @@ import {
   decryptSecretRecord,
   encryptSecretRecord,
 } from "@/lib/security/secrets";
-import { hostedRunnerSpec } from "@/lib/agents/platform-runner";
 import { sendChannelNotice } from "@/lib/agents/channel-runtime";
+
+export const CHANNEL_SENDER_POLICY_VERSION = 3;
 
 export type ChannelChatType = "dm" | "group" | "channel" | "thread";
 export type ChannelSenderSource = {
@@ -30,6 +31,9 @@ export type ChannelAccessConnection = Pick<
   | "openToAll"
   | "unauthorizedDm"
   | "adminUserIds"
+  | "allowedUserIds"
+  | "allowedChatIds"
+  | "allowedRoleIds"
 >;
 export type ChannelSenderDecision =
   | { allowed: true; role: "admin" | "user" }
@@ -52,58 +56,8 @@ function pairingCode() {
     () => alphabet[randomInt(alphabet.length)],
   ).join("");
 }
-function ids(value: string | undefined) {
-  return (value ?? "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
-}
 function includesId(list: string[], id: string | undefined) {
   return list.includes("*") || Boolean(id && list.includes(id));
-}
-function legacyRule(
-  platform: string,
-  credentials: Record<string, string>,
-  source: ChannelSenderSource,
-  roleIds: unknown,
-): DenialRule | null {
-  const prefix = platform.toUpperCase();
-  const users = credentials[`${prefix}_ALLOWED_USERS`];
-  const policy =
-    credentials[
-      `${prefix}_${source.chatType && source.chatType !== "dm" ? "GROUP" : "DM"}_POLICY`
-    ];
-  if (policy === "disabled") return "disabled";
-  if (
-    (["allowlist", "pairing"].includes(policy) && !users?.trim()) ||
-    (!users?.trim() && credentials[`${prefix}_ALLOW_ALL_USERS`] === "false")
-  )
-    return "user_not_allowed";
-  const allows = (raw: string | undefined, id: string | undefined) => {
-    const values = ids(raw);
-    return !values.length || includesId(values, id);
-  };
-  if (
-    platform === "discord" &&
-    credentials.DISCORD_ALLOWED_ROLES?.trim() &&
-    (!Array.isArray(roleIds) ||
-      !roleIds.some(
-        (id) =>
-          typeof id === "string" &&
-          allows(credentials.DISCORD_ALLOWED_ROLES, id),
-      ))
-  )
-    return "role_not_allowed";
-  if (!allows(users, source.userId)) return "user_not_allowed";
-  const chats =
-    credentials[`${prefix}_ALLOWED_CHATS`] ??
-    credentials[`${prefix}_ALLOWED_CHANNELS`];
-  const rawChatId = ["discord", "qqbot"].includes(platform)
-    ? source.chatId?.replace(/^(?:channel|dm|group|guild|c2c):/, "")
-    : source.chatId;
-  return allows(chats, source.chatId) || allows(chats, rawChatId)
-    ? null
-    : "chat_not_allowed";
 }
 
 async function unauthorizedReply(
@@ -174,67 +128,52 @@ async function unauthorizedReply(
 
 export async function admitChannelSender(input: {
   connection: ChannelAccessConnection;
-  credentials: Record<string, string>;
   source: ChannelSenderSource;
   roleIds?: unknown;
 }): Promise<ChannelSenderDecision> {
-  const { connection, credentials, source, roleIds } = input;
-  const prefix = connection.platform.toUpperCase();
-  const policy =
-    credentials[
-      `${prefix}_${source.chatType && source.chatType !== "dm" ? "GROUP" : "DM"}_POLICY`
-    ];
+  const { connection, source, roleIds } = input;
   const admin = Boolean(
     source.userId && connection.adminUserIds.includes(source.userId),
   );
+  const rawChatId = ["discord", "qqbot"].includes(connection.platform)
+    ? source.chatId?.replace(/^(?:channel|dm|group|guild|c2c):/, "")
+    : source.chatId;
   let rule: DenialRule | null = null;
-  if (connection.senderPolicyVersion === 1) {
-    rule = legacyRule(connection.platform, credentials, source, roleIds);
-  } else {
-    const chats = ids(
-      credentials[`${prefix}_ALLOWED_CHATS`] ??
-        credentials[`${prefix}_ALLOWED_CHANNELS`],
-    );
-    const rawChatId = ["discord", "qqbot"].includes(connection.platform)
-      ? source.chatId?.replace(/^(?:channel|dm|group|guild|c2c):/, "")
-      : source.chatId;
-    if (policy === "disabled") rule = "disabled";
-    else if (
-      chats.length &&
-      !includesId(chats, source.chatId) &&
-      !includesId(chats, rawChatId)
+  // Rows still awaiting the startup policy backfill fail closed.
+  if (connection.senderPolicyVersion < CHANNEL_SENDER_POLICY_VERSION)
+    rule = "disabled";
+  else if (
+    connection.allowedChatIds.length &&
+    !includesId(connection.allowedChatIds, source.chatId) &&
+    !includesId(connection.allowedChatIds, rawChatId)
+  )
+    rule = "chat_not_allowed";
+  else if (!admin) {
+    if (
+      connection.platform === "discord" &&
+      connection.allowedRoleIds.length &&
+      (!Array.isArray(roleIds) ||
+        !roleIds.some(
+          (id) =>
+            typeof id === "string" && includesId(connection.allowedRoleIds, id),
+        ))
     )
-      rule = "chat_not_allowed";
-    else if (!admin) {
-      const roles = ids(credentials.DISCORD_ALLOWED_ROLES);
-      if (
-        connection.platform === "discord" &&
-        roles.length &&
-        (!Array.isArray(roleIds) ||
-          !roleIds.some(
-            (id) => typeof id === "string" && includesId(roles, id),
-          ))
-      )
-        rule = "role_not_allowed";
-      else if (
-        !(
-          connection.openToAll ||
-          policy === "open" ||
-          includesId(ids(credentials[`${prefix}_ALLOWED_USERS`]), source.userId)
-        )
-      ) {
-        const approved =
-          source.userId &&
-          (await db.agentChannelSenderApproval.findFirst({
-            where: {
-              connectionId: connection.id,
-              platformUserId: source.userId,
-              connection: { workspaceId: connection.workspaceId },
-            },
-            select: { id: true },
-          }));
-        if (!approved) rule = "user_not_allowed";
-      }
+      rule = "role_not_allowed";
+    else if (
+      !connection.openToAll &&
+      !includesId(connection.allowedUserIds, source.userId)
+    ) {
+      const approved =
+        source.userId &&
+        (await db.agentChannelSenderApproval.findFirst({
+          where: {
+            connectionId: connection.id,
+            platformUserId: source.userId,
+            connection: { workspaceId: connection.workspaceId },
+          },
+          select: { id: true },
+        }));
+      if (!approved) rule = "user_not_allowed";
     }
   }
   if (!rule) return { allowed: true, role: admin ? "admin" : "user" };
@@ -273,21 +212,23 @@ export async function admitChannelSender(input: {
       true,
     );
   }
-  const behavior =
-    policy === "allowlist"
-      ? "ignore"
-      : policy === "pairing"
-        ? "pair"
-        : connection.unauthorizedDm;
   const reply =
     rule === "user_not_allowed" &&
     (!source.chatType || source.chatType === "dm")
-      ? await unauthorizedReply(connection, source, behavior)
+      ? await unauthorizedReply(connection, source, connection.unauthorizedDm)
       : undefined;
   return { allowed: false, rule, ...(reply ? { reply } : {}) };
 }
 
-export function channelLegacyPolicyBackfill(
+function idList(value: string | undefined) {
+  return (value ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
+/** Version 1 rows admitted everyone unless the credentials restricted senders. */
+function legacyOpenToAll(
   platform: string,
   credentials: Record<string, string>,
 ) {
@@ -301,30 +242,91 @@ export function channelLegacyPolicyBackfill(
   );
 }
 
+/** Moves access policy held in credentials (versions 1 and 2) into the access columns. */
 export async function backfillChannelSenderPolicies(): Promise<{
   migrated: number;
   skipped: number;
 }> {
   const rows = await db.agentChannelConnection.findMany({
-    where: { senderPolicyVersion: 1 },
+    where: { senderPolicyVersion: { lt: CHANNEL_SENDER_POLICY_VERSION } },
   });
   let migrated = 0;
   let skipped = 0;
   for (const row of rows) {
     const credentials = decryptSecretRecord(row.credentials);
-    const openToAll = channelLegacyPolicyBackfill(row.platform, credentials);
-    delete credentials[`${row.platform.toUpperCase()}_ALLOW_ALL_USERS`];
+    const prefix = row.platform.toUpperCase();
+    const unique = (current: string[], ...values: (string | undefined)[]) => [
+      ...new Set([...current, ...values.flatMap(idList)]),
+    ];
+    let openToAll =
+      row.senderPolicyVersion === 1
+        ? legacyOpenToAll(row.platform, credentials)
+        : row.openToAll;
+    let unauthorizedDm = row.unauthorizedDm;
+    const dmPolicy = credentials[`${prefix}_DM_POLICY`];
+    if (dmPolicy === "open") openToAll = true;
+    else if (dmPolicy === "allowlist") unauthorizedDm = "ignore";
+    else if (dmPolicy === "pairing") unauthorizedDm = "pair";
+    else if (dmPolicy === "disabled") {
+      openToAll = false;
+      unauthorizedDm = "ignore";
+    }
+    const groupTrigger =
+      credentials[`${prefix}_GROUP_POLICY`] === "disabled"
+        ? "off"
+        : row.platform === "qqbot" &&
+            credentials.QQBOT_REQUIRE_MENTION === "false"
+          ? "all"
+          : row.groupTrigger;
+    const allowedUserIds = unique(
+      row.allowedUserIds,
+      credentials[`${prefix}_ALLOWED_USERS`],
+    );
+    const allowedChatIds = unique(
+      row.allowedChatIds,
+      credentials[`${prefix}_ALLOWED_CHATS`],
+      credentials[`${prefix}_ALLOWED_CHANNELS`],
+    );
+    const allowedRoleIds = unique(
+      row.allowedRoleIds,
+      row.platform === "discord"
+        ? credentials.DISCORD_ALLOWED_ROLES
+        : undefined,
+    );
+    for (const key of [
+      `${prefix}_ALLOWED_USERS`,
+      `${prefix}_ALLOWED_CHATS`,
+      `${prefix}_ALLOWED_CHANNELS`,
+      `${prefix}_ALLOW_ALL_USERS`,
+      `${prefix}_GROUP_POLICY`,
+      `${prefix}_DM_POLICY`,
+      "DISCORD_ALLOWED_ROLES",
+      "DISCORD_HOME_CHANNEL",
+      "QQBOT_REQUIRE_MENTION",
+      "WEIXIN_GROUP_ALLOWED_USERS",
+      "WEIXIN_SPLIT_MULTILINE_MESSAGES",
+      "WEIXIN_CDN_BASE_URL",
+    ])
+      delete credentials[key];
     const updated = await db.agentChannelConnection.updateMany({
       where: {
         id: row.id,
         workspaceId: row.workspaceId,
-        senderPolicyVersion: 1,
+        senderPolicyVersion: row.senderPolicyVersion,
         updatedAt: row.updatedAt,
       },
       data: {
-        senderPolicyVersion: 2,
+        senderPolicyVersion: CHANNEL_SENDER_POLICY_VERSION,
         openToAll,
-        groupSessionsPerUser: !hostedRunnerSpec(row.platform),
+        unauthorizedDm,
+        groupTrigger,
+        allowedUserIds,
+        allowedChatIds,
+        allowedRoleIds,
+        // Version 1 channels shared one session per hosted group chat.
+        ...(row.senderPolicyVersion === 1
+          ? { groupSessionsPerUser: false }
+          : {}),
         credentials: encryptSecretRecord(credentials) as Prisma.InputJsonValue,
       },
     });

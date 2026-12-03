@@ -2,6 +2,7 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 import {
   type FileAttachment,
+  hydratePendingMedia,
   type ImageAttachment,
   MAX_FILE_SIZE_BYTES,
 } from "../../media";
@@ -12,9 +13,11 @@ import { fileTypeFromBuffer } from "file-type";
 import {
   ChannelAdapter,
   type ChannelAdapterConfig,
+  type ChannelMessageEvent,
+  type ChannelPendingMedia,
   type SendMessageOptions,
 } from "../../ChannelAdapter";
-import { isSlashCommand } from "../../constants";
+import { isSlashCommand, MAX_PENDING_MEDIA } from "../../constants";
 import { FILE_EXTENSION_MIME_MAP } from "../../utils";
 
 const FEISHU_MAX_LENGTH = 4000;
@@ -176,28 +179,19 @@ export class FeishuAdapter extends ChannelAdapter {
   private appSecret: string;
   private readonly encryptKey: string;
   private readonly verificationToken: string;
-  private readonly allowedChatIds: string[];
   private readonly domain: FeishuDomain;
   private readonly streams = new Map<string, FeishuStreamSession>();
   private readonly chatReactions = new Map<string, ChatReaction>();
 
   constructor(config: ChannelAdapterConfig<"feishu">) {
     super(config);
-    const {
-      app_id,
-      app_secret,
-      encrypt_key,
-      verification_token,
-      allowed_chat_ids,
-      domain,
-    } = config.channelConfig;
+    const { app_id, app_secret, encrypt_key, verification_token, domain } =
+      config.channelConfig;
     this.appId = app_id;
     this.appSecret = app_secret;
     this.encryptKey = encrypt_key;
     this.verificationToken = verification_token;
-    this.allowedChatIds = allowed_chat_ids ?? [];
     this.domain = domain;
-    this.notifyChatIds = [...this.allowedChatIds];
   }
 
   protected override async checkReady(): Promise<boolean> {
@@ -246,9 +240,10 @@ export class FeishuAdapter extends ChannelAdapter {
       source: "toolplane",
       logger: sdkLogger,
       loggerLevel: Lark.LoggerLevel.info,
+      // Every group message reaches the runtime, which applies the channel's group trigger.
       policy: {
         dmMode: "open",
-        requireMention: true,
+        requireMention: false,
         respondToMentionAll: false,
       },
       safety: { batch: { text: { delayMs: 0 } } },
@@ -523,16 +518,6 @@ export class FeishuAdapter extends ChannelAdapter {
   }
 
   private async handleMessage(message: Lark.NormalizedMessage): Promise<void> {
-    if (
-      this.allowedChatIds.length > 0 &&
-      !this.allowedChatIds.includes(message.chatId)
-    ) {
-      this.log.warn("Dropping message from unauthorized chat", {
-        chatId: message.chatId,
-      });
-      return;
-    }
-
     const text = message.content.trim();
     const conversationId = message.threadId;
     const conversation = {
@@ -567,8 +552,19 @@ export class FeishuAdapter extends ChannelAdapter {
       return;
     }
 
-    const { images, files } = await this.downloadResources(message);
-    if (!text && images.length === 0 && files.length === 0) {
+    // Resources are referenced here and downloaded only after admission.
+    const pendingMedia = message.resources
+      .filter((resource) => resource.type !== "sticker")
+      .slice(0, MAX_PENDING_MEDIA)
+      .map(
+        (resource): ChannelPendingMedia => ({
+          kind: resource.type === "image" ? "image" : "file",
+          id: resource.fileKey,
+          ...(resource.fileName ? { name: resource.fileName } : {}),
+          extra: { messageId: message.messageId, type: resource.type },
+        }),
+      );
+    if (!text && !pendingMedia.length) {
       this.log.warn("Dropping message with no text and no resources", {
         chatId: message.chatId,
       });
@@ -581,81 +577,72 @@ export class FeishuAdapter extends ChannelAdapter {
       userName: message.senderName ?? "",
       messageId: message.messageId,
       text,
-      ...(images.length > 0 ? { images } : {}),
-      ...(files.length > 0 ? { files } : {}),
+      mentioned: message.mentionedBot,
+      ...(pendingMedia.length ? { pendingMedia } : {}),
     });
   }
 
-  private async downloadResources(
-    message: Lark.NormalizedMessage,
-  ): Promise<{ images: ImageAttachment[]; files: FileAttachment[] }> {
-    const images: ImageAttachment[] = [];
-    const files: FileAttachment[] = [];
+  override async hydrateInbound(
+    event: ChannelMessageEvent,
+  ): Promise<ChannelMessageEvent> {
+    return hydratePendingMedia(event, (media) => this.downloadResource(media));
+  }
 
-    for (const resource of message.resources) {
-      if (resource.type === "sticker") {
-        this.log.debug("Skipping unsupported Feishu sticker resource", {
-          fileKey: resource.fileKey,
+  private async downloadResource(
+    media: ChannelPendingMedia,
+  ): Promise<ImageAttachment | FileAttachment | null> {
+    const messageId = media.extra?.messageId;
+    const type = media.extra?.type ?? media.kind;
+    if (!messageId) return null;
+    try {
+      const resourceResponse =
+        await this.getChannel().rawClient.im.v1.messageResource.get({
+          path: { message_id: messageId, file_key: media.id },
+          params: { type: type === "image" ? "image" : "file" },
         });
-        continue;
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of resourceResponse.getReadableStream()) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += buffer.length;
+        if (size > MAX_FILE_SIZE_BYTES) {
+          this.log.warn("Feishu resource too large", {
+            fileKey: media.id,
+            size,
+          });
+          return null;
+        }
+        chunks.push(buffer);
       }
-      try {
-        const resourceResponse =
-          await this.getChannel().rawClient.im.v1.messageResource.get({
-            path: { message_id: message.messageId, file_key: resource.fileKey },
-            params: { type: resource.type === "image" ? "image" : "file" },
-          });
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of resourceResponse.getReadableStream()) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          size += buffer.length;
-          if (size > MAX_FILE_SIZE_BYTES) {
-            this.log.warn("Feishu resource too large", {
-              fileKey: resource.fileKey,
-              size,
-            });
-            break;
-          }
-          chunks.push(buffer);
-        }
-        const buffer = Buffer.concat(chunks);
-        if (size > MAX_FILE_SIZE_BYTES) continue;
-
-        const detected = await fileTypeFromBuffer(buffer);
-        if (resource.type === "image") {
-          images.push({
-            data: buffer.toString("base64"),
-            media_type: detected?.mime ?? "image/png",
-          });
-          continue;
-        }
-
-        const filename =
-          resource.fileName ??
-          `${resource.type}${detected?.ext ? `.${detected.ext}` : ""}`;
-        const extension = filename.includes(".")
-          ? filename.slice(filename.lastIndexOf(".") + 1).toLowerCase()
-          : "";
-        files.push({
-          filename,
+      const buffer = Buffer.concat(chunks);
+      const detected = await fileTypeFromBuffer(buffer);
+      if (media.kind === "image")
+        return {
           data: buffer.toString("base64"),
-          media_type:
-            detected?.mime ??
-            FILE_EXTENSION_MIME_MAP[extension] ??
-            "application/octet-stream",
-          size: buffer.length,
-        });
-      } catch (error) {
-        this.log.warn("Failed to download Feishu resource", {
-          fileKey: resource.fileKey,
-          resourceType: resource.type,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+          media_type: detected?.mime ?? "image/png",
+        };
+      const filename =
+        media.name ?? `${type}${detected?.ext ? `.${detected.ext}` : ""}`;
+      const extension = filename.includes(".")
+        ? filename.slice(filename.lastIndexOf(".") + 1).toLowerCase()
+        : "";
+      return {
+        filename,
+        data: buffer.toString("base64"),
+        media_type:
+          detected?.mime ??
+          FILE_EXTENSION_MIME_MAP[extension] ??
+          "application/octet-stream",
+        size: buffer.length,
+      };
+    } catch (error) {
+      this.log.warn("Failed to download Feishu resource", {
+        fileKey: media.id,
+        resourceType: type,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
     }
-
-    return { images, files };
   }
 
   private getChannel(): Lark.LarkChannel {

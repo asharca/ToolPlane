@@ -30,7 +30,7 @@ import {
 import { logSystemEvent } from "@/lib/observability/system";
 import { notifyTaskOutput } from "./execution/live-output";
 import { sendChannelNotice } from "./channel-runtime";
-import { hostedRunnerSpec } from "./platform-runner";
+import { getMessagingPlatform } from "./platforms";
 import { isSilentAgentReply } from "./messaging";
 
 export const triggerSecretHash = (secret: string) =>
@@ -238,7 +238,7 @@ export async function deliverPendingTrigger(triggerId: string) {
       !deliveryConnectionId ||
       !deliveryChatId ||
       !connection ||
-      !hostedRunnerSpec(connection.platform)
+      !getMessagingPlatform(connection.platform)
     ) {
       await finish("failed", "TRIGGER_DELIVERY_TARGET_INVALID");
       return;

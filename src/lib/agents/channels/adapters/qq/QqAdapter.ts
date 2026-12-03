@@ -2,6 +2,7 @@
 import { getTransportSettings } from "@/lib/admin/transport-settings";
 import {
   type FileAttachment,
+  hydratePendingMedia,
   type ImageAttachment,
   MAX_FILE_SIZE_BYTES,
 } from "../../media";
@@ -11,10 +12,15 @@ import WebSocket from "ws";
 import {
   ChannelAdapter,
   type ChannelAdapterConfig,
+  type ChannelMessageEvent,
+  type ChannelPendingMedia,
   type SendMessageOptions,
 } from "../../ChannelAdapter";
-import { isSlashCommand } from "../../constants";
+import { isSlashCommand, MAX_PENDING_MEDIA } from "../../constants";
 import { splitMessage } from "../../utils";
+
+/** A full group event waits this long so its @-mention twin is handled first. */
+const QQ_FULL_EVENT_GRACE_MS = 1_500;
 
 const QQ_MAX_LENGTH = 2000;
 const QQ_API_BASE = "https://api.sgroup.qq.com";
@@ -99,7 +105,6 @@ export class QqAdapter extends ChannelAdapter {
   private ws: WebSocket | null = null;
   private readonly appId: string;
   private readonly clientSecret: string;
-  private readonly allowedChatIds: string[];
 
   /** Passive-reply state keyed by `chatId:msgId`, so a reply targets the exact message it answers. */
   private readonly passiveReplies = new Map<string, PassiveReply>();
@@ -121,8 +126,6 @@ export class QqAdapter extends ChannelAdapter {
   /** Number of rapid disconnects before invalidating session */
   private readonly maxRapidDisconnects = 3;
 
-  private readonly mentionOnly: boolean;
-
   /** Dedup: msg ids seen recently (id → timestamp) to suppress duplicate @mention events. */
   private readonly seenMsgIds = new Map<string, number>();
 
@@ -131,13 +134,9 @@ export class QqAdapter extends ChannelAdapter {
 
   constructor(config: ChannelAdapterConfig<"qq">) {
     super(config);
-    const { app_id, client_secret, allowed_chat_ids, mention_only } =
-      config.channelConfig;
+    const { app_id, client_secret } = config.channelConfig;
     this.appId = app_id;
     this.clientSecret = client_secret;
-    this.allowedChatIds = allowed_chat_ids ?? [];
-    this.notifyChatIds = [...this.allowedChatIds];
-    this.mentionOnly = mention_only ?? true;
   }
 
   protected override async checkReady(): Promise<boolean> {
@@ -428,7 +427,6 @@ export class QqAdapter extends ChannelAdapter {
 
   private async handleC2CMessage(msg: QqMessage): Promise<void> {
     const chatId = `c2c:${msg.author.user_openid}`;
-    if (!this.isAllowed(chatId, msg.author.user_openid)) return;
     await this.processMessage(
       msg,
       chatId,
@@ -437,29 +435,23 @@ export class QqAdapter extends ChannelAdapter {
     );
   }
 
+  /** GROUP_AT_MESSAGE_CREATE: the message @-mentions this bot. */
   private async handleGroupMessage(msg: QqMessage): Promise<void> {
     const chatId = `group:${msg.group_openid}`;
-    if (!this.isAllowed(chatId, msg.group_openid)) return;
     // Dedup: GROUP_AT_MESSAGE_CREATE and GROUP_MESSAGE_CREATE may both fire for the same @message.
-    // Must run before any await — processMessage downloads attachments, so an interleaved twin
-    // event would otherwise observe "not seen" while the first copy is still in flight.
-    // AT events are handled in both mention modes; mention_only only gates FULL events.
+    // Must run before any await so an interleaved twin observes "seen".
     if (!this.markIfNew(msg.id)) return;
-    await this.processGroupMessage(msg, chatId);
+    await this.processGroupMessage(msg, chatId, true);
   }
 
   /** Group full-message handler (GROUP_MESSAGE_CREATE — all group messages when full mode is on). */
   private async handleGroupFullMessage(msg: QqMessage): Promise<void> {
     const chatId = `group:${msg.group_openid}`;
-    if (!this.isAllowed(chatId, msg.group_openid)) return;
-
-    // mention_only mode: ignore non-@ messages (they already arrive via GROUP_AT_MESSAGE_CREATE)
-    if (this.mentionOnly) return;
-
-    // Dedup: GROUP_AT_MESSAGE_CREATE and GROUP_MESSAGE_CREATE may both fire for the same @message
-    if (!this.markIfNew(msg.id)) return;
-
-    await this.processGroupMessage(msg, chatId);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, QQ_FULL_EVENT_GRACE_MS);
+    await promise;
+    if (this.shouldStop || !this.markIfNew(msg.id)) return;
+    await this.processGroupMessage(msg, chatId, false);
   }
 
   /** Dedup gate shared by both group-message paths: false if already seen within the TTL window, otherwise marks and returns true. */
@@ -477,6 +469,7 @@ export class QqAdapter extends ChannelAdapter {
   private async processGroupMessage(
     msg: QqMessage,
     chatId: string,
+    mentioned: boolean,
   ): Promise<void> {
     try {
       await this.processMessage(
@@ -484,6 +477,7 @@ export class QqAdapter extends ChannelAdapter {
         chatId,
         msg.author.member_openid ?? msg.author.id,
         msg.author.username ?? "",
+        mentioned,
       );
     } catch (err) {
       this.seenMsgIds.delete(msg.id);
@@ -516,23 +510,21 @@ export class QqAdapter extends ChannelAdapter {
     return true;
   }
 
+  /** AT_MESSAGE_CREATE: guild channel messages that @-mention this bot. */
   private async handleGuildMessage(msg: QqMessage): Promise<void> {
-    const chatId = `channel:${msg.channel_id}`;
-    if (!this.isAllowed(chatId, msg.channel_id)) return;
     await this.processMessage(
       msg,
-      chatId,
+      `channel:${msg.channel_id}`,
       msg.author.id,
       msg.author.username ?? "",
+      true,
     );
   }
 
   private async handleDirectMessage(msg: QqMessage): Promise<void> {
-    const chatId = `dm:${msg.guild_id}`;
-    if (!this.isAllowed(chatId, msg.guild_id)) return;
     await this.processMessage(
       msg,
-      chatId,
+      `dm:${msg.guild_id}`,
       msg.author.id,
       msg.author.username ?? "",
     );
@@ -543,6 +535,7 @@ export class QqAdapter extends ChannelAdapter {
     chatId: string,
     userId: string,
     userName: string,
+    mentioned?: boolean,
   ): Promise<void> {
     // Record the inbound id at receive time (for the passive-reply window), keyed so a later
     // reply targets this exact message rather than whatever arrived most recently in the chat.
@@ -557,8 +550,20 @@ export class QqAdapter extends ChannelAdapter {
       return;
     }
 
-    const { images, files } = await this.downloadAttachments(msg.attachments);
-    if (!text && !images && !files) return;
+    // Attachments are referenced here and downloaded only after admission.
+    const pendingMedia = (msg.attachments ?? [])
+      .filter((att) => !att.size || att.size <= MAX_FILE_SIZE_BYTES)
+      .slice(0, MAX_PENDING_MEDIA)
+      .map(
+        (att): ChannelPendingMedia => ({
+          kind: att.content_type?.startsWith("image/") ? "image" : "file",
+          id: att.url,
+          ...(att.filename ? { name: att.filename } : {}),
+          ...(att.content_type ? { mimeType: att.content_type } : {}),
+          ...(att.size ? { size: att.size } : {}),
+        }),
+      );
+    if (!text && !pendingMedia.length) return;
 
     this.emit("message", {
       chatId,
@@ -571,9 +576,17 @@ export class QqAdapter extends ChannelAdapter {
       userName,
       text,
       messageId: msg.id,
-      images,
-      files,
+      ...(mentioned === undefined ? {} : { mentioned }),
+      ...(pendingMedia.length ? { pendingMedia } : {}),
     });
+  }
+
+  override async hydrateInbound(
+    event: ChannelMessageEvent,
+  ): Promise<ChannelMessageEvent> {
+    return hydratePendingMedia(event, (media) =>
+      this.downloadAttachment(media),
+    );
   }
 
   /** Record an inbound message id for passive replies, evicting the oldest entries past the cap. */
@@ -590,84 +603,48 @@ export class QqAdapter extends ChannelAdapter {
     }
   }
 
-  /**
-   * Download QQ attachments, splitting into images and files.
-   * QQ CDN URLs may require the QQBot auth header.
-   */
-  private async downloadAttachments(
-    attachments?: QqAttachment[],
-  ): Promise<{ images?: ImageAttachment[]; files?: FileAttachment[] }> {
-    if (!attachments || attachments.length === 0) return {};
-
-    const images: ImageAttachment[] = [];
-    const files: FileAttachment[] = [];
-    const token = await this.getAccessToken();
-
-    await Promise.all(
-      attachments
-        .filter((att) => !att.size || att.size <= MAX_FILE_SIZE_BYTES)
-        .map(async (att) => {
-          try {
-            const url = att.url.startsWith("http")
-              ? att.url
-              : `https://${att.url}`;
-            // SSRF guard: reject local/private/credentialed/non-http(s) targets from the
-            // inbound payload before we fetch with the bot token (and before the retry).
-            const safeUrl = sanitizeRemoteUrl(
-              url,
-              false,
-              await getTransportSettings(),
-            );
-            const response = await fetch(safeUrl, {
-              headers: {
-                Authorization: `QQBot ${token}`,
-                "X-Union-Appid": this.appId,
-              },
-            });
-            if (!response.ok) {
-              // Retry without auth header (some CDN URLs are public)
-              const retry = await fetch(safeUrl);
-              if (!retry.ok) return;
-              const buffer = Buffer.from(await retry.arrayBuffer());
-              // `att.size` is attacker-supplied metadata; cap on the real downloaded bytes.
-              if (buffer.length > MAX_FILE_SIZE_BYTES) return;
-              this.pushAttachment(att, buffer, images, files);
-            } else {
-              const buffer = Buffer.from(await response.arrayBuffer());
-              if (buffer.length > MAX_FILE_SIZE_BYTES) return;
-              this.pushAttachment(att, buffer, images, files);
-            }
-          } catch {
-            this.log.warn("Failed to download QQ attachment", {
-              filename: att.filename,
-              url: att.url,
-            });
-          }
-        }),
-    );
-
-    return {
-      ...(images.length > 0 ? { images } : {}),
-      ...(files.length > 0 ? { files } : {}),
-    };
-  }
-
-  private pushAttachment(
-    att: QqAttachment,
-    buffer: Buffer,
-    images: ImageAttachment[],
-    files: FileAttachment[],
-  ): void {
-    const mediaType = att.content_type || "application/octet-stream";
-    if (mediaType.startsWith("image/")) {
-      images.push({ data: buffer.toString("base64"), media_type: mediaType });
-    } else {
-      files.push({
-        filename: att.filename || "file",
-        data: buffer.toString("base64"),
-        media_type: mediaType,
-        size: buffer.length,
+  /** Download one QQ attachment. QQ CDN URLs may require the QQBot auth header. */
+  private async downloadAttachment(
+    media: ChannelPendingMedia,
+  ): Promise<ImageAttachment | FileAttachment | null> {
+    try {
+      const url = media.id.startsWith("http")
+        ? media.id
+        : `https://${media.id}`;
+      // SSRF guard: reject local/private/credentialed/non-http(s) targets from the
+      // inbound payload before we fetch with the bot token (and before the retry).
+      const safeUrl = sanitizeRemoteUrl(
+        url,
+        false,
+        await getTransportSettings(),
+      );
+      let response = await fetch(safeUrl, {
+        headers: {
+          Authorization: `QQBot ${await this.getAccessToken()}`,
+          "X-Union-Appid": this.appId,
+        },
       });
+      // Retry without auth header (some CDN URLs are public)
+      if (!response.ok) response = await fetch(safeUrl);
+      if (!response.ok) return null;
+      const buffer = Buffer.from(await response.arrayBuffer());
+      // `size` is attacker-supplied metadata; cap on the real downloaded bytes.
+      if (buffer.length > MAX_FILE_SIZE_BYTES) return null;
+      const mediaType = media.mimeType || "application/octet-stream";
+      return mediaType.startsWith("image/")
+        ? { data: buffer.toString("base64"), media_type: mediaType }
+        : {
+            filename: media.name || "file",
+            data: buffer.toString("base64"),
+            media_type: mediaType,
+            size: buffer.length,
+          };
+    } catch {
+      this.log.warn("Failed to download QQ attachment", {
+        filename: media.name,
+        url: media.id,
+      });
+      return null;
     }
   }
 
@@ -676,14 +653,6 @@ export class QqAdapter extends ChannelAdapter {
     // cleans mentions of *other* users, whose alphanumeric openids the old digit-only
     // regex missed. The trailing whitespace is consumed so mentions don't leave gaps.
     return content.replace(/<@![^>]*>\s*/g, "").trim();
-  }
-
-  private isAllowed(chatId: string, rawId?: string): boolean {
-    if (this.allowedChatIds.length === 0) return true;
-    return (
-      this.allowedChatIds.includes(chatId) ||
-      (rawId !== undefined && this.allowedChatIds.includes(rawId))
-    );
   }
 
   private emitCommand(

@@ -14,14 +14,12 @@ import { db } from "@/lib/db";
 import {
   decryptSecretRecord,
   encryptSecretRecord,
-  encryptSecretText,
 } from "@/lib/security/secrets";
 import {
   admitChannelSender,
   backfillChannelSenderPolicies,
   listChannelSenderAccess,
 } from "@/lib/agents/channel-sender-access";
-import { updateAgentChannelConnectionCredentials } from "@/lib/agents/channel-connections";
 import { GET, POST } from "@/app/api/v1/workspaces/[slug]/agent-channels/route";
 import { sendChannelNotice } from "@/lib/agents/channel-runtime";
 
@@ -57,6 +55,8 @@ let ownerId: string;
 let memberId: string;
 let workspace: { id: string; slug: string };
 let foreign: { id: string; slug: string };
+let agentId: string;
+let foreignAgentId: string;
 beforeAll(async () => {
   const suffix = randomUUID();
   const owner = await db.user.create({
@@ -83,6 +83,17 @@ beforeAll(async () => {
   await db.membership.create({
     data: { workspaceId: workspace.id, userId: memberId, role: "member" },
   });
+  const agentFixture = (workspaceId: string) =>
+    db.agent.create({
+      data: {
+        workspaceId,
+        name: `Access agent ${randomUUID()}`,
+        slug: `access-agent-${randomUUID()}`,
+        runtimeKind: "pi-sdk",
+      },
+    });
+  agentId = (await agentFixture(workspace.id)).id;
+  foreignAgentId = (await agentFixture(foreign.id)).id;
 });
 afterEach(() => {
   identity.user = { id: ownerId };
@@ -105,12 +116,10 @@ async function connection(
   return db.agentChannelConnection.create({
     data: {
       workspaceId: workspace.id,
+      agentId,
       name: `Access ${randomUUID()}`,
       platform: "telegram",
       credentials: encryptSecretRecord({}),
-      inboundTokenHash: randomUUID(),
-      inboundTokenSecret: encryptSecretText("access-fixture-token"),
-      inboundTokenPrefix: "access-fixture",
       ...overrides,
     },
   });
@@ -118,13 +127,12 @@ async function connection(
 function admit(
   row: AgentChannelConnection,
   userId = "sender",
-  credentials: Record<string, string> = {},
+  policy: Partial<AgentChannelConnection> = {},
   chatType: "dm" | "group" | "channel" | "thread" = "dm",
   roleIds?: unknown,
 ) {
   return admitChannelSender({
-    connection: row,
-    credentials,
+    connection: { ...row, ...policy },
     source: { userId, userName: `Name ${userId}`, chatId: "chat", chatType },
     roleIds,
   });
@@ -154,21 +162,8 @@ function getAccess(id: string) {
 }
 
 describe("channel sender access with durable Postgres policies", () => {
-  it("denies v2 empty allowlists and logs a safe, throttled rejection", async () => {
-    // Agent-bound like real channels: agent-scoped events must still keep sender IDs.
-    const agentSuffix = randomUUID();
-    const agent = await db.agent.create({
-      data: {
-        workspaceId: workspace.id,
-        name: `Access agent ${agentSuffix}`,
-        slug: `access-agent-${agentSuffix}`,
-        runtimeKind: "pi-sdk",
-      },
-    });
-    const row = await connection({
-      unauthorizedDm: "ignore",
-      agentId: agent.id,
-    });
+  it("denies empty allowlists and logs a safe, throttled rejection", async () => {
+    const row = await connection({ unauthorizedDm: "ignore" });
     expect(await admit(row)).toEqual({
       allowed: false,
       rule: "user_not_allowed",
@@ -206,36 +201,38 @@ describe("channel sender access with durable Postgres policies", () => {
       platform: "discord",
       adminUserIds: ["admin"],
     });
-    expect(await admit({ ...row, openToAll: true })).toEqual({
+    expect(await admit(row, "sender", { openToAll: true })).toEqual({
       allowed: true,
       role: "user",
     });
+    expect(await admit(row, "sender", { allowedUserIds: ["sender"] })).toEqual({
+      allowed: true,
+      role: "user",
+    });
+    expect(await admit(row, "admin", { allowedRoleIds: ["required"] })).toEqual(
+      { allowed: true, role: "admin" },
+    );
     expect(
-      await admit(row, "sender", { DISCORD_ALLOWED_USERS: "sender" }),
-    ).toEqual({ allowed: true, role: "user" });
-    expect(
-      await admit(row, "admin", { DISCORD_ALLOWED_ROLES: "required" }),
-    ).toEqual({ allowed: true, role: "admin" });
-    expect(
-      await admit(row, "admin", { DISCORD_ALLOWED_CHANNELS: "elsewhere" }),
+      await admit(row, "admin", { allowedChatIds: ["elsewhere"] }),
     ).toEqual({ allowed: false, rule: "chat_not_allowed" });
-    expect(
-      await admit(row, "admin", { DISCORD_DM_POLICY: "disabled" }),
-    ).toEqual({ allowed: false, rule: "disabled" });
     expect(
       await admit(
         row,
         "sender",
-        { DISCORD_ALLOWED_ROLES: "required" },
+        { allowedRoleIds: ["required"], openToAll: true },
         "dm",
         [],
       ),
     ).toEqual({ allowed: false, rule: "role_not_allowed" });
     expect(
       await admit(
-        { ...row, openToAll: true },
+        row,
         "sender",
-        { DISCORD_ALLOWED_CHANNELS: "chat", DISCORD_ALLOWED_ROLES: "required" },
+        {
+          openToAll: true,
+          allowedChatIds: ["chat"],
+          allowedRoleIds: ["required"],
+        },
         "dm",
         ["required"],
       ),
@@ -263,36 +260,59 @@ describe("channel sender access with durable Postgres policies", () => {
         })
       ).status,
     ).toBe(200);
-    expect(
-      await admit({ ...row, unauthorizedDm: "ignore" }, "approved"),
-    ).toEqual({ allowed: false, rule: "user_not_allowed" });
+    expect(await admit(row, "approved", { unauthorizedDm: "ignore" })).toEqual({
+      allowed: false,
+      rule: "user_not_allowed",
+    });
   });
 
-  it("backfills legacy openness, strips encrypted legacy keys, preserves routing and is idempotent", async () => {
-    const row = await connection({
+  it("moves credential-held policy into access columns, fails closed until then and is idempotent", async () => {
+    const legacy = await connection({
       senderPolicyVersion: 1,
       credentials: encryptSecretRecord({
         TELEGRAM_ALLOW_ALL_USERS: "true",
         TELEGRAM_BOT_TOKEN: "preserved-token",
       }),
     });
-    const callback = await connection({
-      platform: "google_chat",
-      senderPolicyVersion: 1,
-    });
     const closed = await connection({
       senderPolicyVersion: 1,
       credentials: encryptSecretRecord({ TELEGRAM_ALLOW_ALL_USERS: "false" }),
     });
-    expect(
-      await admit(row, "legacy", { TELEGRAM_ALLOW_ALL_USERS: "true" }),
-    ).toEqual({ allowed: true, role: "user" });
-    await backfillChannelSenderPolicies();
-    const migrated = await db.agentChannelConnection.findUniqueOrThrow({
-      where: { id: row.id },
-    });
-    expect(migrated).toMatchObject({
+    const discord = await connection({
+      platform: "discord",
       senderPolicyVersion: 2,
+      credentials: encryptSecretRecord({
+        DISCORD_BOT_TOKEN: "discord-token",
+        DISCORD_ALLOWED_USERS: "a, b,a",
+        DISCORD_ALLOWED_ROLES: "role",
+        DISCORD_ALLOWED_CHANNELS: "channel-1",
+        DISCORD_HOME_CHANNEL: "home",
+      }),
+    });
+    const qq = await connection({
+      platform: "qqbot",
+      senderPolicyVersion: 2,
+      credentials: encryptSecretRecord({ QQBOT_REQUIRE_MENTION: "false" }),
+    });
+    const weixin = await connection({
+      platform: "weixin",
+      senderPolicyVersion: 2,
+      credentials: encryptSecretRecord({
+        WEIXIN_DM_POLICY: "open",
+        WEIXIN_GROUP_POLICY: "disabled",
+        WEIXIN_SPLIT_MULTILINE_MESSAGES: "true",
+      }),
+    });
+    expect(await admit(legacy, "admin", { adminUserIds: ["admin"] })).toEqual({
+      allowed: false,
+      rule: "disabled",
+    });
+    await backfillChannelSenderPolicies();
+    const read = (id: string) =>
+      db.agentChannelConnection.findUniqueOrThrow({ where: { id } });
+    const migrated = await read(legacy.id);
+    expect(migrated).toMatchObject({
+      senderPolicyVersion: 3,
       openToAll: true,
       groupSessionsPerUser: false,
     });
@@ -300,20 +320,22 @@ describe("channel sender access with durable Postgres policies", () => {
       TELEGRAM_BOT_TOKEN: "preserved-token",
     });
     expect(await admit(migrated)).toEqual({ allowed: true, role: "user" });
-    expect(
-      await db.agentChannelConnection.findUniqueOrThrow({
-        where: { id: callback.id },
-      }),
-    ).toMatchObject({ openToAll: true, groupSessionsPerUser: true });
-    expect(
-      await db.agentChannelConnection.findUniqueOrThrow({
-        where: { id: closed.id },
-      }),
-    ).toMatchObject({ openToAll: false });
-    await backfillChannelSenderPolicies();
-    const again = await db.agentChannelConnection.findUniqueOrThrow({
-      where: { id: row.id },
+    expect(await read(closed.id)).toMatchObject({ openToAll: false });
+    const discordRow = await read(discord.id);
+    expect(discordRow).toMatchObject({
+      allowedUserIds: ["a", "b"],
+      allowedRoleIds: ["role"],
+      allowedChatIds: ["channel-1"],
     });
+    expect(decryptSecretRecord(discordRow.credentials)).toEqual({
+      DISCORD_BOT_TOKEN: "discord-token",
+    });
+    expect(await read(qq.id)).toMatchObject({ groupTrigger: "all" });
+    const weixinRow = await read(weixin.id);
+    expect(weixinRow).toMatchObject({ openToAll: true, groupTrigger: "off" });
+    expect(decryptSecretRecord(weixinRow.credentials)).toEqual({});
+    await backfillChannelSenderPolicies();
+    const again = await read(legacy.id);
     expect(again.updatedAt).toEqual(migrated.updatedAt);
     expect(again.credentials).toEqual(migrated.credentials);
   });
@@ -413,25 +435,23 @@ describe("channel sender access with durable Postgres policies", () => {
     ).toBe(1);
   });
 
-  it("honors explicit ignore/pairing policy and expired requests", async () => {
+  it("honors ignore and pairing replies and expired requests", async () => {
     const row = await connection({ unauthorizedDm: "ignore" });
     expect(await admit(row, "ignored")).toEqual({
       allowed: false,
       rule: "user_not_allowed",
     });
-    expect(
-      await admit(row, "allowlist", { TELEGRAM_DM_POLICY: "allowlist" }),
-    ).toEqual({ allowed: false, rule: "user_not_allowed" });
-    expect(
-      await admit(row, "paired", { TELEGRAM_DM_POLICY: "pairing" }),
-    ).toMatchObject({ reply: expect.stringContaining("Pairing code:") });
+    const pairing = { unauthorizedDm: "pair" };
+    expect(await admit(row, "paired", pairing)).toMatchObject({
+      reply: expect.stringContaining("Pairing code:"),
+    });
     await db.agentChannelPairingRequest.updateMany({
       where: { connectionId: row.id },
       data: { expiresAt: new Date(Date.now() - 1) },
     });
-    expect(
-      await admit(row, "paired", { TELEGRAM_DM_POLICY: "pairing" }),
-    ).toMatchObject({ reply: expect.stringContaining("Pairing code:") });
+    expect(await admit(row, "paired", pairing)).toMatchObject({
+      reply: expect.stringContaining("Pairing code:"),
+    });
   });
 
   it("dismisses pairing, updates policy/session fields and rejects removed credential flags", async () => {
@@ -461,6 +481,9 @@ describe("channel sender access with durable Postgres policies", () => {
         openToAll: true,
         unauthorizedDm: "decline",
         adminUserIds: ["admin"],
+        allowedUserIds: ["user-1", "user-1"],
+        allowedChatIds: ["chat-1"],
+        groupTrigger: "all",
       },
       sessions: { groupSessionsPerUser: false, threadSessionsPerUser: true },
     });
@@ -472,6 +495,10 @@ describe("channel sender access with durable Postgres policies", () => {
       openToAll: true,
       unauthorizedDm: "decline",
       adminUserIds: ["admin"],
+      allowedUserIds: ["user-1"],
+      allowedChatIds: ["chat-1"],
+      allowedRoleIds: [],
+      groupTrigger: "all",
       pendingCount: 0,
     });
     expect(view.sessions).toEqual({
@@ -479,33 +506,18 @@ describe("channel sender access with durable Postgres policies", () => {
       threadSessionsPerUser: true,
     });
     expect(view.revisions).toEqual({
-      currentVersion: null,
+      currentVersion: 0,
       outdatedConversations: 0,
     });
-    expect(
-      (
-        await post({
-          action: "update",
-          connectionId: row.id,
-          credentials: { TELEGRAM_ALLOW_ALL_USERS: "false" },
-        })
-      ).status,
-    ).toBe(400);
-    const legacy = await connection({
-      credentials: encryptSecretRecord({ TELEGRAM_ALLOW_ALL_USERS: "true" }),
-    });
-    await updateAgentChannelConnectionCredentials({
-      workspaceId: workspace.id,
-      connectionId: legacy.id,
-      credentials: {},
-    });
-    const saved = await db.agentChannelConnection.findUniqueOrThrow({
-      where: { id: legacy.id },
-    });
-    expect(saved.openToAll).toBe(true);
-    expect(decryptSecretRecord(saved.credentials)).not.toHaveProperty(
-      "TELEGRAM_ALLOW_ALL_USERS",
-    );
+    for (const body of [
+      { credentials: { TELEGRAM_ALLOW_ALL_USERS: "false" } },
+      { access: { allowedRoleIds: ["role"] } },
+      { access: { groupTrigger: "sometimes" } },
+    ])
+      expect(
+        (await post({ action: "update", connectionId: row.id, ...body }))
+          .status,
+      ).toBe(400);
   });
 
   it("counts only lower-pinned conversations within the exact connection prefix", async () => {
@@ -586,7 +598,10 @@ describe("channel sender access with durable Postgres policies", () => {
 
   it("blocks non-admin approvals and access lists, and rejects cross-workspace connections and requests", async () => {
     const row = await connection();
-    const other = await connection({ workspaceId: foreign.id });
+    const other = await connection({
+      workspaceId: foreign.id,
+      agentId: foreignAgentId,
+    });
     await admit(row);
     await admit(other);
     const request = await db.agentChannelPairingRequest.findFirstOrThrow({

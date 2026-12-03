@@ -3,33 +3,18 @@ import type { FileAttachment, ImageAttachment } from "./media";
 import type { ChannelLogger } from "./logger";
 
 export type ChannelConfigs = {
-  telegram: { bot_token: string; allowed_chat_ids?: string[] };
+  telegram: { bot_token: string };
   feishu: {
     app_id: string;
     app_secret: string;
     encrypt_key: string;
     verification_token: string;
     domain: "feishu" | "lark";
-    allowed_chat_ids?: string[];
   };
-  qq: {
-    app_id: string;
-    client_secret: string;
-    mention_only?: boolean;
-    allowed_chat_ids?: string[];
-  };
-  wechat: {
-    token: string;
-    accountId: string;
-    baseUrl?: string;
-    allowed_chat_ids?: string[];
-  };
-  discord: { bot_token: string; allowed_channel_ids?: string[] };
-  slack: {
-    bot_token: string;
-    app_token: string;
-    allowed_channel_ids?: string[];
-  };
+  qq: { app_id: string; client_secret: string };
+  wechat: { token: string; accountId: string; baseUrl?: string };
+  discord: { bot_token: string };
+  slack: { bot_token: string; app_token: string };
 };
 export type ChannelAdapterConfig<
   T extends keyof ChannelConfigs = keyof ChannelConfigs,
@@ -38,6 +23,16 @@ export type ChannelAdapterConfig<
   channelType: T;
   agentId: string;
   channelConfig: ChannelConfigs[T];
+};
+/** A platform media reference; `hydrateInbound` downloads it after admission. Must stay JSON-safe. */
+export type ChannelPendingMedia = {
+  kind: "image" | "file";
+  id: string;
+  name?: string;
+  mimeType?: string;
+  size?: number;
+  url?: string;
+  extra?: Record<string, string>;
 };
 export type ChannelMessageEvent = {
   chatId: string;
@@ -50,9 +45,11 @@ export type ChannelMessageEvent = {
   messageId?: string;
   replyInThread?: boolean;
   roleIds?: string[];
+  /** The message @-mentions this bot or directly replies to one of its messages. */
+  mentioned?: boolean;
   images?: ImageAttachment[];
   files?: FileAttachment[];
-  slackFileIds?: string[];
+  pendingMedia?: ChannelPendingMedia[];
 };
 export type ChannelCommandEvent = Omit<ChannelMessageEvent, "text"> & {
   command: string;
@@ -79,7 +76,6 @@ export abstract class ChannelAdapter extends EventEmitter {
   readonly channelId: string;
   readonly agentId: string;
   readonly channelType: keyof ChannelConfigs;
-  notifyChatIds: string[] = [];
   private controller: AbortController | null = null;
   private isConnected = false;
   protected readonly log: ChannelLogger;
@@ -153,7 +149,11 @@ export abstract class ChannelAdapter extends EventEmitter {
     _text: string,
     _opts?: SendMessageOptions,
   ): Promise<void> {}
-  async sendFile(_chatId: string, _file: FileAttachment): Promise<void> {
+  async sendFile(
+    _chatId: string,
+    _file: FileAttachment,
+    _opts?: SendMessageOptions,
+  ): Promise<void> {
     throw new Error("File delivery is not supported.");
   }
   async onTextUpdate(

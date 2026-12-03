@@ -17,20 +17,12 @@ import {
 const pairingFailures = defineFailures({
   CHANNEL_PAIRING_REQUEST_FAILED: "Failed to request a pairing QR code.",
   CHANNEL_PAIRING_CHECK_FAILED: "Failed to check the pairing QR code.",
-  CHANNEL_PAIRING_AUTH_FAILED:
-    "The QR authorization failed. Request a new QR code.",
 });
 
-const WECOM_QR_GENERATE_URL = "https://work.weixin.qq.com/ai/qc/generate";
-const WECOM_QR_QUERY_URL = "https://work.weixin.qq.com/ai/qc/query_result";
-const WECOM_QR_CODE_PAGE =
-  "https://work.weixin.qq.com/ai/qc/gen?source=toolplane&scode=";
 const WEIXIN_ILINK_BASE_URL = "https://ilinkai.weixin.qq.com";
 const WEIXIN_GET_BOT_QR = "ilink/bot/get_bot_qrcode";
 const WEIXIN_GET_QR_STATUS = "ilink/bot/get_qrcode_status";
 const WEIXIN_APP_CLIENT_VERSION = (2 << 16) | (2 << 8) | 0;
-const DINGTALK_REGISTRATION_DEFAULT_BASE_URL = "https://oapi.dingtalk.com";
-const DINGTALK_REGISTRATION_DEFAULT_SOURCE = "openClaw";
 
 type ChannelRow = NonNullable<
   Awaited<ReturnType<typeof db.agentChannelConnection.findFirst>>
@@ -75,24 +67,6 @@ function numberValue(value: unknown, fallback: number) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function dingtalkRegistrationBaseUrl() {
-  return (
-    process.env.DINGTALK_REGISTRATION_BASE_URL ||
-    DINGTALK_REGISTRATION_DEFAULT_BASE_URL
-  )
-    .trim()
-    .replace(/\/$/, "");
-}
-
-function dingtalkRegistrationSource() {
-  return (
-    (
-      process.env.DINGTALK_REGISTRATION_SOURCE ||
-      DINGTALK_REGISTRATION_DEFAULT_SOURCE
-    ).trim() || DINGTALK_REGISTRATION_DEFAULT_SOURCE
-  );
-}
-
 function pairingSecrets(row: ChannelRow) {
   try {
     const config = record(row.config);
@@ -119,80 +93,6 @@ async function updatePairing(
     },
   });
   return updated;
-}
-
-async function requestWeComPairing(): Promise<AgentChannelPairingState> {
-  const raw = await jsonFetch(`${WECOM_QR_GENERATE_URL}?source=toolplane`, {
-    headers: { "User-Agent": "ToolPlane/1.0" },
-  });
-  const data = record(raw.data);
-  const scode = text(data.scode);
-  const authUrl = text(data.auth_url);
-  if (!scode || !authUrl)
-    throw new Error("WeCom returned an incomplete QR response.");
-  return {
-    provider: "wecom_admin_qr",
-    status: "waiting",
-    qrPayload: authUrl,
-    scanUrl: `${WECOM_QR_CODE_PAGE}${encodeURIComponent(scode)}`,
-    providerSessionId: scode,
-    requestedAt: new Date().toISOString(),
-    expiresAt: expiresIn(300),
-    message: "Scan this QR in WeCom to create or authorize the AI Bot.",
-  };
-}
-
-async function checkWeComPairing(
-  row: ChannelRow,
-  pairing: AgentChannelPairingState,
-) {
-  const scode = pairing.providerSessionId;
-  if (!scode) throw new Error("WeCom pairing session is missing scode.");
-  const raw = await jsonFetch(
-    `${WECOM_QR_QUERY_URL}?scode=${encodeURIComponent(scode)}`,
-    {
-      headers: { "User-Agent": "ToolPlane/1.0" },
-    },
-  );
-  const data = record(raw.data);
-  const status = text(data.status).toLowerCase();
-  if (status === "success") {
-    const botInfo = record(data.bot_info);
-    const botId = text(botInfo.botid) || text(botInfo.bot_id);
-    const secret = text(botInfo.secret);
-    if (!botId || !secret)
-      throw new Error(
-        "WeCom scan succeeded, but Bot ID or Secret was missing.",
-      );
-    await updateAgentChannelConnectionCredentials({
-      workspaceId: row.workspaceId,
-      connectionId: row.id,
-      credentials: {
-        WECOM_BOT_ID: botId,
-        WECOM_SECRET: secret,
-      },
-    });
-    const latest = await db.agentChannelConnection.findUniqueOrThrow({
-      where: { id: row.id },
-    });
-    await updatePairing(latest, {
-      ...pairing,
-      status: "ready",
-      qrPayload: undefined,
-      lastCheckedAt: new Date().toISOString(),
-      message: "WeCom scan completed. Bot ID and Secret were saved.",
-      error: undefined,
-    });
-    return;
-  }
-  await updatePairing(row, {
-    ...pairing,
-    status:
-      Date.parse(pairing.expiresAt ?? "") < Date.now() ? "expired" : "waiting",
-    lastCheckedAt: new Date().toISOString(),
-    message: "Waiting for WeCom scan.",
-    error: undefined,
-  });
 }
 
 async function requestWeixinPairing(): Promise<AgentChannelPairingState> {
@@ -295,159 +195,6 @@ async function checkWeixinPairing(
         : `Weixin status: ${status}`,
     error: undefined,
   });
-}
-
-async function dingtalkRegistrationPost(
-  path: string,
-  payload: Record<string, unknown>,
-) {
-  const raw = await jsonFetch(`${dingtalkRegistrationBaseUrl()}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": "ToolPlane/1.0",
-    },
-    body: JSON.stringify(payload),
-  });
-  if (raw.errcode !== undefined && Number(raw.errcode) !== 0) {
-    throw new Error(
-      `DingTalk ${path} failed: ${text(raw.errmsg) || `errcode ${text(raw.errcode)}`}`,
-    );
-  }
-  return raw;
-}
-
-async function requestDingTalkPairing(): Promise<AgentChannelPairingState> {
-  const init = await dingtalkRegistrationPost("/app/registration/init", {
-    source: dingtalkRegistrationSource(),
-  });
-  const nonce = text(init.nonce);
-  if (!nonce)
-    throw new Error("DingTalk registration init response missing nonce.");
-
-  const begin = await dingtalkRegistrationPost("/app/registration/begin", {
-    nonce,
-  });
-  const deviceCode = text(begin.device_code);
-  const verificationUrl = text(begin.verification_uri_complete);
-  if (!deviceCode || !verificationUrl) {
-    throw new Error(
-      "DingTalk registration begin response missing device code or verification URL.",
-    );
-  }
-  const expiresInSeconds = Math.max(numberValue(begin.expires_in, 7200), 60);
-  const interval = Math.max(numberValue(begin.interval, 3), 2);
-
-  return {
-    provider: "dingtalk_device_qr",
-    status: "waiting",
-    qrPayload: verificationUrl,
-    scanUrl: verificationUrl,
-    providerSessionId: deviceCode,
-    requestedAt: new Date().toISOString(),
-    expiresAt: expiresIn(expiresInSeconds),
-    message: "Scan this QR in DingTalk to authorize Stream Mode credentials.",
-    extra: {
-      interval: String(interval),
-      source: dingtalkRegistrationSource(),
-    },
-  };
-}
-
-async function checkDingTalkPairing(
-  row: ChannelRow,
-  pairing: AgentChannelPairingState,
-) {
-  const deviceCode = pairing.providerSessionId;
-  if (!deviceCode)
-    throw new Error("DingTalk pairing session is missing device code.");
-  const raw = await dingtalkRegistrationPost("/app/registration/poll", {
-    device_code: deviceCode,
-  });
-  const status = text(raw.status).toUpperCase();
-
-  if (status === "SUCCESS") {
-    const clientId = text(raw.client_id);
-    const clientSecret = text(raw.client_secret);
-    if (!clientId || !clientSecret) {
-      throw new Error(
-        "DingTalk authorization succeeded, but Client ID or Client Secret was missing.",
-      );
-    }
-    await updateAgentChannelConnectionCredentials({
-      workspaceId: row.workspaceId,
-      connectionId: row.id,
-      credentials: {
-        DINGTALK_CLIENT_ID: clientId,
-        DINGTALK_CLIENT_SECRET: clientSecret,
-      },
-    });
-    const latest = await db.agentChannelConnection.findUniqueOrThrow({
-      where: { id: row.id },
-    });
-    await updatePairing(latest, {
-      ...pairing,
-      status: "ready",
-      qrPayload: undefined,
-      lastCheckedAt: new Date().toISOString(),
-      message:
-        "DingTalk authorization completed. Client ID and Client Secret were saved.",
-      error: undefined,
-    });
-    return;
-  }
-
-  if (status === "WAITING") {
-    await updatePairing(row, {
-      ...pairing,
-      status:
-        Date.parse(pairing.expiresAt ?? "") < Date.now()
-          ? "expired"
-          : "waiting",
-      lastCheckedAt: new Date().toISOString(),
-      message: "Waiting for DingTalk QR authorization.",
-      error: undefined,
-    });
-    return;
-  }
-
-  if (status === "EXPIRED") {
-    await updatePairing(row, {
-      ...pairing,
-      status: "expired",
-      lastCheckedAt: new Date().toISOString(),
-      message: "DingTalk authorization expired. Request a new QR code.",
-      error: undefined,
-    });
-    return;
-  }
-
-  const code = "CHANNEL_PAIRING_AUTH_FAILED";
-  logSystemEvent("channel.pairing.authorization_failed", {
-    domain: "channel",
-    channelId: row.id,
-    workspaceId: row.workspaceId,
-    errorCode: code,
-    error: text(raw.fail_reason) || status,
-  });
-  const message = pairingFailures.text(code);
-  await updatePairing(row, {
-    ...pairing,
-    status: "error",
-    lastCheckedAt: new Date().toISOString(),
-    message,
-    error: message,
-  });
-}
-
-function unsupportedPairing(platform: string): AgentChannelPairingState {
-  return {
-    provider: "external_setup_runner",
-    status: "error",
-    requestedAt: new Date().toISOString(),
-    message: "No active setup runner is configured for this platform yet.",
-    error: `Set up a ToolPlane pairing provider for ${platform}.`,
-  };
 }
 
 async function feishuRegistration(
@@ -581,19 +328,7 @@ export async function requestAgentChannelPairing(
     const requested =
       platform.pairing.provider === "feishu_device_qr"
         ? await requestFeishuPairing(row)
-        : platform.pairing.provider === "wecom_admin_qr"
-          ? { pairing: await requestWeComPairing(), secrets: undefined }
-          : platform.pairing.provider === "weixin_ilink_qr"
-            ? { pairing: await requestWeixinPairing(), secrets: undefined }
-            : platform.pairing.provider === "dingtalk_device_qr"
-              ? {
-                  pairing: await requestDingTalkPairing(),
-                  secrets: undefined,
-                }
-              : {
-                  pairing: unsupportedPairing(platform.slug),
-                  secrets: undefined,
-                };
+        : { pairing: await requestWeixinPairing(), secrets: undefined };
     await updatePairing(row, requested.pairing, requested.secrets);
     const pairing = requested.pairing;
     return { pairing };
@@ -629,7 +364,8 @@ export async function checkAgentChannelPairing(
   if (!platform?.pairing)
     return { error: "This platform does not use QR pairing." };
   const pairing = pairingFromConfig(row.config);
-  if (!pairing) return { error: "Request a QR code first." };
+  if (pairing?.provider !== platform.pairing.provider)
+    return { error: "Request a QR code first." };
   if (["ready", "expired", "error"].includes(pairing.status)) return {};
   if (pairing.expiresAt && Date.parse(pairing.expiresAt) <= Date.now()) {
     await updatePairing(
@@ -646,20 +382,9 @@ export async function checkAgentChannelPairing(
   }
 
   try {
-    if (pairing.provider === "feishu_device_qr") {
+    if (pairing.provider === "feishu_device_qr")
       await checkFeishuPairing(row, pairing);
-    } else if (pairing.provider === "wecom_admin_qr") {
-      await checkWeComPairing(row, pairing);
-    } else if (pairing.provider === "weixin_ilink_qr") {
-      await checkWeixinPairing(row, pairing);
-    } else if (pairing.provider === "dingtalk_device_qr") {
-      await checkDingTalkPairing(row, pairing);
-    } else {
-      await updatePairing(row, unsupportedPairing(platform.slug));
-      return {
-        error: `No active setup runner is configured for ${platform.label}.`,
-      };
-    }
+    else await checkWeixinPairing(row, pairing);
     return {};
   } catch (error) {
     logSystemEvent("channel.pairing.check_failed", {

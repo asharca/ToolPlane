@@ -44,7 +44,6 @@ export async function createChannelAdapter(input: {
         channelConfig: {
           app_id: c.QQBOT_APP_ID,
           client_secret: c.QQBOT_SECRET,
-          mention_only: c.QQBOT_REQUIRE_MENTION !== "false",
         },
       });
     }

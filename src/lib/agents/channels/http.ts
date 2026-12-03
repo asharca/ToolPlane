@@ -23,6 +23,54 @@ const PLATFORM_DOMAINS = [
   "feishucdn.com",
 ];
 export const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
+/** Platform 429 policy: retry twice, honoring the server's wait up to 30 s each. */
+export const RATE_LIMIT_RETRIES = 2;
+const MAX_RATE_LIMIT_WAIT_MS = 30_000;
+const DEFAULT_RATE_LIMIT_WAIT_MS = 1_000;
+
+/** Wait requested by a 429: `Retry-After` (seconds or HTTP date), else JSON `retry_after` seconds. */
+export function rateLimitWaitMs(
+  retryAfter: string | null,
+  body?: unknown,
+): number {
+  const header = retryAfter?.trim();
+  let ms = header
+    ? Number.isFinite(Number(header))
+      ? Number(header) * 1000
+      : Date.parse(header) - Date.now()
+    : Number.NaN;
+  if (Number.isNaN(ms) && body && typeof body === "object") {
+    const json = body as {
+      retry_after?: unknown;
+      parameters?: { retry_after?: unknown };
+    };
+    const seconds = json.retry_after ?? json.parameters?.retry_after;
+    if (typeof seconds === "number") ms = seconds * 1000;
+  }
+  if (Number.isNaN(ms)) ms = DEFAULT_RATE_LIMIT_WAIT_MS;
+  return Math.min(Math.max(ms, 0), MAX_RATE_LIMIT_WAIT_MS);
+}
+
+export function waitForRateLimit(
+  ms: number,
+  signal?: AbortSignal | null,
+): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (signal?.aborted) {
+    reject(signal.reason);
+    return promise;
+  }
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(signal?.reason);
+  };
+  const timer = setTimeout(() => {
+    signal?.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  return promise;
+}
 
 export function sanitizeRemoteUrl(
   raw: string,
@@ -52,11 +100,22 @@ export async function channelFetch(
   const policy = await getTransportSettings();
   let url = sanitizeRemoteUrl(String(input), false, policy);
   const headers = new Headers(init.headers);
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(60_000),
-    ...(init.signal ? [init.signal] : []),
-  ]);
-  for (let hop = 0; hop < 5; hop += 1) {
+  // Streams cannot be sent twice, so only buffered bodies are retried after a 429.
+  const replayable =
+    init.body == null ||
+    typeof init.body === "string" ||
+    init.body instanceof URLSearchParams ||
+    init.body instanceof Blob ||
+    init.body instanceof FormData ||
+    init.body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(init.body);
+  let signal: AbortSignal | undefined;
+  let retries = 0;
+  for (let hop = 0; hop < 5; ) {
+    signal ??= AbortSignal.any([
+      AbortSignal.timeout(60_000),
+      ...(init.signal ? [init.signal] : []),
+    ]);
     const response = await globalThis.fetch(url, {
       ...init,
       headers,
@@ -79,6 +138,15 @@ export async function channelFetch(
         headers.delete("authorization");
       }
       url = next;
+      hop += 1;
+      continue;
+    }
+    if (response.status === 429 && retries < RATE_LIMIT_RETRIES && replayable) {
+      const retryAfter = response.headers.get("retry-after");
+      const body: unknown = await response.json().catch(() => undefined);
+      await waitForRateLimit(rateLimitWaitMs(retryAfter, body), init.signal);
+      retries += 1;
+      signal = undefined;
       continue;
     }
     if (Number(response.headers.get("content-length")) > MAX_FILE_SIZE_BYTES) {
