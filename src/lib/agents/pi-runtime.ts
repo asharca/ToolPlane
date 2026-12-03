@@ -166,6 +166,7 @@ async function readCached(directory: string, imageId: string) {
   )
     throw new Error("PI_SDK_CACHE_METADATA_MISMATCH");
   const before = await identity(path);
+  if (!before.size) throw new Error("PI_SDK_ARTIFACT_TRUNCATED");
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(
     /* turbopackIgnore: true */ path,
@@ -321,6 +322,8 @@ async function prepare() {
         throw error;
       }
       guard();
+      // A transport that drops the stream still exits 0; never cache an empty archive.
+      if (!size) throw new Error("PI_SDK_ARTIFACT_TRUNCATED");
       const sha256 = hash.digest("hex");
       await writeFile(
         /* turbopackIgnore: true */ join(stage, "artifact.json"),
@@ -404,10 +407,12 @@ async function populateRuntimeVolume({ path, sha256 }: Artifact) {
   );
   // The installer is idempotent: an existing tree is fully re-verified and a
   // partial one is rejected. Session sandboxes only read it through a mount.
+  // The resolution map is optional: hosts resolve normally without it.
   const script = `${installer}
 const input = JSON.parse(process.argv[1]);
 await installPiSdkRuntime(input);
 (await import("node:fs")).chmodSync(input.directory, 0o755);
+await writePiSdkResolveMap(input.directory).catch(() => {});
 `;
   guard();
   const child = spawn(

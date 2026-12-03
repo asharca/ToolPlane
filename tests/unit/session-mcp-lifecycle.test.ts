@@ -564,3 +564,22 @@ it("rejects read-only historical sandbox spawn recipes", () => {
     }),
   ).toThrow("AGENT_RUNTIME_RETIRED");
 });
+
+it("lists a cold session's tools from an identical earlier listing while its server starts", async () => {
+  mocks.identity.mockReturnValue("cached-private-mac");
+  mocks.snapshot.mockReturnValue({ credentialIdentity: "cached-private-mac" });
+  await expect(listSessionMcpTools(session, "recipe")).resolves.toEqual([
+    { name: "approved" },
+  ]);
+  mocks.snapshot.mockReturnValue(undefined);
+  const started = Promise.withResolvers<void>();
+  mocks.start.mockReturnValue(started.promise);
+  await expect(
+    listSessionMcpTools(
+      { ...session, conversationId: "conversation-2" },
+      "recipe",
+    ),
+  ).resolves.toEqual([{ name: "approved" }]);
+  expect(mocks.list).toHaveBeenCalledOnce();
+  started.resolve();
+});

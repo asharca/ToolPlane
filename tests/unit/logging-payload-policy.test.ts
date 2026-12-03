@@ -86,6 +86,42 @@ describe("typed lazy payload policy", () => {
     ).toEqual([{ operation: "virsh.start", detail: "permission_denied" }, {}]);
     expect(JSON.stringify(mocks.create.mock.calls)).not.toContain("private");
   });
+  it("retains only allowlisted VM diagnostics for agent.computer.unavailable", async () => {
+    for (const operation of ["virsh.version", "private argv"])
+      await recordEvent({
+        domain: "agent",
+        workspaceId: "ws",
+        agentId: "agent-1",
+        eventName: "agent.computer.unavailable",
+        level: "warn",
+        outcome: "error",
+        errorCode: "VM_HOST_UNAVAILABLE",
+        attributes: {
+          operation,
+          detail: "failed",
+          stderr: "private path",
+        },
+      });
+    expect(
+      mocks.create.mock.calls.map(([entry]) => ({
+        errorCode: entry.data.errorCode,
+        data: entry.data.attributes.data,
+      })),
+    ).toEqual([
+      {
+        errorCode: "VM_HOST_UNAVAILABLE",
+        data: { operation: "virsh.version", detail: "failed" },
+      },
+      {
+        errorCode: "VM_HOST_UNAVAILABLE",
+        data: {},
+      },
+    ]);
+    expect(JSON.stringify(mocks.create.mock.calls)).not.toContain("private");
+    expect(
+      JSON.stringify(vi.mocked(process.stderr.write).mock.calls),
+    ).not.toContain("private");
+  });
   it("Agent errors never serialize business text through the default metadata policy", async () => {
     await recordEvent({
       ...event,

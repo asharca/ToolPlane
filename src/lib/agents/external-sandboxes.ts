@@ -1,42 +1,19 @@
 import "server-only";
-import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
   type ExternalSandboxAccess,
   isExternalSandboxAccess,
   narrowExternalSandboxAccess,
 } from "@/lib/sandboxes/external";
+import { canAutoRecoverVm } from "@/lib/sandboxes/vm/lifecycle";
+import { liveAgentComputerId } from "./computer-link";
 import type { AgentRevisionConfig } from "./revision-types";
 import { runtimeExternalSandboxProxyUrl } from "./runtime-access";
 
-// The proxy waits up to 180 seconds for a sandbox reply.
-const EXTERNAL_SANDBOX_TIMEOUT_MS = 190_000;
+export { liveAgentComputerId };
 
-/**
- * The Agent's dedicated computer while "work in the computer" is on: a live
- * full-access attachment, never a revision pin, so toggling applies to every
- * session on its next turn.
- */
-export async function liveAgentComputerId(
-  workspaceId: string,
-  agentId: string,
-  client: Pick<Prisma.TransactionClient, "agent"> = db,
-): Promise<string | null> {
-  const agent = await client.agent.findFirst({
-    where: { id: agentId, workspaceId },
-    select: {
-      computerSandboxId: true,
-      externalSandboxes: {
-        where: { access: "full", sandbox: { workspaceId } },
-        select: { sandboxId: true },
-      },
-    },
-  });
-  const id = agent?.computerSandboxId;
-  return id && agent.externalSandboxes.some((row) => row.sandboxId === id)
-    ? id
-    : null;
-}
+// Align with the runtime RPC route (maxDuration = 360) and mcp-extension limit (310s).
+const EXTERNAL_SANDBOX_TIMEOUT_MS = 300_000;
 
 /**
  * Session MCP servers for the revision's attached sandboxes that are still
@@ -56,7 +33,7 @@ export async function resolveSessionExternalSandboxes(input: {
   const pinned = input.pinned.filter((entry) => entry.sandboxId !== computerId);
   const ids = pinned.map((entry) => entry.sandboxId);
   if (computerId) ids.push(computerId);
-  if (!ids.length) return { attached: [], computer: null };
+  if (!ids.length) return { attached: [], computer: null, computerState: null };
   const live = await db.agentExternalSandbox.findMany({
     where: {
       agentId: input.agentId,
@@ -66,7 +43,16 @@ export async function resolveSessionExternalSandboxes(input: {
     select: {
       sandboxId: true,
       access: true,
-      sandbox: { select: { name: true, kind: true, deploymentId: true } },
+      sandbox: {
+        select: {
+          name: true,
+          kind: true,
+          config: true,
+          deploymentId: true,
+          deployment: { select: { status: true } },
+          sshServer: { select: { sandboxId: true } },
+        },
+      },
     },
   });
   const server = (
@@ -96,5 +82,16 @@ export async function resolveSessionExternalSandboxes(input: {
   return {
     attached,
     computer: computerRow ? server(computerRow, "full") : null,
+    computerState: computerRow
+      ? {
+          status: computerRow.sandbox.deployment.status,
+          autoRecoverable:
+            Boolean(computerRow.sandbox.sshServer) &&
+            canAutoRecoverVm({
+              id: computerRow.sandboxId,
+              config: computerRow.sandbox.config,
+            }),
+        }
+      : null,
   };
 }

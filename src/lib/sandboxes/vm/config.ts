@@ -105,6 +105,25 @@ export const storedVmAllocation = publicConfig.shape.vm.extend({
   pendingBoot: z.enum(["first_boot", "rebuild"]).optional(),
   rebuildPhase: z.enum(["replace", "boot"]).optional(),
 });
+
+const AUTO_RECOVERABLE_VM_FAILURES = new Set<VmFailureCode>([
+  "VM_PROVISION_FAILED",
+  "VM_BOOT_TIMEOUT",
+]);
+
+/** True only for provisioned, non-rebuilding VMs whose error can heal on start. */
+export function isAutoRecoverableVmError(config: unknown): boolean {
+  const raw =
+    config && typeof config === "object" && !Array.isArray(config)
+      ? (config as { vm?: unknown }).vm
+      : null;
+  const parsed = storedVmAllocation.safeParse(raw);
+  if (!parsed.success || parsed.data.pendingBoot !== undefined) return false;
+  return (
+    parsed.data.failureCode === undefined ||
+    AUTO_RECOVERABLE_VM_FAILURES.has(parsed.data.failureCode)
+  );
+}
 export class VmError extends Error {
   constructor(
     readonly code: VmFailureCode = "VM_PROVISION_FAILED",

@@ -21,6 +21,7 @@ import { AdminPage, AdminPageHeader } from "@/components/admin/AdminUI";
 import { McpRuntimeSettingsForm } from "@/components/admin/McpRuntimeSettingsForm";
 import { AgentConcurrencySettingsForm } from "@/components/admin/AgentConcurrencySettingsForm";
 import { AgentSandboxAutoStopSettingsForm } from "@/components/admin/AgentSandboxAutoStopSettingsForm";
+import { VmSandboxAutoStopSettingsForm } from "@/components/admin/VmSandboxAutoStopSettingsForm";
 import { SandboxResourcesSettingsForm } from "@/components/admin/SandboxResourcesSettingsForm";
 import { AgentComputerDefaultsSettingsForm } from "@/components/admin/AgentComputerDefaultsSettingsForm";
 import { PrivateHostsSettingsForm } from "@/components/admin/PrivateHostsSettingsForm";
@@ -45,6 +46,11 @@ import {
   getAgentConcurrencySettings,
   AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
   getAgentSandboxAutoStopSettings,
+  VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+  getVmSandboxAutoStopSettings,
+  DEFAULT_VM_SANDBOX_IDLE_MINUTES,
+  MIN_VM_SANDBOX_IDLE_MINUTES,
+  MAX_VM_SANDBOX_IDLE_MINUTES,
   SANDBOX_RESOURCES_SETTING_KEY,
   getSandboxResourceSettings,
   DEFAULT_SANDBOX_CPUS,
@@ -78,6 +84,7 @@ export default async function AdminSettingsPage() {
     privateHosts,
     agentConcurrency,
     agentSandboxAutoStop,
+    vmSandboxAutoStop,
     sandboxResources,
     agentComputerDefaults,
     transportSettings,
@@ -93,6 +100,7 @@ export default async function AdminSettingsPage() {
     resolvePrivateHostsSettings(),
     getAgentConcurrencySettings(),
     getAgentSandboxAutoStopSettings(),
+    getVmSandboxAutoStopSettings(),
     getSandboxResourceSettings(),
     getAgentComputerDefaults(),
     getTransportSettings(),
@@ -107,6 +115,7 @@ export default async function AdminSettingsPage() {
     getSettingChanges([
       AGENT_CONCURRENCY_SETTING_KEY,
       AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
+      VM_SANDBOX_AUTO_STOP_SETTING_KEY,
       SANDBOX_RESOURCES_SETTING_KEY,
       AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
       AGENT_ATTACHMENT_LIMIT_SETTING_KEY,
@@ -214,6 +223,15 @@ export default async function AdminSettingsPage() {
               {section(
                 AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
                 <AgentSandboxAutoStopSettingsForm {...agentSandboxAutoStop} />,
+              )}
+              {section(
+                VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+                <VmSandboxAutoStopSettingsForm
+                  {...vmSandboxAutoStop}
+                  minIdleMinutes={MIN_VM_SANDBOX_IDLE_MINUTES}
+                  maxIdleMinutes={MAX_VM_SANDBOX_IDLE_MINUTES}
+                  defaultIdleMinutes={DEFAULT_VM_SANDBOX_IDLE_MINUTES}
+                />,
               )}
               {section(
                 SANDBOX_RESOURCES_SETTING_KEY,

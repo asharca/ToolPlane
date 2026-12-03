@@ -14,17 +14,22 @@ import {
 } from "@/lib/agents/attachment-limits";
 import {
   isValidAgentConcurrency,
+  isValidVmSandboxAutoStop,
   MAX_AGENT_CONCURRENCY,
   MAX_TOTAL_AGENT_CONCURRENCY,
+  MAX_VM_SANDBOX_IDLE_MINUTES,
+  MIN_VM_SANDBOX_IDLE_MINUTES,
   resetAgentConcurrencySettings,
   resetAgentSandboxAutoStopSettings,
   resetSandboxResourceSettings,
+  resetVmSandboxAutoStopSettings,
   isValidSandboxResources,
   MAX_SANDBOX_CPUS,
   MAX_SANDBOX_MEMORY_GIB,
   updateAgentConcurrencySettings,
   updateAgentSandboxAutoStopSettings,
   updateSandboxResourceSettings,
+  updateVmSandboxAutoStopSettings,
   isValidMcpStartupTimeouts,
   MAX_MCP_STARTUP_TIMEOUT_MS,
   MIN_MCP_STARTUP_TIMEOUT_MS,
@@ -108,6 +113,48 @@ export async function updateAgentSandboxAutoStopSettingsAction(
     }
   } catch (error) {
     logSystemEvent("admin.settings.sandbox_auto_stop_failed", {
+      error,
+      actorId: admin.id,
+    });
+    return { error: t("errorActionFailed") };
+  }
+  revalidatePath("/admin/settings");
+  return { ok: true };
+}
+
+export async function updateVmSandboxAutoStopSettingsAction(
+  _prev: AdminSettingsActionState,
+  formData: FormData,
+): Promise<AdminSettingsActionState> {
+  const admin = await actionScope({ admin: true });
+  const t = await getTranslations("admin");
+  try {
+    if (formData.get("intent") === "reset") {
+      await resetVmSandboxAutoStopSettings(admin.id);
+    } else {
+      const enabled = formData.get("vmSandboxAutoStopEnabled");
+      const idleMinutes = parseWholeNumber(formData, "vmSandboxIdleMinutes");
+      if (enabled !== "true" && enabled !== "false")
+        return { error: t("errorActionFailed") };
+      if (
+        idleMinutes === null ||
+        !isValidVmSandboxAutoStop(enabled === "true", idleMinutes)
+      ) {
+        return {
+          error: t("errorVmSandboxAutoStop", {
+            min: MIN_VM_SANDBOX_IDLE_MINUTES,
+            max: MAX_VM_SANDBOX_IDLE_MINUTES,
+          }),
+        };
+      }
+      await updateVmSandboxAutoStopSettings(
+        enabled === "true",
+        idleMinutes,
+        admin.id,
+      );
+    }
+  } catch (error) {
+    logSystemEvent("admin.settings.vm_auto_stop_failed", {
       error,
       actorId: admin.id,
     });

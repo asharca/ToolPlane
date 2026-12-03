@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { chmod, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
+import { registerHooks } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -150,6 +151,10 @@ function projectResponse(event) {
   };
 }
 
+// Written beside the pinned SDK by `writePiSdkResolveMap` in pi-sdk-install.mjs.
+// Declared before the entry block below, which runs while the module evaluates.
+const RESOLVE_MAP = ".toolplane-pi-sdk-resolve.json";
+
 if (import.meta.main) {
   if (process.argv[2] === "preload") await preload(process.argv[3]);
   else {
@@ -179,8 +184,38 @@ if (import.meta.main) {
   }
 }
 
-/** Imports the pinned SDK before the first turn, then runs the host that turn names. */
+/** Replays the SDK's recorded import resolutions; each search costs many gVisor syscalls. */
+function replayResolutions(packageRoot) {
+  let map, base;
+  try {
+    map = JSON.parse(readFileSync(join(packageRoot, RESOLVE_MAP), "utf8"));
+    base = `${pathToFileURL(realpathSync(packageRoot)).href}/`;
+  } catch {
+    return;
+  }
+  if (map?.node !== process.versions.node.split(".")[0] || !record(map.entries))
+    return;
+  registerHooks({
+    resolve(specifier, context, next) {
+      const target =
+        context.parentURL?.startsWith(base) &&
+        map.entries[
+          [
+            context.parentURL.slice(base.length),
+            specifier,
+            (context.conditions ?? []).join(","),
+          ].join("\0")
+        ];
+      return typeof target === "string"
+        ? { url: base + target, shortCircuit: true }
+        : next(specifier, context);
+    },
+  });
+}
+
+/** Imports the pinned SDK before the host runs, then runs the host the turn names. */
 async function preload(packageRoot) {
+  replayResolutions(packageRoot);
   try {
     // The host imports this same real path, so its SDK import reuses the module.
     const entry = realpathSync(
@@ -272,6 +307,7 @@ async function request(input, socketPath, inputPath) {
           cwd: input.cwd,
           statePath: input.statePath,
           signature: input.signature,
+          packageRoot: input.packageRoot,
         },
         inputPath,
       );
@@ -375,6 +411,7 @@ async function serve(input, socketPath) {
             cwd: job.cwd,
             statePath: job.statePath,
             signature: job.signature,
+            packageRoot: job.packageRoot,
           };
         }
         if (
@@ -401,30 +438,51 @@ async function serve(input, socketPath) {
       if (active === socket) void stop();
     });
   });
+  function spawnPreload(packageRoot, cwd) {
+    const ready = spawn(
+      process.execPath,
+      [...process.execArgv, process.argv[1], "preload", packageRoot],
+      { cwd, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], detached: true },
+    );
+    ready.once("error", () => {});
+    ready.stdout.resume();
+    ready.stderr.resume();
+    return ready;
+  }
   function start() {
-    const ready = preloaded;
+    let ready = preloaded;
     preloaded = undefined;
     const script = input.args.findIndex((arg) => !arg.startsWith("-"));
-    if (
-      ready?.exitCode === null &&
-      ready.signalCode === null &&
-      input.cwd === preloadCwd &&
+    const handoff =
       (input.binary === "node" || input.binary === process.execPath) &&
       script >= 0 &&
-      input.args.slice(0, script).join("\0") === process.execArgv.join("\0")
+      input.args.slice(0, script).join("\0") === process.execArgv.join("\0");
+    if (
+      ready &&
+      !(
+        handoff &&
+        ready.exitCode === null &&
+        ready.signalCode === null &&
+        input.cwd === preloadCwd
+      )
     ) {
+      killGroup(ready);
+      ready = undefined;
+    }
+    // A fresh host also imports the SDK through its recorded resolutions.
+    if (!ready && handoff && input.packageRoot)
+      ready = spawnPreload(input.packageRoot, input.cwd ?? process.cwd());
+    if (ready) {
       child = ready;
       child.stdio[4].end(
         `${JSON.stringify({ argv: input.args.slice(script) })}\n`,
       );
-    } else {
-      if (ready) killGroup(ready);
+    } else
       child = spawn(input.binary, [...input.args], {
         cwd: input.cwd ?? process.cwd(),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: true,
       });
-    }
     // Extension console output is discarded, never parsed as broker protocol.
     child.stdout.resume();
     child.stderr.resume();
@@ -571,18 +629,7 @@ async function serve(input, socketPath) {
     if (!input.standby) return;
     // Pay the SDK import before the first turn; unused standbys expire like idle hosts.
     preloadCwd = input.cwd;
-    preloaded = spawn(
-      process.execPath,
-      [...process.execArgv, process.argv[1], "preload", input.packageRoot],
-      {
-        cwd: input.cwd,
-        stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-        detached: true,
-      },
-    );
-    preloaded.once("error", () => {});
-    preloaded.stdout.resume();
-    preloaded.stderr.resume();
+    preloaded = spawnPreload(input.packageRoot, input.cwd);
     idle = setTimeout(stop, 900000);
   });
   process.on("SIGTERM", stop);

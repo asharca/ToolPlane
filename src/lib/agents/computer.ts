@@ -5,6 +5,7 @@ import {
 } from "@/components/dashboard/sandboxes/vm";
 import { getAgentComputerDefaults } from "@/lib/admin/settings";
 import { db } from "@/lib/db";
+import { logSystemEvent } from "@/lib/observability/system";
 import { effectiveStatus } from "@/lib/process/supervisor";
 import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
 import {
@@ -16,6 +17,8 @@ import { storedVmResources, VmError } from "@/lib/sandboxes/vm/config";
 import { vmHostConfigured } from "@/lib/sandboxes/vm/libvirt";
 import {
   beginVmPowerTransition,
+  canAutoRecoverVm,
+  recordVmAutoRecoveryFailure,
   runVmLifecycle,
   vmPowerTransition,
 } from "@/lib/sandboxes/vm/lifecycle";
@@ -40,6 +43,27 @@ export class AgentComputerError extends Error {
   constructor(readonly code: (typeof AGENT_COMPUTER_ERRORS)[number]) {
     super(code);
   }
+}
+
+/** Every unavailable answer records its fixed cause; the user sees only the generic code. */
+function computerUnavailable(
+  workspaceId: string,
+  agentId: string,
+  errorCode: string,
+  vm?: VmError,
+) {
+  logSystemEvent("agent.computer.unavailable", {
+    domain: "agent",
+    level: "warn",
+    outcome: "error",
+    workspaceId,
+    agentId,
+    errorCode,
+    ...(vm
+      ? { attributes: { operation: vm.operation, detail: vm.detail } }
+      : {}),
+  });
+  return new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
 }
 
 /** The Agent's computer as shown in settings and the work sidebar; null before the first enable. */
@@ -225,7 +249,7 @@ export async function setAgentComputerEnabled(
   if (!access.canManage)
     throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
   if (!runtimeCanOperate())
-    throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+    throw computerUnavailable(scope.id, agentId, "RUNTIME_NOT_READY");
   const target = await withAgentDraftLease(agentId, async () => {
     const agent = await db.agent.findFirst({
       where: {
@@ -271,7 +295,11 @@ export async function setAgentComputerEnabled(
               data: { computerSandboxId: sandboxId },
             });
             if (!assigned.count)
-              throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+              throw computerUnavailable(
+                scope.id,
+                agentId,
+                "AGENT_COMPUTER_ASSIGNMENT_CONFLICT",
+              );
           },
         });
       } catch (error) {
@@ -280,13 +308,12 @@ export async function setAgentComputerEnabled(
             throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
           if (error.code === "VM_INVALID_INPUT")
             throw new AgentComputerError("AGENT_COMPUTER_INVALID");
-          throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+          throw computerUnavailable(scope.id, agentId, error.code);
         }
-        if (
-          error instanceof VmError ||
-          error instanceof RuntimeUnavailableError
-        )
-          throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+        if (error instanceof VmError)
+          throw computerUnavailable(scope.id, agentId, error.code, error);
+        if (error instanceof RuntimeUnavailableError)
+          throw computerUnavailable(scope.id, agentId, "RUNTIME_NOT_READY");
         throw error;
       }
     }
@@ -328,6 +355,46 @@ function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
       else if (!on && (status === "running" || status === "starting"))
         await runVmLifecycle(sandbox, "stop");
       // runVmLifecycle records its own failure outcome and event.
+    },
+    "drain",
+  )
+    .catch(() => undefined)
+    .finally(releaseTransition);
+}
+
+/**
+ * Eagerly wakes a stopped or auto-recoverable error computer in the background
+ * when a task is admitted, overlapping VM resume with container setup.
+ */
+export function prewarmAgentComputer(workspaceId: string, sandboxId: string) {
+  if (!runtimeCanOperate()) return;
+  const releaseTransition = beginVmPowerTransition(sandboxId, "starting");
+  void enqueueSandboxOperation(
+    workspaceId,
+    sandboxId,
+    async () => {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: sandboxId, workspaceId, kind: "vm" },
+        include: {
+          deployment: true,
+          sshServer: { select: { sandboxId: true } },
+        },
+      });
+      if (!sandbox) return;
+      const status = sandbox.deployment.status;
+      if (status === "stopped") {
+        await runVmLifecycle(sandbox, "start");
+      } else if (
+        status === "error" &&
+        sandbox.sshServer &&
+        canAutoRecoverVm(sandbox)
+      ) {
+        try {
+          await runVmLifecycle(sandbox, "start");
+        } catch {
+          recordVmAutoRecoveryFailure(sandbox.id);
+        }
+      }
     },
     "drain",
   )
