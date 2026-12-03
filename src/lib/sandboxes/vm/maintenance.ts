@@ -1,6 +1,6 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
-import { getAgentSandboxAutoStopSettings } from "@/lib/admin/settings";
+import { getVmSandboxAutoStopSettings } from "@/lib/admin/settings";
 import {
   SandboxExecutionBusyError,
   sandboxExecutionBusy,
@@ -13,9 +13,24 @@ import {
   enqueueSandboxOperation,
   SandboxActiveAccessError,
 } from "../lifecycle";
-import { storedVmAllocation, VmError } from "./config";
-import { deleteVmResources, listVmDomains, listVmDataVolumes } from "./libvirt";
-import { deleteVm, runVmLifecycle, setVmOutcome } from "./lifecycle";
+import {
+  isAutoRecoverableVmError,
+  storedVmAllocation,
+  VmError,
+} from "./config";
+import {
+  deleteVmResources,
+  listRunningVmDomains,
+  listVmDomains,
+  listVmDataVolumes,
+} from "./libvirt";
+import {
+  canAutoRecoverVm,
+  deleteVm,
+  recordVmAutoRecoveryFailure,
+  runVmLifecycle,
+  setVmOutcome,
+} from "./lifecycle";
 
 export async function reconcileVms() {
   assertRuntimeOwner();
@@ -48,14 +63,22 @@ export async function reconcileVms() {
         attributes: { volume },
       });
   }
+  const runningDomains = await listRunningVmDomains().catch(
+    () => new Set<string>(),
+  );
   for (const row of rows) {
     const allocation = storedVmAllocation.safeParse(
       (row.config as { vm?: unknown } | null)?.vm,
     );
     const interrupted =
       allocation.success && allocation.data.pendingBoot === "rebuild";
+    const runningError =
+      row.deployment.status === "error" &&
+      isAutoRecoverableVmError(row.config) &&
+      runningDomains.has(`toolplane-vm-${row.id}`);
     if (
       !interrupted &&
+      !runningError &&
       !["provisioning", "deleting", "running"].includes(row.deployment.status)
     )
       continue;
@@ -76,6 +99,13 @@ export async function reconcileVms() {
         if (!sandbox.sshServer)
           throw new VmError("VM_PROVISION_FAILED", "read_allocation");
         return runVmLifecycle(sandbox, "rebuild");
+      }
+      if (
+        sandbox.deployment.status === "error" &&
+        sandbox.sshServer &&
+        isAutoRecoverableVmError(sandbox.config)
+      ) {
+        return runVmLifecycle(sandbox, "start");
       }
       if (!["provisioning", "running"].includes(sandbox.deployment.status))
         return;
@@ -112,6 +142,47 @@ export async function reconcileVms() {
   }
 }
 
+/** Heal split-brain VMs that are running in libvirt while marked error in DB. */
+export async function reconcileRunningErrorVms(): Promise<void> {
+  assertRuntimeOwner();
+  const candidates = await db.sandbox.findMany({
+    where: { kind: "vm", deployment: { status: "error" } },
+    select: { id: true, workspaceId: true, config: true },
+  });
+  const recoverable = candidates.filter((row) => canAutoRecoverVm(row));
+  if (!recoverable.length) return;
+  const runningDomains = await listRunningVmDomains().catch(
+    () => new Set<string>(),
+  );
+  for (const row of recoverable) {
+    if (!runningDomains.has(`toolplane-vm-${row.id}`)) continue;
+    await enqueueSandboxOperation(row.workspaceId, row.id, async () => {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: row.id, workspaceId: row.workspaceId, kind: "vm" },
+        include: {
+          deployment: true,
+          sshServer: { select: { sandboxId: true } },
+        },
+      });
+      if (
+        sandbox?.deployment.status !== "error" ||
+        !sandbox.sshServer ||
+        !canAutoRecoverVm(sandbox)
+      )
+        return;
+      await runVmLifecycle(sandbox, "start");
+    }).catch(() => {
+      recordVmAutoRecoveryFailure(row.id);
+      logSystemEvent("runtime.vm.reconcile_failed", {
+        domain: "runtime",
+        level: "warn",
+        workspaceId: row.workspaceId,
+        attributes: { sandboxId: row.id },
+      });
+    });
+  }
+}
+
 type IdleSkipReason =
   | "AUTO_STOP_DISABLED"
   | "EXECUTION_BUSY"
@@ -127,7 +198,8 @@ let lastIdleReasons = new Map<string, IdleSkipReason>();
 
 export async function stopIdleVms() {
   assertRuntimeOwner();
-  const cutoff = new Date(Date.now() - 15 * 60_000);
+  const { enabled, idleMinutes } = await getVmSandboxAutoStopSettings();
+  const cutoff = new Date(Date.now() - idleMinutes * 60_000);
   const where = {
     kind: "vm",
     lastActiveAt: { lt: cutoff },
@@ -140,7 +212,6 @@ export async function stopIdleVms() {
   const previous = lastIdleReasons;
   lastIdleReasons = new Map();
   if (!rows.length) return;
-  const { enabled } = await getAgentSandboxAutoStopSettings();
   for (const row of rows) {
     const skipped = (reason: IdleSkipReason) => {
       lastIdleReasons.set(row.id, reason);
@@ -169,17 +240,28 @@ export async function stopIdleVms() {
         row.workspaceId,
         row.id,
         async () => {
+          const latest = await getVmSandboxAutoStopSettings();
+          if (!latest.enabled) return "AUTO_STOP_DISABLED";
+          const latestCutoff = new Date(
+            Date.now() - latest.idleMinutes * 60_000,
+          );
           const sandbox = await db.sandbox.findFirst({
-            where: { ...where, id: row.id, workspaceId: row.workspaceId },
+            where: {
+              kind: "vm",
+              lastActiveAt: { lt: latestCutoff },
+              deployment: { status: "running" },
+              id: row.id,
+              workspaceId: row.workspaceId,
+            },
             include: { deployment: true },
           });
           if (!sandbox) return "STATE_CHANGED";
-          if ((sandboxAccesses.get(row.id)?.usedAt ?? 0) >= cutoff.getTime())
+          if (
+            (sandboxAccesses.get(row.id)?.usedAt ?? 0) >= latestCutoff.getTime()
+          )
             return "RECENT_ACCESS";
           if (!(await sandboxTerminalIdle(sandbox.deploymentId)))
             return "TERMINAL_NOT_CONFIRMED_IDLE";
-          if (!(await getAgentSandboxAutoStopSettings()).enabled)
-            return "AUTO_STOP_DISABLED";
           await runVmLifecycle(sandbox, "stop");
           return null;
         },

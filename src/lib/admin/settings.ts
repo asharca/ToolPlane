@@ -18,6 +18,10 @@ export const PRIVATE_HOSTS_SETTING_KEY = "network.privateHosts";
 export const SKILL_IMPORT_MAX_SKILLS_SETTING_KEY = "skills.maxImportSkills";
 export const AGENT_CONCURRENCY_SETTING_KEY = "agents.concurrency";
 export const AGENT_SANDBOX_AUTO_STOP_SETTING_KEY = "sandboxes.agentAutoStop";
+export const VM_SANDBOX_AUTO_STOP_SETTING_KEY = "sandboxes.vmAutoStop";
+export const DEFAULT_VM_SANDBOX_IDLE_MINUTES = 15;
+export const MIN_VM_SANDBOX_IDLE_MINUTES = 5;
+export const MAX_VM_SANDBOX_IDLE_MINUTES = 10_080;
 export const SANDBOX_RESOURCES_SETTING_KEY = "sandboxes.resources";
 export const DEFAULT_SANDBOX_CPUS = 8;
 export const DEFAULT_SANDBOX_MEMORY_GIB = 16;
@@ -124,6 +128,68 @@ export async function resetAgentSandboxAutoStopSettings(
   actorId: string,
 ): Promise<void> {
   await saveAuditedSetting(AGENT_SANDBOX_AUTO_STOP_SETTING_KEY, null, actorId);
+}
+
+export type VmSandboxAutoStopSettings = {
+  enabled: boolean;
+  idleMinutes: number;
+  source: "database" | "default";
+};
+
+export function isValidVmSandboxAutoStop(
+  enabled: unknown,
+  idleMinutes: unknown,
+): boolean {
+  return (
+    typeof enabled === "boolean" &&
+    typeof idleMinutes === "number" &&
+    Number.isSafeInteger(idleMinutes) &&
+    idleMinutes >= MIN_VM_SANDBOX_IDLE_MINUTES &&
+    idleMinutes <= MAX_VM_SANDBOX_IDLE_MINUTES
+  );
+}
+
+export async function getVmSandboxAutoStopSettings(
+  client: Pick<Prisma.TransactionClient, "systemSetting"> = db,
+): Promise<VmSandboxAutoStopSettings> {
+  const setting = await client.systemSetting.findUnique({
+    where: { key: VM_SANDBOX_AUTO_STOP_SETTING_KEY },
+    select: { value: true },
+  });
+  if (!setting)
+    return {
+      enabled: true,
+      idleMinutes: DEFAULT_VM_SANDBOX_IDLE_MINUTES,
+      source: "default",
+    };
+  const parsed = JSON.parse(setting.value);
+  if (!isValidVmSandboxAutoStop(parsed?.enabled, parsed?.idleMinutes))
+    throw new Error("Invalid VM sandbox auto-stop settings.");
+  return {
+    enabled: parsed.enabled,
+    idleMinutes: parsed.idleMinutes,
+    source: "database",
+  };
+}
+
+export async function updateVmSandboxAutoStopSettings(
+  enabled: boolean,
+  idleMinutes: number,
+  actorId: string,
+): Promise<void> {
+  if (!isValidVmSandboxAutoStop(enabled, idleMinutes))
+    throw new Error("Invalid VM sandbox auto-stop settings.");
+  await saveAuditedSetting(
+    VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+    JSON.stringify({ enabled, idleMinutes }),
+    actorId,
+  );
+}
+
+export async function resetVmSandboxAutoStopSettings(
+  actorId: string,
+): Promise<void> {
+  await saveAuditedSetting(VM_SANDBOX_AUTO_STOP_SETTING_KEY, null, actorId);
 }
 
 export type SandboxResourceSettings = {

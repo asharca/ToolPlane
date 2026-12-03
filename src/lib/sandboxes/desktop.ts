@@ -48,10 +48,26 @@ function dockerEnv(): NodeJS.ProcessEnv {
 }
 
 const DESKTOP_RFB_PORT_LABEL = "io.toolplane.desktop.rfb-port";
+const DESKTOP_DISABLED_LABEL = "toolplane.desktop-disabled";
+
+function imageRepository(image: string) {
+  const name = image.split("@")[0] ?? image;
+  const slash = name.lastIndexOf("/");
+  const colon = name.lastIndexOf(":");
+  return colon > slash ? name.slice(0, colon) : name;
+}
+
 /** Image for new desktop Agents; self-hosters may point it at a mirror. */
 export function desktopSandboxImage(): string {
   return (
     process.env.TOOLPLANE_DESKTOP_SANDBOX_IMAGE?.trim() || DESKTOP_SANDBOX_IMAGE
+  );
+}
+
+export function isDesktopSandboxImage(image: string): boolean {
+  return (
+    Boolean(image) &&
+    imageRepository(image) === imageRepository(desktopSandboxImage())
   );
 }
 
@@ -89,6 +105,7 @@ export async function dockerDesktopInfo(
       string,
       unknown
     > | null;
+    if (labels?.[DESKTOP_DISABLED_LABEL] === "1") return null;
     const rawPort = labels?.[DESKTOP_RFB_PORT_LABEL];
     if (typeof rawPort !== "string" || !/^\d+$/.test(rawPort)) return null;
     const port = Number(rawPort);

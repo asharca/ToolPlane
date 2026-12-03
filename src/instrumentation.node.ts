@@ -4,7 +4,11 @@ import { logSystemEvent } from "@/lib/observability/system";
 import { maintainLogs } from "@/lib/observability/maintenance";
 import { backfillChannelSenderPolicies } from "@/lib/agents/channel-sender-access";
 import { stopIdleAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
-import { reconcileVms, stopIdleVms } from "@/lib/sandboxes/vm/maintenance";
+import {
+  reconcileRunningErrorVms,
+  reconcileVms,
+  stopIdleVms,
+} from "@/lib/sandboxes/vm/maintenance";
 import { reapPrewarmedConversations } from "@/lib/work/sessions";
 import { startVmProxy, stopVmProxy } from "@/lib/sandboxes/vm/egress-proxy";
 import { runPendingGithubResourceSyncJobs } from "@/lib/plugins/indexer";
@@ -240,6 +244,7 @@ async function registerNodeOwned() {
       const started = Date.now();
       try {
         await stopIdleAgentConversationSandboxes();
+        await reconcileRunningErrorVms();
         await stopIdleVms();
         await reapPrewarmedConversations();
       } catch (error) {

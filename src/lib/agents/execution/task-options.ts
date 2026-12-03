@@ -44,6 +44,7 @@ import {
   resolveConversationModelOverride,
 } from "@/lib/agents/turn-model";
 import { resolveSessionExternalSandboxes } from "@/lib/agents/external-sandboxes";
+import { prewarmAgentComputer } from "@/lib/agents/computer";
 import { sessionMcpServers as pinnedSessionMcpServers } from "@/lib/agents/session-mcp-servers";
 import { hasNativeConversationHistory } from "@/lib/agents/conversation-context";
 import { workTurnContext } from "./work-turn-context";
@@ -226,12 +227,23 @@ export async function localTaskOptions(
       ),
     );
   const deploymentIds = resolved.deploymentIds;
-  const { attached: externalSandboxes, computer } =
-    await resolveSessionExternalSandboxes({
-      workspaceId: grant.workspaceId,
-      agentId: agent.id,
-      pinned: agent.revisionConfig.externalSandboxes,
-    });
+  const {
+    attached: externalSandboxes,
+    computer,
+    computerState,
+  } = await resolveSessionExternalSandboxes({
+    workspaceId: grant.workspaceId,
+    agentId: agent.id,
+    pinned: agent.revisionConfig.externalSandboxes,
+  });
+  if (
+    computer &&
+    computerState &&
+    (computerState.status === "stopped" ||
+      (computerState.status === "error" && computerState.autoRecoverable))
+  ) {
+    prewarmAgentComputer(grant.workspaceId, computer.sandboxId);
+  }
   const sessionMcpServers = pinnedSessionMcpServers(
     agent.revisionConfig,
     deploymentIds,
@@ -440,6 +452,13 @@ export async function localTaskOptions(
                   "Your current model cannot view images: desktop screenshots are shown to the user but not to you. When a task depends on seeing the screen, say so and suggest switching to an image-capable model instead of guessing coordinates or reconstructing the screen with OCR.",
                 ]),
             "Use the local gVisor session sandbox only for uploaded inputs and deliverables. Use sandbox_file_transfer to push inputs into the computer and pull deliverables into outputs/ before calling a2a_publish_artifact.",
+            "If the dedicated computer tools are unavailable or report that the computer is offline or in an error state, inform the user clearly instead of installing heavy system packages (such as LibreOffice, browsers, or compilers) in the local session container.",
+            ...(computerState?.status === "error" &&
+            !computerState.autoRecoverable
+              ? [
+                  "Note: your dedicated computer is currently offline in an error state and cannot wake automatically. Inform the user that the computer needs recovery rather than rebuilding its environment locally.",
+                ]
+              : []),
           ].join("\n")
         : undefined,
       outputsInstruction(mapped.workspaceRoot),

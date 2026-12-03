@@ -4,6 +4,10 @@
 # then execs the container command (`sleep infinity` for ToolPlane sandboxes).
 set -eu
 
+if [ "${TOOLPLANE_DESKTOP_DISABLED:-}" = "1" ]; then
+  exec "$@"
+fi
+
 display="${TOOLPLANE_DESKTOP_DISPLAY:-:1}"
 rfb_port="${TOOLPLANE_DESKTOP_RFB_PORT:-5900}"
 cdp_port="${TOOLPLANE_DESKTOP_CDP_PORT:-9222}"

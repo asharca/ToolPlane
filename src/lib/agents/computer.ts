@@ -16,6 +16,8 @@ import { storedVmResources, VmError } from "@/lib/sandboxes/vm/config";
 import { vmHostConfigured } from "@/lib/sandboxes/vm/libvirt";
 import {
   beginVmPowerTransition,
+  canAutoRecoverVm,
+  recordVmAutoRecoveryFailure,
   runVmLifecycle,
   vmPowerTransition,
 } from "@/lib/sandboxes/vm/lifecycle";
@@ -328,6 +330,46 @@ function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
       else if (!on && (status === "running" || status === "starting"))
         await runVmLifecycle(sandbox, "stop");
       // runVmLifecycle records its own failure outcome and event.
+    },
+    "drain",
+  )
+    .catch(() => undefined)
+    .finally(releaseTransition);
+}
+
+/**
+ * Eagerly wakes a stopped or auto-recoverable error computer in the background
+ * when a task is admitted, overlapping VM resume with container setup.
+ */
+export function prewarmAgentComputer(workspaceId: string, sandboxId: string) {
+  if (!runtimeCanOperate()) return;
+  const releaseTransition = beginVmPowerTransition(sandboxId, "starting");
+  void enqueueSandboxOperation(
+    workspaceId,
+    sandboxId,
+    async () => {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: sandboxId, workspaceId, kind: "vm" },
+        include: {
+          deployment: true,
+          sshServer: { select: { sandboxId: true } },
+        },
+      });
+      if (!sandbox) return;
+      const status = sandbox.deployment.status;
+      if (status === "stopped") {
+        await runVmLifecycle(sandbox, "start");
+      } else if (
+        status === "error" &&
+        sandbox.sshServer &&
+        canAutoRecoverVm(sandbox)
+      ) {
+        try {
+          await runVmLifecycle(sandbox, "start");
+        } catch {
+          recordVmAutoRecoveryFailure(sandbox.id);
+        }
+      }
     },
     "drain",
   )

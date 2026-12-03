@@ -100,6 +100,7 @@ export const POST = withRequestLogging(
           select: {
             id: true,
             kind: true,
+            config: true,
             workspaceId: true,
             deploymentId: true,
             deployment: {
