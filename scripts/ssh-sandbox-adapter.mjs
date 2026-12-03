@@ -159,7 +159,7 @@ export function sshArguments(raw, remoteCommand, terminal = false) {
   ];
 }
 
-export function sshTerminalSpec(raw, cwd = ".") {
+export function sshTerminalSpec(raw, cwd = ".", envFile = undefined) {
   const target = validateSshTarget(raw);
   if (
     typeof cwd !== "string" ||
@@ -169,13 +169,20 @@ export function sshTerminalSpec(raw, cwd = ".") {
   )
     throw new Error("Invalid SSH terminal cwd.");
   const directory = path.posix.join(target.root, cwd);
+  let remoteCommand = `cd ${quote(directory)} && exec /bin/sh -l`;
+  if (envFile !== undefined) {
+    if (
+      typeof envFile !== "string" ||
+      envFile.length > 512 ||
+      !/^\/[A-Za-z0-9_./-]+$/.test(envFile) ||
+      envFile.split("/").includes("..")
+    )
+      throw new Error("Invalid SSH terminal env file.");
+    remoteCommand = `_tp_env=${quote(envFile)}; if [ -f "$_tp_env" ]; then . "$_tp_env"; rm -f -- "$_tp_env"; fi; unset _tp_env; ${remoteCommand}`;
+  }
   return {
     command: "/usr/bin/ssh",
-    args: sshArguments(
-      target,
-      `cd ${quote(directory)} && exec /bin/sh -l`,
-      true,
-    ),
+    args: sshArguments(target, remoteCommand, true),
   };
 }
 
@@ -201,14 +208,19 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
   );
   const remoteWorker = `/usr/bin/python3 -u -c ${quote(worker)}`;
 
-  async function request(tool, args = {}, env = {}) {
-    if (!tools.has(tool)) throw new Error("Unknown SSH sandbox tool.");
+  async function sendWorkerRequest(
+    tool,
+    args = {},
+    env = {},
+    timeoutOverride = undefined,
+  ) {
     const timeout =
-      tool === "shell_exec" || tool === "process_exec"
+      timeoutOverride ??
+      (tool === "shell_exec" || tool === "process_exec"
         ? (args.timeoutMs ?? 30000)
         : tool === "computer"
           ? 120000
-          : 30000;
+          : 30000);
     if (
       typeof timeout !== "number" ||
       !Number.isFinite(timeout) ||
@@ -275,6 +287,10 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
       child.stdin.write(body);
     });
   }
+  async function request(tool, args = {}, env = {}) {
+    if (!tools.has(tool)) throw new Error("Unknown SSH sandbox tool.");
+    return sendWorkerRequest(tool, args, env);
+  }
   return {
     async ready() {
       await request("sandbox_info");
@@ -299,8 +315,27 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
         };
       }
     },
-    terminal(cwd) {
-      return { ...sshTerminalSpec(target, cwd), env: localEnv };
+    async terminal(cwd, env = {}) {
+      const filtered = {};
+      if (env && typeof env === "object" && !Array.isArray(env)) {
+        for (const [key, value] of Object.entries(env)) {
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === "string")
+            filtered[key] = value;
+        }
+      }
+      let envFile;
+      if (Object.keys(filtered).length > 0) {
+        const response = await sendWorkerRequest(
+          "_prepare_terminal_env",
+          {},
+          filtered,
+          15000,
+        );
+        envFile = response.result?.path;
+        if (typeof envFile !== "string" || !envFile)
+          throw new Error("Failed to prepare SSH terminal environment.");
+      }
+      return { ...sshTerminalSpec(target, cwd, envFile), env: localEnv };
     },
     close() {
       for (const child of active) {

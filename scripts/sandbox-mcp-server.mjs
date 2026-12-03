@@ -7,7 +7,7 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import pty from "node-pty";
 import { createSshSandbox } from "./ssh-sandbox-adapter.mjs";
@@ -31,7 +31,7 @@ const NETWORK = process.env.SANDBOX_NETWORK === "none" ? "none" : "mcp-sandbox";
 const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
 if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
   throw new Error("Unsupported sandbox OCI runtime.");
-// Shared read-only Pi SDK tree, mounted only into newly created containers.
+// Shared read-only Pi SDK and LSP tool trees, mounted only into newly created containers.
 const PI_RUNTIME_VOLUME = process.env.SANDBOX_PI_RUNTIME_VOLUME || "";
 const PI_RUNTIME_DIRECTORY = process.env.SANDBOX_PI_RUNTIME_DIRECTORY || "";
 if (
@@ -42,6 +42,18 @@ if (
     ))
 )
   throw new Error("Invalid Pi runtime mount.");
+const LSP_RUNTIME_VOLUME = process.env.SANDBOX_LSP_RUNTIME_VOLUME || "";
+const LSP_RUNTIME_DIRECTORY = process.env.SANDBOX_LSP_RUNTIME_DIRECTORY || "";
+if (
+  LSP_RUNTIME_VOLUME &&
+  (!/^toolplane-lsp-tools-[a-f0-9]{32}$/.test(LSP_RUNTIME_VOLUME) ||
+    !/^\/workspace\/\.toolplane-tools\/lsp\/[a-f0-9]{64}$/.test(
+      LSP_RUNTIME_DIRECTORY,
+    ) ||
+    LSP_RUNTIME_VOLUME !==
+      `toolplane-lsp-tools-${LSP_RUNTIME_DIRECTORY.split("/").at(-1)?.slice(0, 32)}`)
+)
+  throw new Error("Invalid LSP runtime mount.");
 const RESOURCE_LIMITS = process.env.SANDBOX_RESOURCE_LIMITS_JSON
   ? JSON.parse(process.env.SANDBOX_RESOURCE_LIMITS_JSON)
   : { memoryBytes: 2 * 1024 ** 3, cpus: 2, pidsLimit: 4096 };
@@ -64,7 +76,9 @@ const CONNECTOR_BROKER_URL = (
 ).replace(/\/+$/, "");
 const CONNECTOR_BROKER_TOKEN = process.env.SANDBOX_CONNECTOR_BROKER_TOKEN || "";
 const CONTAINER = `toolplane-sandbox-${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_")}`;
+const DISABLE_DESKTOP = process.env.SANDBOX_DISABLE_DESKTOP === "true";
 const USER_ENV = parseEnvJson(process.env.SANDBOX_ENV_JSON || "{}");
+const INTERNAL_TOKEN = process.env.SANDBOX_INTERNAL_TOKEN || "";
 const SSH =
   KIND === "ssh"
     ? createSshSandbox(
@@ -84,6 +98,17 @@ const AGENT_HOME_ENV = {
   XDG_STATE_HOME: `${AGENT_HOME}/.local/state`,
 };
 // Login shells reset PATH from /etc/profile; ~/.profile restores ~/.local/bin.
+const EXPECTED_CONTAINER_ENV = {
+  ...USER_ENV,
+  ...AGENT_HOME_ENV,
+  ...(DISABLE_DESKTOP
+    ? { TOOLPLANE_DESKTOP_DISPLAY: "", TOOLPLANE_DESKTOP_DISABLED: "1" }
+    : {}),
+};
+const USER_ENV_KEYS_LABEL = Object.keys(USER_ENV)
+  .filter((key) => !Object.hasOwn(AGENT_HOME_ENV, key))
+  .sort()
+  .join(",");
 const AGENT_HOME_INIT = `set -eu
 mkdir -p "$HOME/.local/bin" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 chmod 700 "$HOME"
@@ -438,9 +463,13 @@ function hasExpectedDockerSandboxConfig(info, runtime) {
     (mount) => mount?.Destination === mountTarget && mount?.Name === VOLUME,
   );
   const env = new Set(info?.Config?.Env ?? []);
-  const expectedHome = Object.entries(AGENT_HOME_ENV).every(([key, value]) =>
-    env.has(`${key}=${value}`),
+  const expectedEnv = Object.entries(EXPECTED_CONTAINER_ENV).every(
+    ([key, value]) => env.has(`${key}=${value}`),
   );
+  const userEnvKeysLabel =
+    info?.Config?.Labels?.["toolplane.user-env-keys"] ?? "";
+  const desktopDisabledLabel =
+    info?.Config?.Labels?.["toolplane.desktop-disabled"] ?? "";
   return (
     hostConfig.Runtime === runtime &&
     capDrop.has("ALL") &&
@@ -448,7 +477,9 @@ function hasExpectedDockerSandboxConfig(info, runtime) {
     securityOpts.has("no-new-privileges") &&
     info?.Config?.Image === IMAGE &&
     expectedMount &&
-    expectedHome &&
+    expectedEnv &&
+    userEnvKeysLabel === USER_ENV_KEYS_LABEL &&
+    desktopDisabledLabel === (DISABLE_DESKTOP ? "1" : "") &&
     extraHosts.has("host.docker.internal:host-gateway")
   );
 }
@@ -462,6 +493,9 @@ function dockerCreateArgs() {
     CONTAINER,
     "--label",
     `toolplane.sandbox=${SANDBOX_ID}`,
+    "--label",
+    `toolplane.user-env-keys=${USER_ENV_KEYS_LABEL}`,
+    ...(DISABLE_DESKTOP ? ["--label", "toolplane.desktop-disabled=1"] : []),
     "--workdir",
     WORKSPACE_ROOT,
     "--network",
@@ -479,9 +513,10 @@ function dockerCreateArgs() {
     "--cap-drop",
     "ALL",
     ...DOCKER_SANDBOX_CAPS.flatMap((cap) => ["--cap-add", cap]),
-    ...Object.entries({ ...USER_ENV, ...AGENT_HOME_ENV }).flatMap(
-      ([key, value]) => ["--env", `${key}=${value}`],
-    ),
+    ...Object.entries(EXPECTED_CONTAINER_ENV).flatMap(([key, value]) => [
+      "--env",
+      `${key}=${value}`,
+    ]),
   ];
 
   const piRuntime = PI_RUNTIME_VOLUME
@@ -490,14 +525,21 @@ function dockerCreateArgs() {
         `type=volume,src=${PI_RUNTIME_VOLUME},dst=${PI_RUNTIME_DIRECTORY},volume-subpath=${PI_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
       ]
     : [];
+  const lspRuntime = LSP_RUNTIME_VOLUME
+    ? [
+        "--mount",
+        `type=volume,src=${LSP_RUNTIME_VOLUME},dst=${LSP_RUNTIME_DIRECTORY},volume-subpath=${LSP_RUNTIME_DIRECTORY.slice("/workspace/".length)},readonly`,
+      ]
+    : [];
   return [
     ...base,
     "-v",
     `${VOLUME}:/workspace`,
     ...piRuntime,
-    IMAGE,
-    "sleep",
-    "infinity",
+    ...lspRuntime,
+    ...(DISABLE_DESKTOP
+      ? ["--entrypoint", "sleep", IMAGE, "infinity"]
+      : [IMAGE, "sleep", "infinity"]),
   ];
 }
 
@@ -617,7 +659,7 @@ const DNS_CACHE = path.join(
   os.tmpdir(),
   `toolplane-runsc-dns-${process.getuid?.() ?? "user"}.json`,
 );
-const DNS_CACHE_MS = 10 * 60_000;
+const DNS_CACHE_MS = 60 * 60_000;
 const RESOLVER = /^[0-9a-fA-F:.]{2,45}$/;
 function cachedDnsServers() {
   try {
@@ -680,9 +722,11 @@ async function probeDnsServers() {
   }
   return { servers, stderr: probe.stderr, exitCode: probe.exitCode };
 }
-async function syncRunscDns() {
+async function syncRunscDns(dnsPromise) {
   const cached = cachedDnsServers();
-  const probe = cached ? { servers: cached } : await probeDnsServers();
+  const probe = cached
+    ? { servers: cached }
+    : await (dnsPromise ?? probeDnsServers());
   const { servers } = probe;
   if (servers.length === 0) {
     process.stderr.write(
@@ -724,16 +768,23 @@ async function ensureRuntime() {
         info.stderr || "Cannot determine the default Docker runtime.",
       );
   }
+  const needsDns = runtime === "runsc" && NETWORK !== "none";
+  const dnsProbe =
+    needsDns && !cachedDnsServers() ? probeDnsServers() : undefined;
   await ensureDockerContainer(runtime);
-  if (runtime === "runsc" && NETWORK !== "none") await syncRunscDns();
-  await syncDockerEnvironment({ replay: true });
-  const home = await run(
-    "docker",
-    ["exec", CONTAINER, "sh", "-c", AGENT_HOME_INIT],
-    { env: dockerEnv(), timeoutMs: 30_000 },
-  );
-  if (home.exitCode !== 0)
-    throw new Error(home.stderr || `agent home init failed (${home.exitCode})`);
+  await Promise.all([
+    needsDns ? syncRunscDns(dnsProbe) : Promise.resolve(),
+    syncDockerEnvironment({ replay: true }),
+    run("docker", ["exec", CONTAINER, "sh", "-c", AGENT_HOME_INIT], {
+      env: dockerEnv(),
+      timeoutMs: 30_000,
+    }).then((home) => {
+      if (home.exitCode !== 0)
+        throw new Error(
+          home.stderr || `agent home init failed (${home.exitCode})`,
+        );
+    }),
+  ]);
 }
 
 function workspacePath(raw) {
@@ -853,11 +904,11 @@ async function dockerTrackedExec({
   return cleaned;
 }
 
-async function processExec(args = {}) {
+async function processExec(args = {}, env = USER_ENV) {
   if (KIND === "connector") {
     return connectorTool(
       "process_exec",
-      { ...args, env: USER_ENV },
+      { ...args, env },
       Number(args.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       (result) => Boolean(result?.timedOut) || result?.exitCode !== 0,
     );
@@ -1104,7 +1155,7 @@ function terminalEnv() {
   };
 }
 
-function createTerminal(cols = 80, rows = 24, cwd = ".") {
+async function createTerminal(cols = 80, rows = 24, cwd = ".", env = USER_ENV) {
   const id = randomUUID();
   const safeCols = Math.min(Math.max(Number(cols) || 80, 20), 240);
   const safeRows = Math.min(Math.max(Number(rows) || 24, 6), 80);
@@ -1114,7 +1165,7 @@ function createTerminal(cols = 80, rows = 24, cwd = ".") {
   const shellCommand =
     "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi";
   const shellArgs = ["sh", "-lc", shellCommand];
-  const sshTerminal = SSH?.terminal(cwd);
+  const sshTerminal = SSH ? await SSH.terminal(cwd, env) : null;
   const term = pty.spawn(
     sshTerminal?.command ?? "docker",
     sshTerminal?.args ?? [
@@ -1179,7 +1230,7 @@ async function pipeConnectorStream(upstream, req, res) {
   }
 }
 
-async function proxyConnectorTerminal(req, res) {
+async function proxyConnectorTerminal(req, res, env = USER_ENV) {
   const url = new URL(req.url || "/", "http://127.0.0.1");
   if (req.method === "POST" && url.pathname === "/terminal/session") {
     const body = await readJson(req).catch(() => ({}));
@@ -1188,7 +1239,7 @@ async function proxyConnectorTerminal(req, res) {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...body, env: USER_ENV }),
+        body: JSON.stringify({ ...body, env }),
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -1246,21 +1297,37 @@ function getTerminalSession(id, res) {
 }
 
 async function handleTerminal(req, res) {
+  const url = new URL(req.url || "/", "http://127.0.0.1");
+  if (req.method === "POST" && url.pathname === "/terminal/session") {
+    const extra = extractRequestExtraEnv(req);
+    if (!extra.ok) {
+      req.resume();
+      sendJson(res, 403, { error: "forbidden" });
+      return true;
+    }
+    const mergedEnv = Object.keys(extra.env).length
+      ? { ...USER_ENV, ...extra.env }
+      : USER_ENV;
+    if (KIND === "connector")
+      return proxyConnectorTerminal(req, res, mergedEnv);
+    const body = await readJson(req).catch(() => ({}));
+    const session = await createTerminal(
+      body.cols,
+      body.rows,
+      body.cwd,
+      mergedEnv,
+    );
+    sendJson(res, 201, { id: session.id });
+    return true;
+  }
   if (KIND === "connector") return proxyConnectorTerminal(req, res);
 
-  const url = new URL(req.url || "/", "http://127.0.0.1");
   if (req.method === "GET" && url.pathname === "/terminal/activity") {
     sendJson(res, 200, {
       active: [...terminalSessions.values()].filter(
         (session) => session.exitCode === null,
       ).length,
     });
-    return true;
-  }
-  if (req.method === "POST" && url.pathname === "/terminal/session") {
-    const body = await readJson(req).catch(() => ({}));
-    const session = createTerminal(body.cols, body.rows, body.cwd);
-    sendJson(res, 201, { id: session.id });
     return true;
   }
 
@@ -1581,8 +1648,42 @@ async function sandboxInfoResult() {
   });
 }
 
-async function callTool(name, args = {}) {
-  if (SSH) return SSH.callTool(name, args, USER_ENV);
+function extractRequestExtraEnv(req) {
+  const encoded = req.headers["x-toolplane-sandbox-env"];
+  if (encoded === undefined) return { ok: true, env: {} };
+  if (
+    typeof encoded !== "string" ||
+    Buffer.byteLength(encoded, "utf8") > 262_144
+  )
+    return { ok: false, env: {} };
+  const token = req.headers["x-toolplane-internal-token"];
+  if (!INTERNAL_TOKEN || typeof token !== "string")
+    return { ok: false, env: {} };
+  const expected = Buffer.from(INTERNAL_TOKEN, "utf8");
+  const actual = Buffer.from(token, "utf8");
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual))
+    return { ok: false, env: {} };
+  try {
+    const raw = Buffer.from(encoded, "base64").toString("utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { ok: false, env: {} };
+    const env = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === "string")
+        env[key] = value;
+    }
+    return { ok: true, env };
+  } catch {
+    return { ok: false, env: {} };
+  }
+}
+
+async function callTool(name, args = {}, extraEnv = {}) {
+  const mergedEnv = Object.keys(extraEnv).length
+    ? { ...USER_ENV, ...extraEnv }
+    : USER_ENV;
+  if (SSH) return SSH.callTool(name, args, mergedEnv);
   switch (name) {
     case "sandbox_info":
       return sandboxInfoResult();
@@ -1591,13 +1692,13 @@ async function callTool(name, args = {}) {
       return KIND === "connector"
         ? connectorTool(
             "shell_exec",
-            { ...args, env: USER_ENV },
+            { ...args, env: mergedEnv },
             Number(args.timeoutMs ?? DEFAULT_TIMEOUT_MS),
             (result) => Boolean(result?.timedOut) || result?.exitCode !== 0,
           )
         : dockerShell(args);
     case "process_exec":
-      return processExec(args);
+      return processExec(args, mergedEnv);
     case "list_dir":
       return listDir(args);
     case "read_file":
@@ -1613,7 +1714,7 @@ async function callTool(name, args = {}) {
   }
 }
 
-function handleRpc(msg) {
+function handleRpc(msg, extraEnv = {}) {
   const { id, method, params } = msg ?? {};
   const isNotification = id === undefined || id === null;
   const ok = (result) =>
@@ -1636,11 +1737,12 @@ function handleRpc(msg) {
     case "tools/list":
       return ok({ tools: sandboxToolCatalog(process.env.SANDBOX_KIND) });
     case "tools/call":
-      return Promise.resolve(callTool(params?.name, params?.arguments)).then(
-        (result) =>
-          result === null
-            ? fail(-32602, `Unknown tool: ${params?.name}`)
-            : ok(result),
+      return Promise.resolve(
+        callTool(params?.name, params?.arguments, extraEnv),
+      ).then((result) =>
+        result === null
+          ? fail(-32602, `Unknown tool: ${params?.name}`)
+          : ok(result),
       );
     default:
       return fail(-32601, `Method not found: ${method}`);
@@ -1667,6 +1769,12 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
+  const extra = extractRequestExtraEnv(req);
+  if (!extra.ok) {
+    req.resume();
+    sendJson(res, 403, { error: "forbidden" });
+    return;
+  }
   readBody(req)
     .then(async (body) => {
       let parsed;
@@ -1683,7 +1791,7 @@ const server = http.createServer(async (req, res) => {
         );
         return;
       }
-      const response = await handleRpc(parsed);
+      const response = await handleRpc(parsed, extra.env);
       if (response === null) {
         res.writeHead(202);
         res.end();

@@ -14,6 +14,7 @@ import { removeWorkspaceAttachmentVolume } from "@/lib/attachments/storage";
 import { closeWorkspaceOperations } from "./operation-gate";
 import { cancelWorkSession } from "@/lib/work/sessions";
 import { abortWorkRun } from "@/lib/work/run-control";
+import { stopAgentSandboxSessionMcp } from "@/lib/agents/conversation-sandbox";
 
 export async function workspaceDeploymentIds(
   workspaceId: string,
@@ -109,6 +110,7 @@ export async function killWorkspaceProcesses(
       await removeDockerVolumeStrict(snapshot.volumeName);
     }
     if (sandbox.kind === "docker") {
+      await stopAgentSandboxSessionMcp(sandbox.id, workspaceId);
       const cfg = (sandbox.deployment.installCfg ?? {}) as {
         volumeName?: string;
       };

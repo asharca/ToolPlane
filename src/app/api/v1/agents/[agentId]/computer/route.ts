@@ -4,6 +4,7 @@ import {
   AgentComputerError,
   getAgentComputerState,
   setAgentComputerEnabled,
+  wakeAgentComputer,
 } from "@/lib/agents/computer";
 import { db } from "@/lib/db";
 import { withRequestLogging } from "@/lib/observability/http";
@@ -11,9 +12,17 @@ import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 
 export const runtime = "nodejs";
 
-const toggle = z
-  .object({ workspace: z.string().min(1).max(240), enabled: z.boolean() })
-  .strict();
+const requestSchema = z.union([
+  z
+    .object({ workspace: z.string().min(1).max(240), enabled: z.boolean() })
+    .strict(),
+  z
+    .object({
+      workspace: z.string().min(1).max(240),
+      action: z.literal("wake"),
+    })
+    .strict(),
+]);
 
 const ERROR_STATUS = {
   AGENT_COMPUTER_FORBIDDEN: 403,
@@ -30,9 +39,9 @@ async function handle(
 ) {
   const user = await resolveRequestUser(req);
   if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
-  let body: z.infer<typeof toggle> | null = null;
+  let body: z.infer<typeof requestSchema> | null = null;
   if (req.method === "PUT") {
-    const parsed = toggle.safeParse(await req.json().catch(() => null));
+    const parsed = requestSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success)
       return Response.json({ error: "invalid_request" }, { status: 400 });
     body = parsed.data;
@@ -55,7 +64,9 @@ async function handle(
     return Response.json({ error: "notFound" }, { status: 404 });
   try {
     const state = body
-      ? await setAgentComputerEnabled(workspace, agentId, body.enabled)
+      ? "action" in body
+        ? await wakeAgentComputer(workspace, agentId)
+        : await setAgentComputerEnabled(workspace, agentId, body.enabled)
       : await getAgentComputerState(workspace, agentId);
     return Response.json(state, { headers: noStore });
   } catch (error) {

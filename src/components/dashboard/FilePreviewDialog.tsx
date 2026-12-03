@@ -214,8 +214,10 @@ export function FilePreviewBody({
   actions,
   error,
   compactHeader = false,
+  hideTitle = false,
 }: Omit<FilePreviewDialogProps, "open" | "onOpenChange"> & {
   compactHeader?: boolean;
+  hideTitle?: boolean;
 }) {
   const requestRef = useRef<AbortController | null>(null);
   return (
@@ -233,6 +235,7 @@ export function FilePreviewBody({
         requestRef={requestRef}
         allowClose={false}
         compactHeader={compactHeader}
+        hideTitle={hideTitle}
       />
     </div>
   );
@@ -290,6 +293,7 @@ export function FilePreviewDialog(props: FilePreviewDialogProps) {
       requestRef={requestRef}
       allowClose
       compactHeader={false}
+      hideTitle={false}
     />
   );
 
@@ -378,10 +382,12 @@ function PreviewContent({
   requestRef,
   allowClose,
   compactHeader,
+  hideTitle,
 }: FilePreviewDialogProps & {
   requestRef: RefObject<AbortController | null>;
   allowClose: boolean;
   compactHeader: boolean;
+  hideTitle: boolean;
 }) {
   const t = useTranslations("filePreview");
   const { resolvedTheme } = useTheme();
@@ -811,40 +817,54 @@ function PreviewContent({
       {/* Unified Header / Toolbar */}
       <header
         className={cn(
-          "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15",
-          compactHeader ? "px-3 py-2" : "px-4 py-3 sm:px-5",
+          "flex shrink-0 items-center justify-between gap-2 border-b border-border/70",
+          hideTitle
+            ? "flex-wrap bg-muted/10 px-3 py-1.5"
+            : compactHeader
+              ? "flex-wrap bg-muted/15 px-3 py-2"
+              : "flex-wrap bg-muted/15 px-4 py-3 sm:px-5",
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <FileVisualTile
-            name={name}
-            mimeType={mimeType}
-            size={compactHeader ? "sm" : "md"}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <h2
-                className={cn(
-                  "truncate font-medium text-foreground",
-                  compactHeader ? "text-xs" : "text-sm",
-                )}
-                title={filename}
-              >
-                {filename}
-              </h2>
-              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
-                {meta.badge}
-              </span>
+        {hideTitle ? (
+          statsSummary ? (
+            <span className="truncate text-[11px] text-muted-foreground">
+              {statsSummary}
+            </span>
+          ) : (
+            <span />
+          )
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <FileVisualTile
+              name={name}
+              mimeType={mimeType}
+              size={compactHeader ? "sm" : "md"}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <h2
+                  className={cn(
+                    "truncate font-medium text-foreground",
+                    compactHeader ? "text-xs" : "text-sm",
+                  )}
+                  title={filename}
+                >
+                  {filename}
+                </h2>
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                  {meta.badge}
+                </span>
+              </div>
+              {statsSummary ? (
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {statsSummary}
+                </p>
+              ) : null}
             </div>
-            {statsSummary ? (
-              <p className="truncate text-[11px] text-muted-foreground">
-                {statsSummary}
-              </p>
-            ) : null}
           </div>
-        </div>
+        )}
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           {showTableSearch ? (
             <div className="relative mr-1 flex items-center">
               <Search
@@ -1045,7 +1065,7 @@ function PreviewContent({
               aria-label={t("close")}
               title={t("close")}
               onClick={() => onOpenChange(false)}
-              className="size-7 rounded-lg"
+              className="ml-0.5 size-7 shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
             >
               <X className="size-4" />
             </Button>

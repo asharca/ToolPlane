@@ -1,9 +1,12 @@
 import "server-only";
 import { serializeSandboxStep } from "../sandbox-execution-gate";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { db } from "@/lib/db";
-import { AgentRevisionConfigSchema } from "../revision-types";
+import {
+  AgentRevisionConfigSchema,
+  type AgentRevisionConfig,
+} from "../revision-types";
 import { resolveAgentModelOverride } from "../turn-model";
 import { runtimeModelProxyBase } from "../runtime-access";
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
@@ -23,10 +26,13 @@ import {
   buildPiModelsConfig,
   piModelInput,
   sandboxRuntimeStateRoot,
+  sandboxAgentHomeEnvironment,
   buildSandboxTranscript,
   waitForSandboxRuntimeInstall,
   PI_SDK_RUNTIME,
+  SANDBOX_TURN_PREPARER,
 } from "../sandbox-runtime";
+import { sandboxContainerName } from "@/lib/sandboxes/runtime";
 import {
   redact,
   type DockerExecOptions,
@@ -37,8 +43,99 @@ import {
 import {
   type SandboxTurnPreparation,
   prepareSandboxTurn,
-  removeSandboxFiles,
 } from "./materialization";
+
+const brokerSourcePath = `${process.cwd()}/scripts/native-runtime-session.mjs`;
+let cachedBrokerSource:
+  | { content: string; digest: string; mtimeMs?: number }
+  | undefined;
+
+async function readBrokerSource() {
+  const mtimeMs =
+    process.env.NODE_ENV === "development"
+      ? (await stat(brokerSourcePath)).mtimeMs
+      : undefined;
+  if (cachedBrokerSource && cachedBrokerSource.mtimeMs === mtimeMs)
+    return cachedBrokerSource;
+  const content = await readFile(brokerSourcePath, "utf8");
+  cachedBrokerSource = {
+    content,
+    digest: createHash("sha256").update(content).digest("hex"),
+    mtimeMs,
+  };
+  return cachedBrokerSource;
+}
+
+const brokerPath = (stateRoot: string) =>
+  `${stateRoot}/host/native-runtime-session.mjs`;
+
+export const piSessionStatePath = (
+  stateRoot: string,
+  runtimeSessionId: string,
+) => `${stateRoot}/sessions/${runtimeSessionId}.json`;
+
+/** Standby and turn launches share it, so a preloaded SDK sees the turn's environment. */
+export function piSessionEnvironment(
+  stateRoot: string,
+): Record<string, string> {
+  return {
+    PI_OFFLINE: "1",
+    PI_TELEMETRY: "0",
+    NO_COLOR: "1",
+    ...sandboxAgentHomeEnvironment(),
+    PI_CODING_AGENT_DIR: stateRoot,
+  };
+}
+
+/**
+ * Starts a new session's resident broker with the pinned SDK already imported,
+ * so the first turn skips the import. The first turn's own job still decides
+ * the host, its configuration and credentials.
+ */
+export async function prewarmNativeSession(input: {
+  agentId: string;
+  sandboxId: string;
+  workspaceRoot: string;
+  workingDirectory: string;
+  runtimeSessionId: string;
+}) {
+  const container = sandboxContainerName(input.sandboxId);
+  const stateRoot = sandboxRuntimeStateRoot(
+    "pi-sdk",
+    input.agentId,
+    input.workspaceRoot,
+  );
+  const broker = await readBrokerSource();
+  // Turn materialization rewrites the same broker file under this step.
+  await serializeSandboxStep(`runtime:${container}`, async () => {
+    await runTrackedDockerExec({
+      container,
+      workdir: "/workspace",
+      executable: "node",
+      args: ["-e", SANDBOX_TURN_PREPARER],
+      stdin: JSON.stringify({
+        directories: [input.workspaceRoot, input.workingDirectory],
+        files: [{ path: brokerPath(stateRoot), content: broker.content }],
+      }),
+      timeoutMs: 30_000,
+    });
+    await runTrackedDockerExec({
+      container,
+      workdir: input.workingDirectory,
+      executable: "node",
+      args: [SANDBOX_NODE_FLAG, brokerPath(stateRoot), "-", "standby"],
+      stdin: JSON.stringify({
+        kind: "pi-sdk",
+        statePath: piSessionStatePath(stateRoot, input.runtimeSessionId),
+        cwd: input.workingDirectory,
+        broker: broker.digest,
+        packageRoot: PI_SDK_RUNTIME.directory,
+      }),
+      env: piSessionEnvironment(stateRoot),
+      timeoutMs: 30_000,
+    });
+  });
+}
 
 export async function reportContextUsage(
   options: RunSandboxAgentTurnOptions,
@@ -138,6 +235,7 @@ export async function runNativeSessionExec(
     hostSourceChecksum: string;
     model: unknown;
     advisor?: unknown;
+    revisionConfig?: AgentRevisionConfig;
     pluginEnv?: {
       env: Record<string, string>;
       unsetKeys: string[];
@@ -149,33 +247,28 @@ export async function runNativeSessionExec(
 ) {
   if (!options.runtimeSessionId) throw new Error("PI_SDK_SESSION_MISSING");
   const id = randomUUID();
-  const temporaryRoot = `${workspaceRoot}/.toolplane/runtime-tmp`;
-  const driverPath = `${temporaryRoot}/${id}-session.mjs`;
-  const inputPath = `${temporaryRoot}/${id}-session.json`;
+  const stateRoot = sandboxRuntimeStateRoot(
+    "pi-sdk",
+    options.agentId,
+    workspaceRoot,
+  );
+  const driverPath = brokerPath(stateRoot);
   let unregisterQueue: (() => void) | undefined;
   try {
-    const brokerSource = await readFile(
-      `${process.cwd()}/scripts/native-runtime-session.mjs`,
-      "utf8",
-    );
-    // Live workspace setting, read for every turn; not part of the revision.
-    const retrySetting = await db.workspace.findUnique({
-      where: { id: options.workspaceId },
-      select: { modelRetryAttempts: true },
-    });
-    const revision = options.agentRevisionId
-      ? await db.agentRevision.findFirst({
-          where: {
-            id: options.agentRevisionId,
-            agentId: options.agentId,
-            agent: { workspaceId: options.workspaceId },
-          },
-          select: { config: true },
-        })
-      : null;
-    const routing = revision
-      ? AgentRevisionConfigSchema.parse(revision.config)
-      : null;
+    const broker = await readBrokerSource();
+    const resolveRouting = async (): Promise<AgentRevisionConfig | null> => {
+      if (sdk.revisionConfig) return sdk.revisionConfig;
+      if (!options.agentRevisionId) return null;
+      const revision = await db.agentRevision.findFirst({
+        where: {
+          id: options.agentRevisionId,
+          agentId: options.agentId,
+          agent: { workspaceId: options.workspaceId },
+        },
+        select: { config: true },
+      });
+      return revision ? AgentRevisionConfigSchema.parse(revision.config) : null;
+    };
     const descriptor = async (target: {
       providerId: string;
       model: string;
@@ -185,12 +278,13 @@ export async function runNativeSessionExec(
         target,
         "pi-sdk",
       );
+      const input = await piModelInput(selected.provider.id, selected.model);
       const definition = JSON.parse(
         buildPiModelsConfig({
           provider: selected.provider,
           modelId: selected.model,
           modelProxyBase: runtimeModelProxyBase(selected.provider.id),
-          input: await piModelInput(selected.provider.id, selected.model),
+          input,
         }),
       ).providers.toolplane;
       return {
@@ -201,19 +295,29 @@ export async function runNativeSessionExec(
         toolplaneProviderId: selected.provider.id,
       };
     };
-    const fallbackModels = await Promise.all(
-      (routing?.fallbackModels ?? []).map(descriptor),
-    );
-    const compactionModel = routing?.roleModels?.compaction
-      ? await descriptor(routing.roleModels.compaction)
-      : undefined;
+    // Live workspace setting, read for every turn; not part of the revision.
+    const [retrySetting, routing] = await Promise.all([
+      db.workspace.findUnique({
+        where: { id: options.workspaceId },
+        select: { modelRetryAttempts: true },
+      }),
+      resolveRouting(),
+    ]);
+    const [fallbackModels, compactionModel] = await Promise.all([
+      Promise.all((routing?.fallbackModels ?? []).map(descriptor)),
+      routing?.roleModels?.compaction
+        ? descriptor(routing.roleModels.compaction)
+        : Promise.resolve(undefined),
+    ]);
     const job = {
       runId: id,
       kind: "pi-sdk",
       binary: exec.executable,
       args: exec.args,
       cwd: exec.workdir,
-      statePath: `${sandboxRuntimeStateRoot("pi-sdk", options.agentId, workspaceRoot)}/sessions/${options.runtimeSessionId}.json`,
+      statePath: piSessionStatePath(stateRoot, options.runtimeSessionId),
+      // A standby broker adopts only a turn from its own broker source.
+      broker: broker.digest,
       signature: createHash("sha256")
         .update(
           JSON.stringify({
@@ -223,9 +327,7 @@ export async function runNativeSessionExec(
             // Reload resident hosts when the trusted adapter or path contract changes.
             hostProtocol: "session-workspaces-v1",
             hostSourceChecksum: sdk.hostSourceChecksum,
-            brokerSourceChecksum: createHash("sha256")
-              .update(brokerSource)
-              .digest("hex"),
+            brokerSourceChecksum: broker.digest,
             packageSetChecksum: sdk.packageSetChecksum,
             agentRevisionId: options.agentRevisionId,
             optionalBuiltinTools: options.optionalBuiltinTools ?? [],
@@ -267,10 +369,7 @@ export async function runNativeSessionExec(
         modelRetries: retrySetting?.modelRetryAttempts ?? 0,
       },
     };
-    preparation.files.push(
-      { path: driverPath, content: brokerSource },
-      { path: inputPath, content: JSON.stringify(job) },
-    );
+    preparation.files.push({ path: driverPath, content: broker.content });
     // Serialize any installer left running by an interrupted turn.
     const prepared = serializeSandboxStep(
       `runtime:${exec.container}`,
@@ -417,11 +516,10 @@ export async function runNativeSessionExec(
     return await runTrackedDockerExec({
       ...exec,
       executable: "node",
-      args: [SANDBOX_NODE_FLAG, driverPath, inputPath],
-      stdin: undefined,
+      args: [SANDBOX_NODE_FLAG, driverPath, "-"],
+      stdin: JSON.stringify(job),
     });
   } finally {
     unregisterQueue?.();
-    await removeSandboxFiles(exec.container, [driverPath, inputPath]);
   }
 }

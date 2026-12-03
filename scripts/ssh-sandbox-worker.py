@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -21,6 +22,7 @@ MAX_WRITE = 2_000_000
 MAX_READ = 128_000
 MAX_DOWNLOAD = 5_000_000
 MAX_ENVELOPE = 4_000_000
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Computer use on a KVM computer's X display, after Anthropic's reference
 # computer tool: xdotool input, ImageMagick screenshots scaled to a bounded width.
 DESKTOP_DISPLAY = ":1"
@@ -160,6 +162,43 @@ def stop_group(proc):
         pass
 
 
+def validate_env(env):
+    if not isinstance(env, dict) or len(env) > 128:
+        raise ValueError("Invalid environment")
+    for k, v in env.items():
+        if (
+            not isinstance(k, str)
+            or not ENV_NAME.match(k)
+            or not isinstance(v, str)
+            or "\x00" in v
+            or len(v) > 32000
+        ):
+            raise ValueError("Invalid environment")
+
+
+def prepare_terminal_env(env):
+    validate_env(env)
+    lines = []
+    for k, v in env.items():
+        quoted = "'" + v.replace("'", "'\\''") + "'"
+        lines.append(f"export {k}={quoted}\n")
+    content = "".join(lines).encode("utf8")
+    path = os.path.join(tempfile.gettempdir(), f".toolplane-term-env-{uuid.uuid4().hex}.sh")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        raise
+    return {"path": path}
+
+
 def run_process(root, tool, args, env, disconnect_fd=None):
     parts = components(args.get("cwd", "."))
     # Refuse symlink cwd; execution itself is intentionally not root-confined.
@@ -188,8 +227,7 @@ def run_process(root, tool, args, env, disconnect_fd=None):
     timeout = args.get("timeoutMs", 30000)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 120000:
         raise ValueError("timeoutMs must be between 1 and 120000")
-    if not isinstance(env, dict) or len(env) > 128 or any(not isinstance(k, str) or not k or not k.replace("_", "a").isalnum() or k[0].isdigit() or not isinstance(v, str) or "\x00" in v or len(v) > 32000 for k, v in env.items()):
-        raise ValueError("Invalid environment")
+    validate_env(env)
     child_env = dict(os.environ)
     child_env.update(env)
     proc = subprocess.Popen(argv, cwd=cwd, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -382,6 +420,8 @@ def dispatch(request, disconnect_fd=None):
         return {"kind": "ssh", "root": root, "workspace": root, "workspacePath": root, "platform": platform.system().lower(), "arch": platform.machine(), "shellFamily": "posix", "shell": "/bin/sh", "capabilities": {"shell": True, "files": True, "process": True, "pty": True, "screen": False}, "securityBoundary": "ssh-account-not-workspace"}
     if tool in ("shell_exec", "process_exec"):
         return run_process(root, tool, args, request.get("env", {}), disconnect_fd)
+    if tool == "_prepare_terminal_env":
+        return prepare_terminal_env(request.get("env", {}))
     if tool == "computer":
         return desktop(args)
     if tool not in ("read_file", "write_file", "download_file", "delete_file", "list_dir"):

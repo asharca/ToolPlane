@@ -16,7 +16,11 @@ import { isSandboxMcpTool } from "./mcp-policy";
 import { db } from "@/lib/db";
 import { enqueueSandboxOperation } from "./lifecycle";
 import { beginAgentConversationSandboxAccess } from "./activity";
-import { runVmLifecycle } from "./vm/lifecycle";
+import {
+  canAutoRecoverVm,
+  recordVmAutoRecoveryFailure,
+  runVmLifecycle,
+} from "./vm/lifecycle";
 import { computerSetupProgress } from "./vm/setup";
 import { sandboxToolCatalog } from "../../../scripts/sandbox-tool-catalog.mjs";
 import { vmScreenUserControlled } from "./connector-broker";
@@ -28,6 +32,7 @@ const USER_CONTROL_WAIT_MS = 150_000;
 export type DispatchableSandbox = {
   id: string;
   kind?: string;
+  config?: unknown;
   workspaceId: string;
   deploymentId: string;
   deployment: StoredMcpToolPolicy & { status: string };
@@ -69,9 +74,11 @@ export async function listSandboxTools(
   signal?: AbortSignal,
 ) {
   if (!running(sandbox)) {
+    const status = sandbox.deployment.status;
     if (
       sandbox.kind === "vm" &&
-      ["stopped", "provisioning"].includes(sandbox.deployment.status)
+      (["stopped", "provisioning"].includes(status) ||
+        (status === "error" && canAutoRecoverVm(sandbox)))
     )
       return sandboxToolCatalog(sandbox.kind).filter((tool) =>
         permitted(sandbox, allowed, tool.name),
@@ -93,6 +100,7 @@ export async function callSandboxTool(
   name: string,
   args: Record<string, unknown>,
   authorizeWake?: () => Promise<boolean>,
+  resolveExtraEnv?: () => Promise<Record<string, string> | undefined>,
 ): Promise<CallToolResult> {
   if (!permitted(sandbox, allowed, name))
     return sandboxToolError("Tool not authorized.");
@@ -102,12 +110,20 @@ export async function callSandboxTool(
     );
   const wake =
     sandbox.kind === "vm" &&
-    sandbox.deployment.status === "stopped" &&
-    authorizeWake;
-  if (!running(sandbox) && !wake)
+    authorizeWake &&
+    (sandbox.deployment.status === "stopped" ||
+      (sandbox.deployment.status === "error" && canAutoRecoverVm(sandbox)))
+      ? authorizeWake
+      : undefined;
+  if (!running(sandbox) && !wake) {
+    if (sandbox.kind === "vm" && sandbox.deployment.status === "error")
+      return sandboxToolError(
+        "The dedicated computer is offline or in an error state and could not be woken. No command was submitted.",
+      );
     return sandboxToolError(
       "Sandbox is stopped, unavailable or under maintenance. No command was submitted.",
     );
+  }
   // Agent input waits while a person drives the computer's screen.
   if (
     sandbox.kind === "vm" &&
@@ -141,13 +157,26 @@ export async function callSandboxTool(
               workspaceId: sandbox.workspaceId,
               kind: "vm",
             },
-            include: { deployment: true },
+            include: {
+              deployment: true,
+              sshServer: { select: { sandboxId: true } },
+            },
           });
           if (!current || !permitted(current, allowed, name) || !(await wake()))
             return false;
-          if (current.deployment.status === "stopped")
+          if (current.deployment.status === "stopped") {
             await runVmLifecycle(current, "start");
-          else if (!running(current)) return false;
+          } else if (current.deployment.status === "error") {
+            if (!current.sshServer || !canAutoRecoverVm(current)) return false;
+            try {
+              await runVmLifecycle(current, "start");
+            } catch {
+              recordVmAutoRecoveryFailure(current.id);
+              return false;
+            }
+          } else if (!running(current)) {
+            return false;
+          }
           return true;
         },
       );
@@ -167,6 +196,9 @@ export async function callSandboxTool(
           `The computer is running its setup scripts${progress}. Retry in a minute. No command was submitted.`,
         );
       }
+      const extraSandboxEnv = resolveExtraEnv
+        ? await resolveExtraEnv()
+        : undefined;
       const endAccess =
         sandbox.kind === "vm"
           ? beginAgentConversationSandboxAccess(sandbox.id)
@@ -179,7 +211,13 @@ export async function callSandboxTool(
           "tools/call",
           { name, arguments: args },
           180_000,
-          { maxRequestBytes: 4_000_000, maxResponseBytes: 8_000_000 },
+          {
+            maxRequestBytes: 4_000_000,
+            maxResponseBytes: 8_000_000,
+            ...(extraSandboxEnv && Object.keys(extraSandboxEnv).length
+              ? { extraSandboxEnv }
+              : {}),
+          },
         );
         const parsed = CallToolResultSchema.safeParse(result);
         return parsed.success ? parsed.data : unconfirmedReply();

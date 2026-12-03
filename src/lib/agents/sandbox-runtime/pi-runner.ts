@@ -5,10 +5,15 @@ import { hasNativeConversationHistory } from "../conversation-context";
 import { parseRuntimeFailure, runtimeFailureText } from "../runtime-failure";
 import { ContextMaintenanceSchema } from "../context-maintenance";
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { db } from "@/lib/db";
 import { modelReasoningSupported } from "../model";
-import { AgentRevisionConfigSchema } from "../revision-types";
+import {
+  AgentRevisionConfigSchema,
+  type AgentRevisionConfig,
+} from "../revision-types";
 import { runtimeModelProxyBase } from "../runtime-access";
 import { parseContextBreakdown } from "@/lib/context-usage";
 import {
@@ -42,15 +47,18 @@ import {
   PI_SDK_RUNTIME,
   type AgentPromptInvocation,
   TURN_TIMEOUT_MS,
-  sandboxAgentHomeEnvironment,
   buildPiMcpConfig,
 } from "../sandbox-runtime";
 import {
+  dockerEnv,
   runTrackedDockerExec,
   PACKAGE_INSTALL_TIMEOUT_MS,
   redact,
   SANDBOX_NODE_FLAG,
 } from "./docker-exec";
+import { sessionMcpContextFromIdentity } from "@/lib/process/session-mcp-context";
+import { warmSessionMcp } from "@/lib/process/session-mcp";
+import { liveMcpRuntimeSnapshot } from "@/lib/process/supervisor";
 import {
   piOptionalBuiltinExtensionSources,
   prepareDebugpyArtifact,
@@ -60,6 +68,8 @@ import {
   reportContextUsage,
   reportActivities,
   runNativeSessionExec,
+  piSessionEnvironment,
+  piSessionStatePath,
 } from "./pi-exec";
 import { parsePiStreamLine } from "./pi-stream";
 
@@ -70,10 +80,47 @@ import {
 } from "./pi-host-files";
 
 const MAX_PI_EVENT_BYTES = 8 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 const hostFileCache = new Map<
   string,
   { content: string; digest: string; mtimeMs?: number }
 >();
+const lspMountCache = new Set<string>();
+
+async function containerHasReadOnlyLspMount(
+  container: string,
+  sha256: string,
+  directory: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const expectedVolume = `toolplane-lsp-tools-${sha256.slice(0, 32)}`;
+  try {
+    const { stdout } = await execFileAsync(
+      "docker",
+      ["inspect", "--format", "{{json .Mounts}}", container],
+      { env: dockerEnv(), timeout: 10_000, signal },
+    );
+    const mounts: unknown = JSON.parse(stdout);
+    if (!Array.isArray(mounts)) return false;
+    return mounts.some((mount) => {
+      if (!mount || typeof mount !== "object") return false;
+      const entry = mount as {
+        Type?: unknown;
+        Name?: unknown;
+        Destination?: unknown;
+        RW?: unknown;
+      };
+      return (
+        entry.Type === "volume" &&
+        entry.Name === expectedVolume &&
+        entry.Destination === directory &&
+        entry.RW === false
+      );
+    });
+  } catch {
+    return false;
+  }
+}
 
 async function readPiHostFile(path: string) {
   const mtimeMs =
@@ -99,6 +146,7 @@ export async function runPiSdk(
   skillRoot: string,
   workspaceRoot: string,
   mcpServers: readonly SandboxRuntimeMcpServer[],
+  sandboxDeploymentId?: string,
 ): Promise<string> {
   const runtimeSessionId = options.runtimeSessionId ?? randomUUID();
   options = { ...options, runtimeSessionId };
@@ -137,20 +185,73 @@ export async function runPiSdk(
       packages.length
   )
     throw new Error("PI_PACKAGE_UNAVAILABLE");
-  const pluginEnv = await prepareTurnPluginEnv({
-    workspaceId: options.workspaceId,
-    agentId: options.agentId,
-    agentRevisionId: options.agentRevisionId,
-    sandboxId: options.sandboxId,
-    conversationId: options.conversationId,
-    a2aContextId: options.a2aContextId,
-    runtimeAccessToken: options.runtimeAccessToken,
-    packages: packages.map((item) => ({
-      marketInstallId: item.marketInstallId,
-      releaseId: item.releaseId,
-      manifest: item.manifest,
-    })),
-  });
+  if (
+    options.agentRevisionId &&
+    (options.a2aContextId || options.conversationId)
+  ) {
+    const sessionMcpContext = sessionMcpContextFromIdentity({
+      workspaceId: options.workspaceId,
+      agentId: options.agentId,
+      agentRevisionId: options.agentRevisionId,
+      conversationId: options.conversationId,
+      a2aContextId: options.a2aContextId,
+    });
+    for (const server of mcpServers) {
+      if (server.sandboxId || server.deploymentId === "toolplane-runtime")
+        continue;
+      void warmSessionMcp(sessionMcpContext, server.deploymentId).catch(
+        () => undefined,
+      );
+    }
+  }
+  const [
+    pluginEnv,
+    lspRuntime,
+    hostFileEntries,
+    optionalExtensionEntries,
+    debugpyArtifact,
+    primaryModelInput,
+    revision,
+  ] = await Promise.all([
+    prepareTurnPluginEnv({
+      workspaceId: options.workspaceId,
+      agentId: options.agentId,
+      agentRevisionId: options.agentRevisionId,
+      sandboxId: options.sandboxId,
+      conversationId: options.conversationId,
+      a2aContextId: options.a2aContextId,
+      runtimeAccessToken: options.runtimeAccessToken,
+      packages: packages.map((item) => ({
+        marketInstallId: item.marketInstallId,
+        releaseId: item.releaseId,
+        manifest: item.manifest,
+      })),
+    }),
+    options.optionalBuiltinTools?.includes("lsp")
+      ? waitForSandboxRuntimeInstall(prepareLspRuntime(), options.signal)
+      : Promise.resolve(undefined),
+    Promise.all(
+      PI_HOST_FILES.map(async (source) => ({
+        source,
+        ...(await readPiHostFile(`${process.cwd()}/scripts/${source}`)),
+      })),
+    ),
+    piOptionalBuiltinExtensionSources(options.optionalBuiltinTools),
+    options.optionalBuiltinTools?.includes("debug")
+      ? waitForSandboxRuntimeInstall(prepareDebugpyArtifact(), options.signal)
+      : Promise.resolve(undefined),
+    piModelInput(options.provider.id, options.modelId),
+    options.agentRevisionId
+      ? db.agentRevision.findFirst({
+          where: {
+            id: options.agentRevisionId,
+            agentId: options.agentId,
+            agent: { workspaceId: options.workspaceId },
+          },
+          select: { config: true },
+        })
+      : Promise.resolve(null),
+  ]);
   const turnSecrets = [
     options.runtimeAccessToken,
     ...pluginEnv.hostRedactTokens,
@@ -171,73 +272,85 @@ export async function runPiSdk(
     .digest("hex");
   const hostSources = createHash("sha256");
   const hostFiles: { path: string; content: string }[] = [];
-  const lspRuntime = options.optionalBuiltinTools?.includes("lsp")
-    ? await waitForSandboxRuntimeInstall(prepareLspRuntime(), options.signal)
-    : undefined;
+  let lspMountDirectory: string | undefined;
   if (lspRuntime) {
     hostSources.update(lspRuntime.sha256).update(lspRuntime.installer);
-    await waitForSandboxRuntimeInstall(
-      serializeSandboxStep(`lsp:${container}`, async () => {
-        const ready = await runTrackedDockerExec({
-          container,
-          workdir: "/workspace",
-          executable: "node",
-          args: [
-            "--input-type=module",
-            "-e",
-            `${lspRuntime.installer}\nprocess.stdout.write(await verifyLspArtifact(process.argv[1]) ? 'ready' : 'missing');`,
+    const generation = sandboxDeploymentId
+      ? liveMcpRuntimeSnapshot(sandboxDeploymentId)?.generation
+      : undefined;
+    const mountCacheKey = generation
+      ? `${container}:${generation}:${lspRuntime.sha256}:${lspRuntime.directory}`
+      : undefined;
+    const hasReadOnlyMount =
+      mountCacheKey && lspMountCache.has(mountCacheKey)
+        ? true
+        : await containerHasReadOnlyLspMount(
+            container,
             lspRuntime.sha256,
-          ],
-          signal: options.signal,
-          timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
-        });
-        if (ready === "ready") return;
-        await runTrackedDockerExec({
-          container,
-          workdir: "/workspace",
-          executable: "node",
-          args: [
-            "--input-type=module",
-            "-e",
-            `${lspRuntime.installer}\nawait installLspArtifact(process.argv[1]);`,
-            lspRuntime.sha256,
-          ],
-          stdinFile: lspRuntime.path,
-          signal: options.signal,
-          timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
-        });
-      }),
-      options.signal,
-    ).catch(() => {
-      throw new Error("PI_LSP_ARTIFACT_INVALID");
-    });
+            lspRuntime.directory,
+            options.signal,
+          );
+    if (hasReadOnlyMount && mountCacheKey) {
+      if (lspMountCache.size >= 256) lspMountCache.clear();
+      lspMountCache.add(mountCacheKey);
+    }
+    if (hasReadOnlyMount) {
+      lspMountDirectory = lspRuntime.directory;
+    } else {
+      await waitForSandboxRuntimeInstall(
+        serializeSandboxStep(`lsp:${container}`, async () => {
+          const ready = await runTrackedDockerExec({
+            container,
+            workdir: "/workspace",
+            executable: "node",
+            args: [
+              "--input-type=module",
+              "-e",
+              `${lspRuntime.installer}\nprocess.stdout.write(await verifyLspArtifact(process.argv[1]) ? 'ready' : 'missing');`,
+              lspRuntime.sha256,
+            ],
+            signal: options.signal,
+            timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
+          });
+          if (ready === "ready") return;
+          await runTrackedDockerExec({
+            container,
+            workdir: "/workspace",
+            executable: "node",
+            args: [
+              "--input-type=module",
+              "-e",
+              `${lspRuntime.installer}\nawait installLspArtifact(process.argv[1]);`,
+              lspRuntime.sha256,
+            ],
+            stdinFile: lspRuntime.path,
+            signal: options.signal,
+            timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS,
+          });
+        }),
+        options.signal,
+      ).catch(() => {
+        throw new Error("PI_LSP_ARTIFACT_INVALID");
+      });
+    }
   }
-  for (const source of PI_HOST_FILES) {
-    const { content, digest } = await readPiHostFile(
-      `${process.cwd()}/scripts/${source}`,
-    );
+  for (const { source, content, digest } of hostFileEntries) {
     hostSources.update(source).update(digest);
     hostFiles.push({ path: `${privateRoot}/${source}`, content });
   }
   const optionalBuiltinExtensions: string[] = [];
-  for (const { name, content } of await piOptionalBuiltinExtensionSources(
-    options.optionalBuiltinTools,
-  )) {
+  for (const { name, content } of optionalExtensionEntries) {
     // The existing materializer accepts trusted files under stateRoot/host;
     // keep modules there rather than adding arbitrary revision-selected roots.
     const path = `${privateRoot}/optional-${name}.mjs`;
     hostSources.update(name).update(content);
     hostFiles.push({ path, content });
     optionalBuiltinExtensions.push(path);
-    if (name === "debug") {
-      const artifact = await waitForSandboxRuntimeInstall(
-        prepareDebugpyArtifact(),
-        options.signal,
-      );
-      hostSources.update("debugpy-artifact").update(artifact);
+    if (name === "debug" && debugpyArtifact !== undefined) {
+      hostSources.update("debugpy-artifact").update(debugpyArtifact);
       hostFiles.push({
         path: `${privateRoot}/debugpy.artifact.json`,
-        content: artifact,
+        content: debugpyArtifact,
       });
     }
   }
@@ -261,7 +374,7 @@ export async function runPiSdk(
   const models = JSON.parse(
     buildPiModelsConfig({
       ...options,
-      input: await piModelInput(options.provider.id, options.modelId),
+      input: primaryModelInput,
     }),
   ).providers.toolplane;
   const sessionModel = {
@@ -275,6 +388,7 @@ export async function runPiSdk(
     baseUrl: models.baseUrl,
     contextWindow: options.contextWindow,
   };
+  let revisionConfig: AgentRevisionConfig | undefined;
   let advisor:
     | {
         providerId: string;
@@ -283,26 +397,21 @@ export async function runPiSdk(
         model: Record<string, unknown>;
       }
     | undefined;
-  if (options.agentRevisionId) {
+  if (revision) {
     try {
-      const revision = await db.agentRevision.findFirst({
-        where: {
-          id: options.agentRevisionId,
-          agentId: options.agentId,
-          agent: { workspaceId: options.workspaceId },
-        },
-        select: { config: true },
-      });
-      const selected =
-        revision && AgentRevisionConfigSchema.parse(revision.config).advisor;
+      revisionConfig = AgentRevisionConfigSchema.parse(revision.config);
+      const selected = revisionConfig.advisor;
       if (selected) {
-        const provider = await db.modelProvider.findFirst({
-          where: {
-            id: selected.providerId,
-            workspaceId: options.workspaceId,
-          },
-          include: { modelRecords: { where: { modelId: selected.model } } },
-        });
+        const [provider, advisorInput] = await Promise.all([
+          db.modelProvider.findFirst({
+            where: {
+              id: selected.providerId,
+              workspaceId: options.workspaceId,
+            },
+            include: { modelRecords: { where: { modelId: selected.model } } },
+          }),
+          piModelInput(selected.providerId, selected.model),
+        ]);
         if (
           !provider?.apiKey.trim() ||
           !provider.models.includes(selected.model)
@@ -313,7 +422,7 @@ export async function runPiSdk(
             provider,
             modelId: selected.model,
             modelProxyBase: runtimeModelProxyBase(provider.id),
-            input: await piModelInput(provider.id, selected.model),
+            input: advisorInput,
           }),
         ).providers.toolplane;
         advisor = {
@@ -410,7 +519,7 @@ export async function runPiSdk(
       workspaceRoot,
       agentDir: stateRoot,
       sessionsDir: `${stateRoot}/sessions/${runtimeSessionId}`,
-      statePath: `${stateRoot}/sessions/${runtimeSessionId}.json`,
+      statePath: piSessionStatePath(stateRoot, runtimeSessionId),
       packageSetChecksum,
       agentRevisionId: options.agentRevisionId,
       historyRequired: Boolean(
@@ -620,13 +729,7 @@ export async function runPiSdk(
       signal: options.signal,
       timeoutMs: options.timeoutMs ?? TURN_TIMEOUT_MS,
       secrets: turnSecrets,
-      env: {
-        PI_OFFLINE: "1",
-        PI_TELEMETRY: "0",
-        NO_COLOR: "1",
-        ...sandboxAgentHomeEnvironment(),
-        PI_CODING_AGENT_DIR: stateRoot,
-      },
+      env: piSessionEnvironment(stateRoot),
       onStdout: async (chunk) => {
         let start = 0;
         while (start < chunk.length) {
@@ -653,6 +756,7 @@ export async function runPiSdk(
       mcpConfig: JSON.parse(buildPiMcpConfig(mcpServers)),
       model: sessionModel,
       advisor,
+      revisionConfig,
       pluginEnv: {
         env: pluginEnv.env,
         unsetKeys: pluginEnv.unsetKeys,
@@ -671,6 +775,7 @@ export async function runPiSdk(
         directory: PI_SDK_RUNTIME.directory,
         installerPath: `${privateRoot}/pi-sdk-install.mjs`,
       },
+      ...(lspMountDirectory ? { lspMountDirectory } : {}),
     },
   );
   if (pendingLine.trim()) await consume(pendingLine.trim());

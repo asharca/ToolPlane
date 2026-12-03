@@ -4,7 +4,10 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { resolveServerSourceVersion } from "@/lib/admin/server-source";
 import type { DeploymentForSpawn } from "./spawn-spec";
-import { isPinnedPythonHttpsGitSelector } from "./mcp-definition";
+import {
+  isPinnedPythonHttpsGitSelector,
+  parsePythonHttpsGitHubSelector,
+} from "./mcp-definition";
 
 type McpRecipe = Pick<
   DeploymentForSpawn,
@@ -57,12 +60,23 @@ export async function resolvePinnedMcpRecipe(
         return { sourceRef, installCfg };
       start = 2;
     }
-    const selectors: {
-      index: number;
-      prefix: string;
-      ref: string;
-      source: "npm" | "pypi" | "github";
-    }[] = [];
+    const selectors: (
+      | {
+          kind: "registry";
+          index: number;
+          prefix: string;
+          ref: string;
+          source: "npm" | "pypi" | "github";
+        }
+      | {
+          kind: "python-github";
+          index: number;
+          prefix: string;
+          repoUrl: string;
+          githubRef: string;
+          fragment?: string;
+        }
+    )[] = [];
     let executableFound = false;
     let hasExplicitPackage = false;
     for (let index = start; index < args.length; index += 1) {
@@ -95,6 +109,18 @@ export async function resolvePinnedMcpRecipe(
           // Already pinned to an immutable HTTPS Git commit; keep it untouched.
           continue;
         }
+        if (python) {
+          const pythonGitHub = parsePythonHttpsGitHubSelector(ref);
+          if (pythonGitHub) {
+            selectors.push({
+              kind: "python-github",
+              index,
+              prefix,
+              ...pythonGitHub,
+            });
+            continue;
+          }
+        }
       } else {
         if (arg.startsWith("-")) return { sourceRef, installCfg };
         executableFound = true;
@@ -126,11 +152,23 @@ export async function resolvePinnedMcpRecipe(
               )
             : /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+(?:@[^\s/]+)?$/.test(ref);
       if (!supported) return { sourceRef, installCfg };
-      selectors.push({ index, prefix, ref, source });
+      selectors.push({ kind: "registry", index, prefix, ref, source });
       if (executableFound) break;
     }
     if (!executableFound) throw new Error("Missing package executable.");
     for (const selector of selectors) {
+      if (selector.kind === "python-github") {
+        const resolved = await resolveServerSourceVersion(
+          "github",
+          selector.githubRef,
+        );
+        const sha = resolved.split("#")[1] ?? "";
+        const pinned = `git+${selector.repoUrl}@${sha}${selector.fragment !== undefined ? `#${selector.fragment}` : ""}`;
+        if (!isPinnedPythonHttpsGitSelector(pinned))
+          throw new Error("Resolved Python Git selector is not pinned.");
+        args[selector.index] = selector.prefix + pinned;
+        continue;
+      }
       args[selector.index] =
         selector.prefix +
         (await resolveServerSourceVersion(selector.source, selector.ref));

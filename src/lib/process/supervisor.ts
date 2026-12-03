@@ -147,7 +147,14 @@ function rememberProcessSource(
 
 async function releaseProcessSource(processId: string): Promise<void> {
   const sourceId = g.__mcpSupervisorProcessSources?.get(processId);
-  if (!sourceId) return;
+  if (!sourceId) {
+    if (processId.startsWith("session-mcp-")) {
+      await removeDeploymentContainer(processId);
+      // Session-private secret projections only, never Agent work volumes.
+      await removeDeploymentConfigVolume(processId);
+    }
+    return;
+  }
   if (!g.__mcpSupervisorRemoteSourceProcesses?.has(processId)) {
     await removeDeploymentContainer(processId);
     // Session-private secret projections only, never Agent work volumes.
@@ -244,7 +251,11 @@ function enqueueLifecycle<T>(
 }
 
 async function persist(deploymentId: string, status: string) {
-  if (g.__mcpSupervisorProcessSources?.has(deploymentId)) return;
+  if (
+    g.__mcpSupervisorProcessSources?.has(deploymentId) ||
+    deploymentId.startsWith("session-mcp-")
+  )
+    return;
   const queues = persistQueues();
   const previous = queues.get(deploymentId) ?? Promise.resolve();
   const write = previous
@@ -503,6 +514,19 @@ export function liveRedactionValues(deploymentId: string): string[] | null {
   if (persisted && registryDiffersFromRuntime(persisted, entry.runtime))
     return null;
   return [...entry.redactionValues];
+}
+
+/**
+ * Return the launch-private token used to authenticate internal ToolPlane
+ * per-request headers to a running sandbox server. Never serialize or log it.
+ */
+export function liveSandboxInternalToken(deploymentId: string): string | null {
+  const entry = localLiveEntry(deploymentId);
+  if (entry?.status !== "running" || !entry.runtimeEventToken) return null;
+  const persisted = readRegistry(deploymentId);
+  if (persisted && registryDiffersFromRuntime(persisted, entry.runtime))
+    return null;
+  return entry.runtimeEventToken;
 }
 
 type StartProcessOptions = {

@@ -10,8 +10,8 @@ export const PasswordInput = forwardRef<
   Omit<InputProps, "type" | "rightIcon">
 >(function PasswordInput(props, ref) {
   const [revealed, setRevealed] = useState(false);
-  const t = useTranslations("console.common");
-  const label = revealed ? t("hideValue") : t("showValue");
+  const t = useTranslations("auth");
+  const label = revealed ? t("hidePassword") : t("showPassword");
 
   return (
     <Input

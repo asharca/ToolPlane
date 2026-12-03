@@ -225,6 +225,7 @@ export async function resolveAgentRuntimeGrant(
   advisor?: { providerId: string; model: string };
   /** Attached sandbox ID → tools allowed by both the pinned revision and the live attachment. */
   externalSandboxTools: Record<string, SandboxMcpTool[]>;
+  computerSandboxId: string | null;
 } | null> {
   try {
     if (
@@ -345,19 +346,22 @@ export async function resolveAgentRuntimeGrant(
           );
       }
       // The dedicated computer follows the live switch, not the pinned revision.
-      if (
+      const activeComputerId =
+        agent.computerSandboxId &&
         agent.externalSandboxes.some(
           (entry) =>
             entry.sandboxId === agent.computerSandboxId &&
             entry.access === "full",
         )
-      )
-        externalTools[agent.computerSandboxId as string] =
-          externalSandboxTools("full");
+          ? agent.computerSandboxId
+          : null;
+      if (activeComputerId)
+        externalTools[activeComputerId] = externalSandboxTools("full");
       verifiedConversationId = conversationId;
       return {
         mcpToolPolicy,
         externalSandboxTools: externalTools,
+        computerSandboxId: activeComputerId,
         runtimeKind: revision.config.runtimeKind,
         secretObfuscation: revision.config.secretObfuscation === true,
         ...(revision.config.advisor

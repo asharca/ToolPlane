@@ -269,6 +269,39 @@ export function a2aDeliverableParts(
     parts.forEach((part, index) => {
       if (!part || typeof part !== "object") return;
       const suffix = parts.length > 1 ? `-${index + 1}` : "";
+      const wireFiles = a2aWireContentParts([part], options).filter(
+        (wirePart) => wirePart.type === "file",
+      );
+      if (wireFiles.length > 0) {
+        for (const wirePart of wireFiles) {
+          const fallbackName =
+            typeof wirePart.filename === "string" && wirePart.filename
+              ? wirePart.filename
+              : !genericName && rawName
+                ? `${rawName}${suffix}`
+                : undefined;
+          const existingToolplane =
+            wirePart.providerMetadata &&
+            typeof wirePart.providerMetadata === "object" &&
+            "toolplane" in wirePart.providerMetadata &&
+            wirePart.providerMetadata.toolplane &&
+            typeof wirePart.providerMetadata.toolplane === "object"
+              ? (wirePart.providerMetadata.toolplane as Record<string, unknown>)
+              : undefined;
+          result.push({
+            ...wirePart,
+            ...(fallbackName ? { filename: fallbackName } : {}),
+            ...(fallbackName && existingToolplane
+              ? {
+                  providerMetadata: {
+                    toolplane: { ...existingToolplane, filename: fallbackName },
+                  },
+                }
+              : {}),
+          });
+        }
+        return;
+      }
       if (typeof part.text === "string") {
         if (!part.text.trim()) return;
         const baseName =
@@ -327,21 +360,6 @@ export function a2aDeliverableParts(
             },
           },
         });
-        return;
-      }
-      for (const wirePart of a2aWireContentParts([part], options)) {
-        if (wirePart.type === "file") {
-          const fallbackName =
-            typeof wirePart.filename === "string" && wirePart.filename
-              ? wirePart.filename
-              : !genericName && rawName
-                ? `${rawName}${suffix}`
-                : undefined;
-          result.push({
-            ...wirePart,
-            ...(fallbackName ? { filename: fallbackName } : {}),
-          });
-        }
       }
     });
   }

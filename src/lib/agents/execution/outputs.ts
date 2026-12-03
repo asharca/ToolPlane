@@ -2,7 +2,10 @@ import "server-only";
 import { posix } from "node:path";
 import type { A2ATask } from "@prisma/client";
 import { publishLocalArtifact } from "@/lib/a2a/local-artifacts";
-import { listSandboxFiles } from "@/lib/a2a/local-sandbox";
+import {
+  listSandboxFiles,
+  type LocalTaskSandboxLease,
+} from "@/lib/a2a/local-sandbox";
 import { mimeTypeForFilename } from "@/lib/file-preview";
 import { recordEvent } from "@/lib/observability/events";
 
@@ -35,7 +38,11 @@ function outputFilename(path: string) {
   );
 }
 
-export async function publishTurnOutputs(row: A2ATask, signal: AbortSignal) {
+export async function publishTurnOutputs(
+  row: A2ATask,
+  signal: AbortSignal,
+  lease?: LocalTaskSandboxLease,
+) {
   const { files, truncated } = await listSandboxFiles(
     row,
     OUTPUTS_DIRECTORY,
@@ -44,6 +51,7 @@ export async function publishTurnOutputs(row: A2ATask, signal: AbortSignal) {
       newerThanMs: row.createdAt.getTime(),
     },
     signal,
+    lease,
   );
   if (!files.length) return;
   if (truncated) {

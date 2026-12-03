@@ -1,6 +1,7 @@
 import { logSystemEvent } from "@/lib/observability/system";
 import "server-only";
 import { db } from "@/lib/db";
+import { isPasswordLoginAllowed } from "./oidc-settings";
 import { hashPassword } from "./password";
 import {
   generatePasswordResetToken,
@@ -16,12 +17,13 @@ import {
 
 export async function requestPasswordReset(email: string): Promise<void> {
   if (!passwordResetEmailConfigured()) return;
+  if (!(await isPasswordLoginAllowed())) return;
 
   const user = await db.user.findFirst({
     where: { email, status: "active" },
-    select: { id: true, email: true, locale: true },
+    select: { id: true, email: true, locale: true, passwordHash: true },
   });
-  if (!user) return;
+  if (!user?.passwordHash) return;
 
   const token = generatePasswordResetToken();
   const tokenHash = hashPasswordResetToken(token);
@@ -78,6 +80,7 @@ export async function resetPasswordWithToken(
   token: string,
   password: string,
 ): Promise<boolean> {
+  if (!(await isPasswordLoginAllowed())) return false;
   if (!isPasswordResetToken(token)) return false;
 
   const tokenHash = hashPasswordResetToken(token);

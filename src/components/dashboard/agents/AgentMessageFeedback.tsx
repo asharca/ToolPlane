@@ -30,18 +30,21 @@ export function AgentMessageFeedback({
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState(initialFeedback?.comment ?? "");
   const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     if (initialFeedback !== undefined) {
       setFeedback(initialFeedback);
       setComment(initialFeedback?.comment ?? "");
       setLoaded(true);
       setError("");
+      setUnavailable(false);
       return;
     }
     const controller = new AbortController();
     setLoaded(false);
     setFeedback(null);
     setError("");
+    setUnavailable(false);
     evolutionRequest<FeedbackDto | null>(
       url,
       "GET",
@@ -54,7 +57,13 @@ export function AgentMessageFeedback({
         setLoaded(true);
       })
       .catch((cause) => {
-        if (!controller.signal.aborted) setError(evolutionErrorCode(cause));
+        if (controller.signal.aborted) return;
+        const code = evolutionErrorCode(cause);
+        if (code === "NOT_FOUND" || code === "FORBIDDEN") {
+          setUnavailable(true);
+          return;
+        }
+        setError(code);
       });
     return () => controller.abort();
   }, [initialFeedback, url]);
@@ -83,6 +92,7 @@ export function AgentMessageFeedback({
       setBusy(false);
     }
   }
+  if (unavailable) return null;
   return (
     <div
       className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"

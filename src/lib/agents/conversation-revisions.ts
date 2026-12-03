@@ -29,6 +29,7 @@ import { stopSessionMcp } from "@/lib/process/session-mcp";
 import { killProcess } from "@/lib/process/supervisor";
 import { assertRuntimeOwner } from "@/lib/runtime/ownership-state";
 import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
+import { removeDockerSandboxContainer } from "@/lib/sandboxes/runtime";
 import { narrowExternalSandboxAccess } from "@/lib/sandboxes/external";
 import { agentPermissionAdditions } from "./permission-additions";
 import { TERMINAL } from "@/lib/a2a/model";
@@ -83,10 +84,13 @@ async function conversationEntryContexts(
       throw new AgentConversationRevisionError("readOnly");
     revisionIds.add(context.agentRevisionId);
   }
+  const revisionsWithMcpGrants = new Set<string>();
   for (const revisionId of revisionIds) {
     const revision = await requireAgentRevision(tx, input.agentId, revisionId);
     if (revision.version > target.version)
       throw new AgentConversationRevisionError("targetRevisionNotCurrent");
+    if (revision.config.mcpGrants.length > 0)
+      revisionsWithMcpGrants.add(revisionId);
   }
   if (contexts.length) {
     const roots = await tx.a2ATask.findMany({
@@ -114,13 +118,22 @@ async function conversationEntryContexts(
     )
       throw new AgentConversationRevisionError("busy");
   }
-  return contexts;
+  return contexts.map((context) => ({
+    ...context,
+    hasMcpGrants:
+      context.agentRevisionId !== null &&
+      revisionsWithMcpGrants.has(context.agentRevisionId),
+  }));
 }
 
 async function advanceConversationEntryContexts(
   tx: Prisma.TransactionClient,
   input: Scope,
-  contexts: readonly { id: string }[],
+  contexts: readonly {
+    id: string;
+    agentRevisionId: string | null;
+    hasMcpGrants: boolean;
+  }[],
   revisionId: string,
 ) {
   if (!contexts.length) return;
@@ -131,6 +144,20 @@ async function advanceConversationEntryContexts(
     "delegation",
     revisionId,
   );
+  for (const context of contexts) {
+    if (
+      context.agentRevisionId &&
+      context.agentRevisionId !== revisionId &&
+      context.hasMcpGrants
+    ) {
+      await stopSessionMcp({
+        workspaceId: input.workspaceId,
+        agentId: input.agentId,
+        a2aContextId: context.id,
+        agentRevisionId: context.agentRevisionId,
+      });
+    }
+  }
   await tx.a2AContext.updateMany({
     where: {
       id: { in: contexts.map(({ id }) => id) },
@@ -456,8 +483,8 @@ export async function upgradeAgentConversationRevision(
     return await withAgentExecutionLease(
       { agentId: input.agentId, sessionId: input.conversationId, wait: false },
       async () => {
-        const upgrade = () =>
-          db.$transaction(
+        const upgrade = async () => {
+          const outcome = await db.$transaction(
             async (tx) => {
               await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
               await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
@@ -490,13 +517,18 @@ export async function upgradeAgentConversationRevision(
                   conversationId: conversation.id,
                   version: to.version,
                 });
-                return { conversationId: conversation.id, version: to.version };
+                return {
+                  conversationId: conversation.id,
+                  version: to.version,
+                  removeSandboxId: undefined as string | undefined,
+                };
               }
               const sandbox = conversation.sandbox;
               const environmentChanged = !equal(
                 from.config.environment,
                 to.config.environment,
               );
+              let removeSandboxId: string | undefined;
               const config =
                 sandbox?.config &&
                 typeof sandbox.config === "object" &&
@@ -524,10 +556,12 @@ export async function upgradeAgentConversationRevision(
                 )
                   throw new AgentConversationRevisionError("busy");
                 if (environmentChanged) assertRuntimeOwner();
-                if (environmentChanged)
+                if (environmentChanged) {
                   await killProcess(sandbox.deploymentId, {
                     finalStatus: "stopped",
                   });
+                  removeSandboxId = sandbox.id;
+                }
                 await tx.sandbox.update({
                   where: { id: sandbox.id },
                   data: {
@@ -651,10 +685,21 @@ export async function upgradeAgentConversationRevision(
                 conversationId: conversation.id,
                 version: to.version,
               });
-              return { conversationId: conversation.id, version: to.version };
+              return {
+                conversationId: conversation.id,
+                version: to.version,
+                removeSandboxId,
+              };
             },
             { timeout: 30_000 },
           );
+          if (outcome.removeSandboxId)
+            await removeDockerSandboxContainer(outcome.removeSandboxId);
+          return {
+            conversationId: outcome.conversationId,
+            version: outcome.version,
+          };
+        };
         const sandboxId = initial.conversation.sandboxId;
         if (
           !sandboxId ||
@@ -722,4 +767,110 @@ export async function getAgentMcpToolsUpdated(
     added: [...diff.mcpGrantsAdded, ...diff.mcpToolsAdded],
     removed: [...diff.mcpGrantsRemoved, ...diff.mcpToolsRemoved],
   };
+}
+
+/** Batch variant of getAgentMcpToolsUpdated for workspace-wide listings (avoids N+1 queries). */
+export async function getWorkspaceAgentsMcpToolsUpdated(
+  workspaceId: string,
+  agents: ReadonlyArray<{ id: string; currentRevisionVersion: number }>,
+) {
+  const result = new Map<
+    string,
+    {
+      added: ReturnType<typeof diffRevisionMcpGrants>["mcpGrantsAdded"];
+      removed: ReturnType<typeof diffRevisionMcpGrants>["mcpGrantsRemoved"];
+    }
+  >();
+  const candidates = agents.filter(
+    (agent) => agent.currentRevisionVersion >= 2,
+  );
+  if (!candidates.length) return result;
+
+  const revisions = await db.agentRevision.findMany({
+    where: {
+      agent: { workspaceId },
+      OR: candidates.map((agent) => ({
+        agentId: agent.id,
+        version: {
+          in: [agent.currentRevisionVersion - 1, agent.currentRevisionVersion],
+        },
+      })),
+    },
+    orderBy: [{ agentId: "asc" }, { version: "asc" }],
+    select: { id: true, agentId: true, version: true, config: true },
+  });
+  const byAgent = new Map<
+    string,
+    Array<{ id: string; version: number; config: Prisma.JsonValue }>
+  >();
+  for (const row of revisions) {
+    const list = byAgent.get(row.agentId) ?? [];
+    list.push(row);
+    byAgent.set(row.agentId, list);
+  }
+  const paired: Array<{
+    agentId: string;
+    previous: Prisma.JsonValue;
+    currentId: string;
+    current: Prisma.JsonValue;
+  }> = [];
+  for (const agent of candidates) {
+    const rows = byAgent.get(agent.id);
+    if (rows?.length !== 2) continue;
+    const prev = rows.find(
+      (row) => row.version === agent.currentRevisionVersion - 1,
+    );
+    const curr = rows.find(
+      (row) => row.version === agent.currentRevisionVersion,
+    );
+    if (prev && curr) {
+      paired.push({
+        agentId: agent.id,
+        previous: prev.config,
+        currentId: curr.id,
+        current: curr.config,
+      });
+    }
+  }
+  if (!paired.length) return result;
+
+  const used = new Set(
+    (
+      await db.conversation.findMany({
+        where: {
+          OR: paired.map((pair) => ({
+            agentId: pair.agentId,
+            agentRevisionId: pair.currentId,
+          })),
+        },
+        distinct: ["agentId"],
+        select: { agentId: true },
+      })
+    ).map((row) => row.agentId),
+  );
+  const pending = paired.filter((pair) => !used.has(pair.agentId));
+  if (!pending.length) return result;
+
+  const parsedPairs = pending.map((pair) => ({
+    agentId: pair.agentId,
+    prev: AgentRevisionConfigSchema.parse(pair.previous),
+    curr: AgentRevisionConfigSchema.parse(pair.current),
+  }));
+  const name = await deploymentNames(
+    db,
+    workspaceId,
+    parsedPairs.flatMap((pair) => [pair.prev, pair.curr]),
+  );
+  for (const pair of parsedPairs) {
+    const diff = diffRevisionMcpGrants(
+      pair.prev.mcpGrants,
+      pair.curr.mcpGrants,
+      name,
+    );
+    result.set(pair.agentId, {
+      added: [...diff.mcpGrantsAdded, ...diff.mcpToolsAdded],
+      removed: [...diff.mcpGrantsRemoved, ...diff.mcpToolsRemoved],
+    });
+  }
+  return result;
 }

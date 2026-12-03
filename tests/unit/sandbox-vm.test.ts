@@ -5,21 +5,28 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cloudInit,
+  DESKTOP_IMAGE,
   domainXml,
   filterXml,
+  IMAGE,
+  isAutoRecoverableVmError,
   isVmAddress,
   networkXml,
   nicFilterXml,
   POOL_PATH,
+  storedVmResources,
   VmInput,
   vmIdentity,
+  vmNicFilterXml,
   vmSpec,
   vmSubnet,
 } from "@/lib/sandboxes/vm/config";
 import {
   deleteVmResources,
   ensureVmInfrastructure,
+  hasLocalVmImage,
   redefineVmForRetry,
+  replaceSystemOverlay,
   restartVm,
   saveVm,
   startVm,
@@ -282,4 +289,192 @@ it("retains deletion intent on host errors and does not remove other domains", a
   expect(calls).toContainEqual(["destroy", domain]);
   expect(calls).not.toContainEqual(["destroy", "unrelated"]);
   expect(calls.some(([command]) => command === "vol-delete")).toBe(false);
+});
+
+it("supports both slim and pre-baked desktop images in specs and local pool checks", async () => {
+  expect(vmSpec(VmInput.parse({ name: "Desktop" }), DESKTOP_IMAGE)).toEqual({
+    cpus: 4,
+    memoryMiB: 8192,
+    diskGiB: 50,
+    image: DESKTOP_IMAGE,
+  });
+  expect(storedVmResources.safeParse(spec).success).toBe(true);
+  expect(
+    storedVmResources.safeParse({ ...spec, image: DESKTOP_IMAGE }).success,
+  ).toBe(true);
+  expect(
+    storedVmResources.safeParse({ ...spec, image: "ubuntu-unknown" }).success,
+  ).toBe(false);
+
+  execute.mockImplementation(async (_, [, , command]) => {
+    if (command === "pool-list") return { stdout: "other-pool" };
+    throw new Error("unexpected vol-list when pool inactive");
+  });
+  await expect(hasLocalVmImage(DESKTOP_IMAGE)).resolves.toBe(false);
+
+  execute.mockImplementation(async (_, [, , command]) => {
+    if (command === "pool-list") return { stdout: "toolplane-vm" };
+    if (command === "vol-list")
+      return {
+        stdout: `Name Path\n---\nbase-${DESKTOP_IMAGE}.qcow2 /p\n`,
+      };
+    return { stdout: "" };
+  });
+  await expect(hasLocalVmImage(DESKTOP_IMAGE)).resolves.toBe(false);
+
+  execute.mockImplementation(async (_, [, , command]) => {
+    if (command === "pool-list") return { stdout: "toolplane-vm" };
+    if (command === "vol-list")
+      return {
+        stdout: `Name Path\n---\nbase-${DESKTOP_IMAGE}.qcow2 /p\nbase-${DESKTOP_IMAGE}.qcow2.verified /p\n`,
+      };
+    return { stdout: "" };
+  });
+  await expect(hasLocalVmImage(DESKTOP_IMAGE)).resolves.toBe(true);
+});
+
+it("rebuilds system overlays against the VM's recorded image and rejects missing local desktop images", async () => {
+  vi.stubEnv("TOOLPLANE_VM_SUBNET", "10.213.0.0/24");
+  const egressId = "2ad984fa-7d60-4c85-9d22-2b04ab344d17";
+  const nicId = "75f65a86-6f00-4d24-9eba-a13df9e038fc";
+  const domFilterId = "d0a7f6c9-8d3a-4b65-a7e3-2860db22e8c1";
+  const ip = "10.213.0.2";
+  const desktopVmConfig = {
+    vm: {
+      ...vmSpec(VmInput.parse({ name: "Desktop" }), DESKTOP_IMAGE),
+      ip,
+      systemDiskGiB: 20,
+      dataDiskGiB: 50,
+    },
+  };
+
+  let verifiedPresent = false;
+  execute.mockImplementation(async (_, [, , command, arg, ...rest]) => {
+    switch (command) {
+      case "pool-list":
+      case "net-list":
+        return { stdout: "toolplane-vm" };
+      case "pool-dumpxml":
+        return {
+          stdout: `<pool type='dir'><target><path>${POOL_PATH}</path></target></pool>`,
+        };
+      case "net-dumpxml":
+        return {
+          stdout: `${networkXml()}<host name='${domain}' mac='${mac}' ip='${ip}'/>`,
+        };
+      case "pool-autostart":
+      case "net-autostart":
+      case "vol-delete":
+      case "define":
+        return { stdout: "" };
+      case "nwfilter-list":
+        return {
+          stdout: `UUID Name\n--------\n${egressId} toolplane-vm-egress\n${nicId} toolplane-vm-nic\n${domFilterId} ${domain}`,
+        };
+      case "nwfilter-dumpxml":
+        if (arg === domain)
+          return {
+            stdout: vmNicFilterXml(id, "all").replace(
+              ">",
+              `><uuid>${domFilterId}</uuid>`,
+            ),
+          };
+        return {
+          stdout: (arg === "toolplane-vm-nic"
+            ? nicFilterXml()
+            : filterXml()
+          ).replace(
+            ">",
+            `><uuid>${arg === "toolplane-vm-nic" ? nicId : egressId}</uuid>`,
+          ),
+        };
+      case "vol-list":
+        return {
+          stdout: verifiedPresent
+            ? `Name Path\n---\nbase-${DESKTOP_IMAGE}.qcow2 /p\nbase-${DESKTOP_IMAGE}.qcow2.verified /p\n${id}.qcow2 /p\n`
+            : `Name Path\n---\nbase-${IMAGE}.qcow2 /p\nbase-${IMAGE}.qcow2.verified /p\n${id}.qcow2 /p\n`,
+        };
+      case "domuuid":
+        return { stdout: "434a371d-857e-4d1c-aa78-2ad0c34ab294" };
+      case "vol-path": {
+        const vol = rest.at(-1) ?? arg;
+        return { stdout: `${POOL_PATH}/${vol}` };
+      }
+      case "domstate":
+        return { stdout: "shut off" };
+      case "dominfo":
+        return { stdout: "Managed save: no" };
+      case "vol-create-as":
+        return { stdout: "" };
+      default:
+        throw new Error(`unexpected virsh command: ${command}`);
+    }
+  });
+
+  await expect(replaceSystemOverlay(id, desktopVmConfig)).rejects.toMatchObject(
+    {
+      code: "VM_IMAGE_UNAVAILABLE",
+      operation: "prepare_image",
+      detail: "unavailable",
+    },
+  );
+  expect(
+    execute.mock.calls.some(
+      ([, args]) => args.includes("vol-delete") && args.includes(`${id}.qcow2`),
+    ),
+  ).toBe(false);
+
+  execute.mockClear();
+  verifiedPresent = true;
+  await replaceSystemOverlay(id, desktopVmConfig);
+  const createCall = execute.mock.calls.find(
+    ([, args]) =>
+      args.includes("vol-create-as") && args.includes(`${id}.qcow2`),
+  );
+  expect(createCall?.[1]).toContain(`base-${DESKTOP_IMAGE}.qcow2`);
+});
+
+it("gives virsh start a 300s timeout and treats a late running domain after timeout as resumed", async () => {
+  execute
+    .mockResolvedValueOnce({ stdout: "shut off" })
+    .mockResolvedValueOnce({ stdout: "Managed save: yes" })
+    .mockRejectedValueOnce({ killed: true })
+    .mockResolvedValueOnce({ stdout: "running" });
+
+  await expect(startVm(id)).resolves.toBe("resume");
+  const startCall = execute.mock.calls.find(
+    ([, args]) => args[2] === "start" && args[3] === domain,
+  );
+  expect(startCall?.[2]).toMatchObject({ timeout: 300_000 });
+});
+
+it("classifies only provisioned, non-rebuilding VMs with recoverable failure codes", () => {
+  const baseVm = { ...spec, ip: "10.213.0.2" };
+  expect(isAutoRecoverableVmError({ vm: baseVm })).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_PROVISION_FAILED" },
+    }),
+  ).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_BOOT_TIMEOUT" },
+    }),
+  ).toBe(true);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_HOST_UNAVAILABLE" },
+    }),
+  ).toBe(false);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, failureCode: "VM_IMAGE_UNAVAILABLE" },
+    }),
+  ).toBe(false);
+  expect(
+    isAutoRecoverableVmError({
+      vm: { ...baseVm, pendingBoot: "rebuild", failureCode: "VM_BOOT_TIMEOUT" },
+    }),
+  ).toBe(false);
+  expect(isAutoRecoverableVmError({ vm: { ...spec } })).toBe(false);
 });

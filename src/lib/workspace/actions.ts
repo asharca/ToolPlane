@@ -498,7 +498,7 @@ export type McpSandboxPlacementActionState = {
   savedAt?: number;
 };
 
-/** Opt an MCP into running inside each Agent's session sandbox (or back out). */
+/** Opt an MCP into mounting each Agent session's /workspace volume (or back out). */
 export async function updateMcpSandboxPlacementAction(
   _previous: McpSandboxPlacementActionState,
   formData: FormData,

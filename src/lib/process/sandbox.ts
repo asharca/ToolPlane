@@ -71,3 +71,60 @@ export function sandboxFlags(network: McpNetwork): string[] {
 export function envFlags(env: Record<string, string>): string[] {
   return Object.keys(env).flatMap((key) => ["-e", key]);
 }
+
+export const AGENT_SANDBOX_SESSION_MCP_LABEL = "toolplane.session-sandbox";
+
+export type AgentSandboxWorkspaceMount = {
+  sandboxId: string;
+  volume: string;
+  user: string;
+  workspaceRoot: string;
+};
+
+/**
+ * Mount an Agent session's /workspace volume into an isolated MCP container
+ * without joining the sandbox's network or PID namespaces, and mask
+ * /workspace/.toolplane read-only so Pi state and agent-home stay hidden.
+ */
+export function agentSandboxWorkspaceArgs(
+  args: string[],
+  imageIndex: number,
+  companion: AgentSandboxWorkspaceMount,
+  keepWorkdir: boolean,
+): string[] {
+  if (args[0] !== "run" || imageIndex < 1)
+    throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
+  if (
+    companion.workspaceRoot !== "/workspace" &&
+    !companion.workspaceRoot.startsWith("/workspace/")
+  )
+    throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(companion.sandboxId) ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(companion.volume) ||
+    !/^\d+:\d+$/.test(companion.user)
+  )
+    throw new Error("MCP_SANDBOX_UNAVAILABLE");
+  const prefixFlags = args.slice(1, imageIndex);
+  const hasExplicitWorkdir = prefixFlags.some(
+    (arg) =>
+      arg === "--workdir" || arg.startsWith("--workdir=") || arg === "-w",
+  );
+  return [
+    "run",
+    ...prefixFlags,
+    "--label",
+    `${AGENT_SANDBOX_SESSION_MCP_LABEL}=${companion.sandboxId}`,
+    "--mount",
+    `type=volume,src=${companion.volume},dst=/workspace`,
+    "--mount",
+    "type=tmpfs,dst=/workspace/.toolplane,readonly,tmpfs-size=1048576",
+    "--user",
+    companion.user,
+    ...(!keepWorkdir && !hasExplicitWorkdir
+      ? ["--workdir", companion.workspaceRoot]
+      : []),
+    ...["CHOWN", "DAC_OVERRIDE", "FOWNER"].flatMap((cap) => ["--cap-add", cap]),
+    ...args.slice(imageIndex),
+  ];
+}

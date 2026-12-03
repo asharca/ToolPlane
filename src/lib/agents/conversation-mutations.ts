@@ -3,6 +3,11 @@ import { selectNewSessionRevision } from "@/lib/agents/evolution/rollout-selecti
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { deleteAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
+import {
+  acquireConversationOperation,
+  conversationOperationKey,
+} from "@/lib/agents/conversation-operations";
+import { AgentExecutionBusyError } from "@/lib/agents/agent-execution-gate";
 import { conversationTitleFromParts } from "@/lib/agents/conversation-title";
 
 export type ConversationRuntimeSession = {
@@ -107,6 +112,7 @@ export async function deleteConsoleConversation(
     select: {
       id: true,
       title: true,
+      runtimeSessionKey: true,
       publicApiConversation: { select: { id: true } },
       workSession: { select: { id: true } },
     },
@@ -118,14 +124,23 @@ export async function deleteConsoleConversation(
     conversation.workSession
   )
     return false;
-  await deleteAgentConversationSandboxes(
-    { workspaceId, agentId, conversationId },
-    async () => {
-      await db.conversation.deleteMany({
-        where: { id: conversation.id, agentId, agent: { workspaceId } },
-      });
-    },
+  const releaseOperation = acquireConversationOperation(
+    conversationOperationKey(conversation),
+    "delete",
   );
+  if (!releaseOperation) throw new AgentExecutionBusyError();
+  try {
+    await deleteAgentConversationSandboxes(
+      { workspaceId, agentId, conversationId },
+      async () => {
+        await db.conversation.deleteMany({
+          where: { id: conversation.id, agentId, agent: { workspaceId } },
+        });
+      },
+    );
+  } finally {
+    releaseOperation();
+  }
   return true;
 }
 

@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.48.1](https://github.com/asharca/ToolPlane/compare/v0.48.0...v0.48.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **mcp:** 支持自动将 uvx 的 GitHub Git 依赖固定到完整提交 SHA ([#351](https://github.com/asharca/ToolPlane/issues/351)) ([04c66d5](https://github.com/asharca/ToolPlane/commit/04c66d5e6a9ee0e2100444efe845fe8cfe7d50c4))
+
+## [0.48.0](https://github.com/asharca/ToolPlane/compare/v0.47.5...v0.48.0) (2026-12-02)
+
+
+### Features
+
+* **auth:** 支持 OIDC 单点登录与后台配置 ([#349](https://github.com/asharca/ToolPlane/issues/349)) ([e4d667b](https://github.com/asharca/ToolPlane/commit/e4d667be6abf806ae553d45cfa494419c23ca08e))
+
+## [0.47.5](https://github.com/asharca/ToolPlane/compare/v0.47.4...v0.47.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* **agents:** 默认启用桌面沙箱并修复旧镜像浏览器切换与预检校验 ([#347](https://github.com/asharca/ToolPlane/issues/347)) ([b37c1d0](https://github.com/asharca/ToolPlane/commit/b37c1d02b9488dbba540e1a6e71bea2f9d1d6d23))
+
+## [0.47.4](https://github.com/asharca/ToolPlane/compare/v0.47.3...v0.47.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **a2a:** 优先解析携带 toolplaneFileId 的真实 A2A 产物文件 ([#345](https://github.com/asharca/ToolPlane/issues/345)) ([662d3ae](https://github.com/asharca/ToolPlane/commit/662d3ae842c0f267944fd8a7ca84b1aac83eb93a))
+
+## [0.47.3](https://github.com/asharca/ToolPlane/compare/v0.47.2...v0.47.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **sandboxes:** 删除会话沙箱卷前停用并清理关联会话 MCP 容器 ([#343](https://github.com/asharca/ToolPlane/issues/343)) ([be11f6c](https://github.com/asharca/ToolPlane/commit/be11f6c3669295190373dfe399fc570b4356dbc2))
+
+## [0.47.2](https://github.com/asharca/ToolPlane/compare/v0.47.1...v0.47.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **sandboxes:** 支持本机预装桌面基础镜像以跳过开机在线安装 ([#341](https://github.com/asharca/ToolPlane/issues/341)) ([dd537d4](https://github.com/asharca/ToolPlane/commit/dd537d403656733c20db0a207a040f1f38788b37))
+
+## [0.47.1](https://github.com/asharca/ToolPlane/compare/v0.47.0...v0.47.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **mcp:** 保留会话工作区文件共享并透传 MCP 失败原因 ([#338](https://github.com/asharca/ToolPlane/issues/338)) ([be8649d](https://github.com/asharca/ToolPlane/commit/be8649d40b06eae58d0e646fdc5ec25e9d5ba5d5))
+
 ## [0.47.0](https://github.com/asharca/ToolPlane/compare/v0.46.2...v0.47.0) (2026-12-01)
 
 

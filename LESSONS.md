@@ -90,7 +90,7 @@
 - **错误与原因**：首版 VM 隔离只加了 `--runtime kata`，Kata 沙箱能启动，Pi 也能经 `/etc/hosts` 中的 `host.docker.internal` 调用模型；但 Docker 内置 DNS `127.0.0.11` 在 guest 内不可达，`npm i -g` 静默失败，软件清单重装也因此失效。另外，以 `--pid container:<kata 沙箱>` 启动的 runc 容器实测看到宿主机 PID 1（systemd），即“在智能体沙箱中运行”的 MCP 会落入宿主机 PID 命名空间。随后改为后台统一设置资源时又发现，Kata guest 每次启动都忽略 `--pids-limit`，`pids.max` 由启动内存决定（512 MiB 时为 443），在 guest 内启动第 444 个进程即 `can't fork`；只有启动后执行一次 `docker update --pids-limit` 才生效，重启后又回到 443。
 - **gVisor 复现（2026-11-27）**：改用 runsc 后，在用户自定义网络 `mcp-sandbox` 上，Docker 内置 DNS 同样无法解析，写入上游解析器后才恢复。加入 runsc 沙箱命名空间的伴随容器，不论用 runc 还是 runsc，都看不到沙箱进程和 localhost。宿主机 pids cgroup 会把 gVisor 自身的线程也算进去：空闲约 81 个，每个 guest 进程再加约 2 个；`--pids-limit 64` 时沙箱无法启动，`512` 时 400 个 guest 进程就让沙箱崩溃，而不是返回 `EAGAIN`。
 - **下次怎么验证**：在目标运行时下实际运行 `getent hosts registry.npmjs.org`，并安装一个 npm 包，再重建两次，确认卷文件保留、软件清单重装成功；对每个加入沙箱命名空间的调用方，在加入后运行 `ps` 查看 PID 1，并访问沙箱的 localhost；在宿主机上读取该容器的 `pids.current`，用批量 fork 压测，确认进程数撞到上限时沙箱不会崩溃。
-- **约束层（结构）**：`scripts/sandbox-mcp-server.mjs` 在 runsc 下每次启动都同步 DNS，宿主机 pids 上限保持 4096；`src/lib/process/session-mcp.ts` 拒绝把 MCP 放进会话沙箱，原因码为 `MCP_AGENT_SANDBOX_UNSUPPORTED`。Kata 路径已删除。
+- **约束层（结构）**：`scripts/sandbox-mcp-server.mjs` 在 runsc 下每次启动都同步 DNS，宿主机 pids 上限保持 4096；`src/lib/process/sandbox.ts`（`agentSandboxWorkspaceArgs`）与 `src/lib/process/session-mcp.ts` 禁止伴随容器加入会话沙箱的网络或 PID 命名空间（`--network container:`／`--pid container:`），`installCfg.runInAgentSandbox` 仅在独立隔离容器内挂载当前会话的 `/workspace` 卷并只读遮蔽 `/workspace/.toolplane`。Kata 路径已删除。
 - **确认日期**：2026-11-27。
 
 ### TP-L071：KVM 电脑要在真实宿主机上验收开机、第二台创建和断连释放，单台成功不代表可用
@@ -121,6 +121,24 @@
 - **下次怎么验证**：涉及这两类契约的分支，合并前确认完整测试已经通过。手写沙箱的测试夹具要使用 `conversation-sandbox.ts` 实际写入的配置结构；模拟子进程时依次发出 `exit` 和 `close`。
 - **约束层（检查）**：发版 PR 的 `full-validation` 会拦下这类失败，见 [`ci.yml`](.github/workflows/ci.yml)；但它要到发版时才运行，合并前仍需自己跑完整测试。
 - **确认日期**：2026-12-01。
+
+### TP-L074：就地升级会话修订必须连带停用关联 `A2AContext` 的会话 MCP，删除沙箱前按实际挂载卷清扫所有会话 MCP 容器
+
+**规则**：1）就地升级（及上下文修订修复）会话修订时，除了停用按 `conversationId` 键控的会话 MCP，还必须在覆盖 `A2AContext.agentRevisionId` 之前停用所有关联本地 `A2AContext`（`a2aContextId`）的旧修订会话 MCP；`stopAgentSandboxSessionMcp` 与 `removeDockerSandboxRuntimeStrict` 必须先清理仍挂载该沙箱卷的所有会话 MCP 容器，再执行 `docker volume rm -f`。2）所有以工作区卷模式运行的会话 MCP 容器必须打上 `toolplane.session-sandbox=<sandboxId>` 标签；`supervisor` 对 `session-mcp-*` 进程在重启失去内存索引后仍能清理其容器与私有配置卷且不写库。
+
+- **错误与原因（2026-12-02，线上删除 `deleting` 会话沙箱报 `volume is in use`）**：Work 会话的局部工具调用走关联本地 `A2AContext` 启动按 `(agentRevisionId, a2aContextId)` 键控的独立隔离 MCP 容器并挂载 `/workspace` 卷。会话从旧修订就地升级到新修订时，`upgradeAgentConversationRevision` 只按 `conversationId` 停了会话 MCP，随即把 `A2AContext.agentRevisionId` 覆盖为新修订；随后删除工作区时 `stopAgentSandboxSessionMcp` 与 `removeDockerSandboxRuntimeStrict` 仅按当前修订与沙箱主/同步容器名清理，漏掉仍运行并持有卷的旧修订 `A2AContext` 容器，导致循环 `maintenance.sandboxes.delete_failed`。此外 `releaseProcessSource` 在进程重启失去内存映射后直接跳过 `session-mcp-*` 清理，`deleteManagedAgent` 与 `deleteSandbox` 删除路径也缺少会话 MCP 停用。
+- **下次怎么验证**：跑 `tests/integration/agent-conversation-revisions.test.ts` 验证升级前先按旧修订停用关联 `A2AContext` 会话 MCP，跑 `tests/unit/sandbox-runtime-cleanup.test.ts` 与 `tests/unit/agent-conversation-sandbox.test.ts` 验证带标签与历史命名会话 MCP 容器都在 `docker volume rm -f` 前被清理，并以 `SANDBOX_DOCKER_SMOKE=1` 实测运行中 `runsc` 沙箱与伴随/遗留 MCP 容器同在时的严格删除。
+- **约束层（结构）**：[`sandbox.ts`](src/lib/process/sandbox.ts) 注入 `toolplane.session-sandbox` 标签，[`conversation-revisions.ts`](src/lib/agents/conversation-revisions.ts) 在推进 `A2AContext` 前按旧修订停用，[`supervisor.ts`](src/lib/process/supervisor.ts) 对孤儿 `session-mcp-*` 兜底清理容器与配置卷，[`runtime.ts`](src/lib/sandboxes/runtime.ts) 的 `listDockerSandboxSessionMcpContainers`／`removeDockerSandboxSessionMcpContainers` 与 [`conversation-sandbox.ts`](src/lib/agents/conversation-sandbox.ts)、[`deletion.ts`](src/lib/agents/deletion.ts)、[`actions.ts`](src/lib/sandboxes/actions.ts) 统一在删卷前清扫容器。
+- **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
+
+### TP-L075：A2A 文件引用同时携带 `data` 与 `metadata.toolplaneFileId`，渲染产物必须先解析文件句柄再处理结构化 `data`
+
+**规则**：解析 A2A `outputs` 或其他非回复产物时，必须先通过 `a2aWireContentParts` 识别带 `metadata.toolplaneFileId`（或内联 `raw` Base64）的文件引用，再回退到纯文本 `.md` 与结构化 JSON（`part.data`）。单测夹具构造产物 `Part` 时应同时包含协议实际写出的 `data: { toolplaneFileId }` 与 `metadata: { toolplaneFileId }`，避免只写 `metadata` 而掩盖分支遮蔽。
+
+- **错误与原因（2026-12-02，线上 A2A 任务产物列表全显示为 `*.json`）**：[`makeTaskFilePart`](src/lib/a2a/files.ts) 与 [`task-files.ts`](src/lib/a2a/task-files.ts) 为兼容客户端读取，`toolplane-outputs` 里的每个文件分片会同时写入 `data: { toolplaneFileId }` 与 `metadata: { toolplaneFileId }`；但 [`a2aDeliverableParts`](src/lib/conversation/a2a-parts.ts) 在调用 `a2aWireContentParts` 之前先命中了 `if (part.data && typeof part.data === "object")`，导致所有 CSV/Markdown 等真实文件都被提前序列化成只含 `{"toolplaneFileId":"..."}` 的 `*.json`。
+- **下次怎么验证**：在 [`conversation-workflow-projection.test.ts`](tests/unit/conversation-workflow-projection.test.ts) 用同时含 `data: { toolplaneFileId }` 和 `metadata: { toolplaneFileId }` 的分片断言输出真实文件名、原始 MIME 类型与 `/api/v1/a2a/files/.../download` 地址且不含 `textContent`。
+- **约束层（结构）**：[`src/lib/conversation/a2a-parts.ts`](src/lib/conversation/a2a-parts.ts) 中 `a2aDeliverableParts` 先执行 `a2aWireContentParts` 文件解析，再处理文本与 JSON 数据。
+- **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
 
 ## 开发工具与验证
 
@@ -216,7 +234,8 @@
 - **频道回复复发（2026-11-17，用户报告 10030 Discord 会话）**：两次失败的 A2A 任务状态已记录 `PI_TASK_GENERATION_TIMEOUT`／`PI_TASK_MODEL_TIMEOUT`（主模型 HTTP 503 四次后由兜底模型执行约 50 次请求，30 分钟总时限到期），`runAgentChannelMessage` 的失败分支却只放行两个错误码，其余一律写成通用“本次执行未能完成”与 `AGENT_EXECUTION_FAILED`，频道和 Work 均看不到原因。旧集成测试直接把通用文案锁成契约。现复用 `describeRuntimeFailure`（与 UI 同一翻译逻辑）输出“错误码＋中文说明”，持久化真实错误码；频道后台不在 RSC 请求域内，`getTranslations` 报 Client Components 错误，须用 `createTranslator`。下次新增入口的失败分支时，用带固定码的失败任务断言用户可见回复含该码，并保留非白名单异常的通用文案。依据：`src/lib/agents/message-service.ts`、`tests/integration/agent-channels.test.ts`。
 - **同日按 Agent 配置任务时限**：任务时限不止一处。改大一个值时，还有三处独立上限会提前截断：本地授权的 `timeoutSeconds`/`expiresAt` 来自全局 `A2A_LIMITS.deadlineSeconds`；`store.ts` 又会对它取 `min`；沙箱回合固定 `TURN_TIMEOUT_MS=30min`；运行时令牌 TTL 也只有 55 分钟到 1 小时，所以 2 小时任务会在中途失去模型和 MCP 访问。现在 `taskTimeoutSeconds` 跟随修订固定，上限是 7 天（A2A 上下文保留期）。用户要求参考 OMP，不要卡死时长：长任务主要靠步数上限和模型流超时约束，不靠紧的总时钟。只有绑定任务的令牌放宽到这一上限，因为它在每个运行时路由上都由 `assertLocalRuntimeToken` 随租约撤销；远端 A2A 仍保留全局上限。下次改时限，要同时检查任务的 `deadlineAt`、沙箱回合超时和令牌 `exp` 三者都不早于目标时长；回归见 `agent-channels.test.ts` 的 pinned time limit 用例和 `agent-runtime-access.test.ts` 的 lease-bound 用例。频道失败回合也会保留失败前已生成的文本：Work 会话靠持久化部分（而非已隐藏的实时视图）显示过程。
 - **约束层（结构＋检查）**：broker 的成功、失败响应使用同一个允许字段投影，失败码由 `runtime-failure.ts` 按精确集合解析；回归经真实 broker 往返，不以直连宿主代替。
-- **确认日期**：2026-10-31（用户报告）；2026-11-05（用户报告）；2026-11-10（用户报告）；2026-11-14（真实 Work 验收）；2026-11-17（用户报告）。
+- **失败原因截断、Work 丢失原因与反馈未按子原因忽略（2026-12-02，10030 现场确认）**：10030 触发 `PI_MCP_TOOLS_UNAVAILABLE: MCP_AGENT_SANDBOX_UNSUPPORTED. Agent task execution failed.` 时暴露三处断层：`describeRuntimeFailure` 用 `split(/\s+/, 1)[0]` 未剥离 `worker.ts` 末尾句号，导致把 `MCP_AGENT_SANDBOX_UNSUPPORTED.` 吞成 `MCP_UNREACHABLE`；`coordinator.ts` 与 `workFailures` 只存主码 `PI_MCP_TOOLS_UNAVAILABLE` 而丢掉白名单子原因；`recordSystemFailureFeedback` 只看主码 `PI_MCP_TOOLS_UNAVAILABLE`（`report`），忽略了子原因 `MCP_AGENT_SANDBOX_UNSUPPORTED` 在 `FAILURE_CLASSIFICATION` 中的 `ignore` 策略。现已分别改为正则边界提取、Work 持久化白名单 `CODE: REASON` 并沿用 `describeRuntimeFailure` 翻译，以及 `shouldReportFailure(code, reason)` 同时检查子原因。约束层与守卫：`src/lib/agents/runtime-failure.ts`、`src/lib/work/failures.ts`、`src/lib/work/lifecycle.ts`、`src/lib/feedback/classification.ts`，由 `tests/unit/runtime-failure.test.ts` 与 `tests/unit/feedback.test.ts` 覆盖。
+- **确认日期**：2026-10-31（用户报告）；2026-11-05（用户报告）；2026-11-10（用户报告）；2026-11-14（真实 Work 验收）；2026-11-17（用户报告）；2026-12-02（10030 现场确认）。
 
 ### TP-L010：工具失败是工具结果，不是整轮失败
 
@@ -431,6 +450,7 @@
 - **创建就绪补充（2026-11-04，用户纠正）**：用户向已创建的 OMP Agent 只发“你好”，首轮沙箱仍在下载 276,244,656 字节二进制，文件写入持续约 539 秒。创建／发布必须在数据库事务外先完成固定运行时制品准备；聊天仅从已校验的服务端缓存本地分发，并在沙箱离线校验，不能把首次网络安装藏在“准备中”。失败回归检查 Agent、沙箱及 Deployment 未残留；验收须使用刚创建 Agent 自己的全新沙箱执行真实原生工具，再检查第二轮二进制未被重写，不能把已有 Agent 热会话或提示词中的哨兵文字当成功结果。依据：`src/lib/agents/omp-runtime.ts`、`scripts/omp-install.mjs`、`tests/integration/agents-mutations.test.ts`。
 - **Pi 冷安装补充（同日实测）**：不能用已有 SDK 的热沙箱证明离线安装正常。全新沙箱暴露合法主目录别名被缓存路径检查拒绝，以及 `FileHandle.createWriteStream({ autoClose: false })` 的流结束后 `FileHandle.close()` 未收尾；流改用显式 fd，主目录先取 canonical path。验收从固定镜像真实导出制品，在禁网、只读根容器完成离线安装并执行版本检查，再由新建 Pi Agent 实际完成首次和第二轮 `bash`，从原生 JSONL 核对成功的 toolResult。测量分开记录：本次 Pi 首轮准备 25.51 秒、热轮 1.35 秒，OMP 热轮 3.80 秒；不能把共享缓存就绪称为首轮无等待，或把供应商 503 算成本地安装耗时。依据：`src/lib/agents/pi-runtime.ts`、`scripts/pi-sdk-install.mjs`、真实 Work 与原生会话记录。
 - **2026-11-05 冷准备优化（用户再次反馈慢）**：固定 SDK 的 14,106 个文件、约 119 MB 在独立禁网容器中安装需 10.05 秒；逐文件流式复制再逐文件流式校验重复创建大量 stream。专用安装进程改用 256 KiB 复用缓冲区做文件复制与摘要，保留归档摘要、路径／链接验证及安装后完整校验，同一制品安装降到 3.22 秒。全新 Pi Agent 真实首轮准备 11.05 秒，闲置后会话重启 2.60 秒、紧接热轮 0.99 秒，三轮均有成功原生 bash 结果。下次须单独测量离线安装与端到端阶段；不能把安装提速比例当成整个首轮比例，也不能把仍需沙箱启动、资源加载和远程发现的首轮称为零准备。依据：`scripts/pi-sdk-install.mjs`、Work `cmw36flzj004h9mmqlccxj02j`。
+- **2026-12-03 首轮宿主冷启动（用户再次反馈 10030 首轮约 10 秒）**：上一轮优化未按阶段拆分首轮耗时。按 `data-work-timing` 阶段时间戳和 Docker events 拆分后，Work 预热已把沙箱接纳压到约 0.3 秒（未预热约 4 秒：卷初始化辅助容器 0.8 秒、gVisor 启动 0.6 秒、环境同步和 DNS 探测 0.9 秒），剩余主耗时在 Pi 宿主冷启动：同一沙箱杀掉驻留宿主后，准备完成到 `model_request` 从 0.66 秒升到 4.19 秒；其中 gVisor 内导入 SDK 1,715 个模块需 2.0–2.9 秒（runc 0.85 秒），5,149 次模块解析占约 1.6 秒，Node 编译缓存无效。改为 Work 预热沙箱就绪后启动 standby broker，预先导入 SDK，首轮 job 再把该进程交接为宿主；真实 gVisor 回放中，冷启动到 `model_request` 为 2.5–3.0 秒，standby 提前 6 秒就绪时为 0.61 秒，只提前 1 秒时为 1.92 秒。约束层：结构（standby 只接受同一 broker 摘要和同 statePath 的首个 job，cwd、node 参数不一致时回退普通启动）＋检查 [`native-runtime-session.test.ts`](tests/integration/native-runtime-session.test.ts) 的 standby 用例。下次性能问题先取阶段时间戳和容器事件，再选优化点；模型首字延迟（本次 2–4 秒）属于供应商，不计入本地准备。依据：`scripts/native-runtime-session.mjs`、`src/lib/agents/sandbox-runtime/pi-exec.ts`、`src/app/api/v1/work-sessions/prewarm/route.ts`。
 
 ### TP-L030：CI 提速要减少默认工作，不只缩短超时
 

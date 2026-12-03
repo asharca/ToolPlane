@@ -6,7 +6,11 @@ import {
   assertRuntimeOwner,
   runtimeAbortSignal,
 } from "@/lib/runtime/ownership-state";
-import { liveMcpRuntimeSnapshot, livePort } from "./supervisor";
+import {
+  liveMcpRuntimeSnapshot,
+  livePort,
+  liveSandboxInternalToken,
+} from "./supervisor";
 import { checkedOAuthBridge } from "@/lib/remote-mcp/oauth/live";
 import {
   parseMcpToolCatalogResult,
@@ -66,6 +70,8 @@ export type McpRpcOptions = {
    * uses MCP as transport. Logged as `mcp.internal` and listed under its own log tab.
    */
   internal?: boolean;
+  /** Per-call sandbox environment variables forwarded with internal token auth. */
+  extraSandboxEnv?: Record<string, string>;
 };
 
 export type McpToolCatalogOptions = McpRpcOptions & {
@@ -211,10 +217,14 @@ async function mcpRpcAtPort(
   params?: Record<string, unknown>,
   timeoutMs = 30000,
   options: McpRpcOptions = {},
+  internalToken?: string | null,
 ): Promise<Record<string, unknown> | null> {
   assertRuntimeOwner();
   const actorId = await sessionActorId();
   const caller = actorId ? { actorId } : {};
+  const extraSecrets = Object.values(options.extraSandboxEnv ?? {}).filter(
+    Boolean,
+  );
   const start = performance.now();
   let httpStatus: number | undefined;
   const request = {
@@ -258,9 +268,22 @@ async function mcpRpcAtPort(
       json = { result: reply.result };
       httpStatus = 200;
     } else {
+      const hasExtraEnv =
+        options.extraSandboxEnv &&
+        Object.keys(options.extraSandboxEnv).length > 0;
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      };
+      if (hasExtraEnv && internalToken) {
+        headers["x-toolplane-internal-token"] = internalToken;
+        headers["x-toolplane-sandbox-env"] = Buffer.from(
+          JSON.stringify(options.extraSandboxEnv),
+          "utf8",
+        ).toString("base64");
+      }
       const res = await fetch(`http://127.0.0.1:${port}/`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body,
         signal,
         cache: "no-store",
@@ -289,6 +312,7 @@ async function mcpRpcAtPort(
       httpStatus,
       outcome: json?.result?.isError === true ? "error" : "success",
       durationMs: Math.round(performance.now() - start),
+      ...(extraSecrets.length ? { secrets: extraSecrets } : {}),
       detail: { request, response },
     });
     return json?.result ?? null;
@@ -302,6 +326,7 @@ async function mcpRpcAtPort(
       httpStatus,
       error,
       durationMs: Math.round(performance.now() - start),
+      ...(extraSecrets.length ? { secrets: extraSecrets } : {}),
       detail: { request, response },
     });
     if (error instanceof McpPayloadTooLargeError) throw error;
@@ -368,16 +393,36 @@ export async function mcpRpc(
 ): Promise<Record<string, unknown> | null> {
   const oauth = await assertCurrentRemoteTransport(deploymentId, true);
   const port = oauth?.port ?? livePort(deploymentId);
+  const hasExtraEnv =
+    options.extraSandboxEnv !== undefined &&
+    Object.keys(options.extraSandboxEnv).length > 0;
+  const extraSecrets = Object.values(options.extraSandboxEnv ?? {}).filter(
+    Boolean,
+  );
+  const internalToken = hasExtraEnv
+    ? liveSandboxInternalToken(deploymentId)
+    : null;
+  if (hasExtraEnv && !internalToken) return null;
+  const existingSecrets =
+    oauth?.redactionValues ??
+    liveMcpRuntimeSnapshot(deploymentId)?.redactionValues ??
+    [];
   return withLogContext(
     {
       deploymentId,
       callId: getLogContext()?.callId ?? randomUUID(),
-      secrets:
-        oauth?.redactionValues ??
-        liveMcpRuntimeSnapshot(deploymentId)?.redactionValues,
+      secrets: [...existingSecrets, ...extraSecrets],
     },
     async () => {
-      if (port) return mcpRpcAtPort(port, method, params, timeoutMs, options);
+      if (port)
+        return mcpRpcAtPort(
+          port,
+          method,
+          params,
+          timeoutMs,
+          options,
+          internalToken,
+        );
       const actorId = await sessionActorId();
       await recordEvent({
         ...(actorId ? { actorId } : {}),

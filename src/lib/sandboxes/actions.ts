@@ -1342,6 +1342,7 @@ export async function deleteSandboxAction(
           data: { status: "deleting" },
         });
         if (sandbox.kind === "docker") {
+          await stopAgentSandboxSessionMcp(sandbox.id, ctx.ws.id);
           for (const snapshot of sandbox.snapshots) {
             await removeDockerVolumeStrict(snapshot.volumeName);
           }

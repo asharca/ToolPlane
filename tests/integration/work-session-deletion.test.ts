@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { AsyncResource } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
@@ -15,7 +16,10 @@ import {
 import { DELETE } from "@/app/api/v1/work-sessions/[workSessionId]/route";
 import { db } from "@/lib/db";
 import { listWorkSessions } from "@/lib/work/sessions";
-import { withAgentExecutionLease } from "@/lib/agents/agent-execution-gate";
+import {
+  withAgentExecutionLease,
+  withAgentMaintenanceLease,
+} from "@/lib/agents/agent-execution-gate";
 import { agentSessionWorkspaceRoot } from "@/lib/agents/session-paths";
 import { beginAgentConversationSandboxAccess } from "@/lib/sandboxes/activity";
 import {
@@ -322,6 +326,7 @@ describe.sequential("Work conversation deletion", () => {
       const response = await remove(target.id);
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
+        code: "work_active",
         error: expect.any(String),
       });
       expect(
@@ -335,21 +340,61 @@ describe.sequential("Work conversation deletion", () => {
     },
   );
 
-  it("rejects deletion while an Agent execution lease is active", async () => {
+  it("allows deleting an idle conversation while a sibling conversation runs, while blocking same-session or whole-agent conflicts", async () => {
     const target = await workFixture();
+    const sibling = await workFixture();
+    const live = await workFixture();
+
     await withAgentExecutionLease(
-      { agentId, sessionId: "live-delete-conflict" },
+      { agentId, sessionId: live.conversationId },
       async () => {
-        const response = await remove(target.id);
-        expect(response.status).toBe(409);
-        expect(await response.json()).toMatchObject({
+        const busyResponse = await remove(live.id);
+        expect(busyResponse.status).toBe(409);
+        const busyBody = await busyResponse.json();
+        expect(busyBody).toMatchObject({
+          code: "conversation_busy",
           error: expect.any(String),
         });
+        expect(busyBody.error).not.toContain("Agent execution capacity");
+
+        expect((await remove(target.id)).status).toBe(204);
       },
     );
+
     expect(
       await db.conversation.findUnique({
         where: { id: target.conversationId },
+      }),
+    ).toBeNull();
+    expect(
+      await db.conversation.findUnique({
+        where: { id: sibling.conversationId },
+      }),
+    ).not.toBeNull();
+    expect(
+      await db.conversation.findUnique({
+        where: { id: live.conversationId },
+      }),
+    ).not.toBeNull();
+
+    const requester = new AsyncResource("whole-agent-maintenance-conflict");
+    try {
+      await withAgentMaintenanceLease(agentId, () =>
+        requester.runInAsyncScope(async () => {
+          const response = await remove(sibling.id);
+          expect(response.status).toBe(409);
+          expect(await response.json()).toMatchObject({
+            code: "conversation_busy",
+            error: expect.any(String),
+          });
+        }),
+      );
+    } finally {
+      requester.emitDestroy();
+    }
+    expect(
+      await db.conversation.findUnique({
+        where: { id: sibling.conversationId },
       }),
     ).not.toBeNull();
   });
@@ -362,6 +407,7 @@ describe.sequential("Work conversation deletion", () => {
       const response = await remove(target.id);
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
+        code: "sandbox_access_active",
         error: expect.any(String),
       });
       expect(

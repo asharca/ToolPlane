@@ -19,6 +19,7 @@ import {
   killProcess,
   liveStatus,
   startProcess,
+  stopProcess,
 } from "@/lib/process/supervisor";
 import { resolveSpawnSpec } from "@/lib/process/spawn-spec";
 import { enqueueSandboxOperation } from "@/lib/sandboxes/lifecycle";
@@ -27,9 +28,11 @@ import {
   initializeDockerSessionWorkspace,
   createDockerVolume,
   digestDockerVolume,
+  listDockerSandboxSessionMcpContainers,
   capturePiSessionState,
   restorePiSessionState,
   removeDockerSandboxRuntimeStrict,
+  removeDockerSandboxSessionMcpContainers,
   removeDockerVolumeStrict,
   sandboxVolumeName,
   stopDockerSandboxContainer,
@@ -38,6 +41,7 @@ import {
   AgentExecutionBusyError,
   withAgentExecutionLease,
   withAgentMaintenanceLease,
+  withAgentSessionMaintenanceLease,
 } from "./agent-execution-gate";
 import { sandboxExecutionBusy } from "./sandbox-execution-gate";
 import { requireAgentRevision } from "./revisions";
@@ -53,6 +57,22 @@ import { materializeConversationAttachments } from "@/lib/attachments/work";
 import { sandboxRuntimeStateRoot } from "./sandbox-runtime";
 import { logSystemEvent } from "@/lib/observability/system";
 import { conversationEntryFilter, entryConversationIds } from "./entry-kinds";
+
+export type ConversationSandboxBusyCode =
+  | "sandbox_access_active"
+  | "sandbox_terminal_active"
+  | "sandbox_work_active"
+  | "workspace_deleting";
+
+export class ConversationSandboxBusyError extends Error {
+  constructor(
+    readonly code: ConversationSandboxBusyCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ConversationSandboxBusyError";
+  }
+}
 
 export type AgentConversationSandboxInput = {
   workspaceId: string;
@@ -252,6 +272,84 @@ export async function ensureAgentConversationSandbox(
       conversationId: initial.conversation?.id,
       agentRevisionId: revision.id,
     });
+  const existingSandbox = initial.sandbox;
+  const initialConfig =
+    existingSandbox?.config &&
+    typeof existingSandbox.config === "object" &&
+    !Array.isArray(existingSandbox.config)
+      ? (existingSandbox.config as Record<string, unknown>)
+      : null;
+  if (
+    existingSandbox &&
+    [initial.conversation, initial.context].every(
+      (owner) =>
+        !owner ||
+        (owner.agentRevisionId === revision.id &&
+          !owner.legacyRevisionUnresolved),
+    ) &&
+    initialConfig?.scope === "session" &&
+    initialConfig.readOnly !== true &&
+    initialConfig.migrationArchive !== true &&
+    initialConfig.agentRevisionId === revision.id &&
+    !(
+      initial.conversation &&
+      Array.isArray(initialConfig.pendingWorkspaceDeletes) &&
+      initialConfig.pendingWorkspaceDeletes.includes(initial.conversation.id)
+    ) &&
+    existingSandbox.deployment.status === "running" &&
+    liveStatus(existingSandbox.deploymentId) === "running" &&
+    !frozenSandboxes.has(existingSandbox.id)
+  ) {
+    const targetSandbox = existingSandbox;
+    const release = beginAgentConversationSandboxAccess(targetSandbox.id);
+    try {
+      await Promise.all([
+        assertDockerVolumeExists(sandboxVolumeName(targetSandbox.id)),
+        authorize(),
+      ]);
+      const needsOwnerBind =
+        (initial.conversation &&
+          initial.conversation.sandboxId !== targetSandbox.id) ||
+        (initial.context && initial.context.sandboxId !== targetSandbox.id);
+      if (needsOwnerBind) {
+        await db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${input.workspaceId} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "Agent" WHERE id = ${input.agentId} AND "workspaceId" = ${input.workspaceId} FOR UPDATE`;
+          const latest = await binding(tx, input);
+          for (const owner of [latest.conversation, latest.context]) {
+            if (
+              owner &&
+              (owner.agentRevisionId !== revision.id ||
+                owner.legacyRevisionUnresolved)
+            )
+              throw new Error("Session revision changed.");
+          }
+          if (latest.sandbox?.id !== targetSandbox.id)
+            throw new Error("Conversation/context sandbox mappings changed.");
+          if (latest.conversation && !latest.conversation.sandboxId)
+            await tx.conversation.update({
+              where: { id: latest.conversation.id },
+              data: { sandboxId: targetSandbox.id },
+            });
+          if (latest.context && !latest.context.sandboxId)
+            await tx.a2AContext.update({
+              where: { id: latest.context.id },
+              data: { sandboxId: targetSandbox.id },
+            });
+          if (latest.context && !latest.context.sandboxId)
+            await tx.piSessionPackageSet.updateMany({
+              where: { contextId: latest.context.id },
+              data: { sandboxId: targetSandbox.id },
+            });
+        }, SANDBOX_BIND_TX_OPTIONS);
+      }
+      input.signal?.throwIfAborted();
+      if (liveStatus(targetSandbox.deploymentId) === "running")
+        return mapping(input, initial, targetSandbox);
+    } finally {
+      release();
+    }
+  }
   await authorize();
   const allocated = await db.$transaction(async (tx) => {
     // Workspace-first lock order shared with task, Work and package writes.
@@ -699,7 +797,7 @@ export async function stopAgentSandboxSessionMcp(
     }),
   ]);
   for (const session of conversations) {
-    if (session.agentRevisionId)
+    if (session.agentRevisionId && !session.legacyRevisionUnresolved)
       await stopSessionMcp({
         workspaceId,
         agentId: session.agentId,
@@ -708,13 +806,24 @@ export async function stopAgentSandboxSessionMcp(
       });
   }
   for (const session of contexts) {
-    if (session.agentRevisionId && session.agentId)
+    if (
+      session.agentRevisionId &&
+      session.agentId &&
+      !session.legacyRevisionUnresolved
+    )
       await stopSessionMcp({
         workspaceId: session.workspaceId,
         agentId: session.agentId,
         agentRevisionId: session.agentRevisionId,
         a2aContextId: session.id,
       });
+  }
+  const attached = await listDockerSandboxSessionMcpContainers(sandboxId);
+  if (attached.length > 0) {
+    for (const container of attached) {
+      if (container.processId) await stopProcess(container.processId);
+    }
+    await removeDockerSandboxSessionMcpContainers(sandboxId);
   }
 }
 
@@ -747,14 +856,16 @@ async function removeManagedSandbox(
       const config = managed(sandbox.config);
       if (!config) throw new Error("Not a managed conversation sandbox.");
       if (accesses.get(sandbox.id)?.active)
-        throw new Error(
+        throw new ConversationSandboxBusyError(
+          "sandbox_access_active",
           "Conversation sandbox has active file or terminal access.",
         );
       if (
         sandbox.workSessions.length ||
         sandbox.a2aContexts.some((context) => context.tasks.length)
       )
-        throw new Error(
+        throw new ConversationSandboxBusyError(
+          "sandbox_work_active",
           "Conversation sandbox still has queued or active work; cancel it before deletion.",
         );
       const reclaim = options.reclaimBefore !== undefined;
@@ -780,7 +891,10 @@ async function removeManagedSandbox(
             await recordSandboxActivity(sandboxId);
             return true;
           }
-          throw new Error("Conversation sandbox has active terminal sessions.");
+          throw new ConversationSandboxBusyError(
+            "sandbox_terminal_active",
+            "Conversation sandbox has active terminal sessions.",
+          );
         }
       }
       if (reclaim && !continuing) {
@@ -901,7 +1015,11 @@ async function removeManagedSandbox(
       return true;
     },
   );
-  if (!result) throw new Error("Workspace is being deleted.");
+  if (!result)
+    throw new ConversationSandboxBusyError(
+      "workspace_deleting",
+      "Workspace is being deleted.",
+    );
 }
 
 export async function deleteAgentConversationSandboxes(
@@ -909,7 +1027,15 @@ export async function deleteAgentConversationSandboxes(
   afterCleanup?: () => Promise<void>,
 ): Promise<void> {
   assertRuntimeOwner();
-  await withAgentMaintenanceLease(input.agentId, () =>
+  const runScoped = <T>(fn: () => Promise<T>) =>
+    input.conversationId
+      ? withAgentSessionMaintenanceLease(
+          input.agentId,
+          input.conversationId,
+          fn,
+        )
+      : withAgentMaintenanceLease(input.agentId, fn);
+  await runScoped(() =>
     trackRuntimeOperation(async () => {
       if (input.conversationId) {
         const found = await binding(db, {
@@ -1033,7 +1159,7 @@ export async function deleteAgentContextSandbox(input: {
     select: { id: true },
   });
   if (owned)
-    await withAgentMaintenanceLease(input.agentId, () =>
+    await withAgentSessionMaintenanceLease(input.agentId, context.id, () =>
       removeManagedSandbox(owned.id, input.workspaceId),
     );
 }
@@ -1155,28 +1281,32 @@ export async function stopIdleAgentConversationSandboxes(): Promise<void> {
       config.ownerKind === "conversation"
     ) {
       const conversationId = config.ownerId;
-      await withAgentMaintenanceLease(config.agentId, async () => {
-        const work = await db.workSession.findFirst({
-          where: {
-            workspaceId: sandbox.workspaceId,
-            agentId: config.agentId,
-            conversationId,
-          },
-          select: { id: true },
-        });
-        if (work) {
-          // Work deletion calls back into this lifecycle module to remove the volume.
-          // Load the Work cleanup path only when recovering its durable delete intent.
-          const { deleteWorkSession } = await import("@/lib/work/sessions");
-          await deleteWorkSession(sandbox.workspaceId, work.id);
-        } else {
-          await deleteAgentConversationSandboxes({
-            workspaceId: sandbox.workspaceId,
-            agentId: config.agentId,
-            conversationId,
+      await withAgentSessionMaintenanceLease(
+        config.agentId,
+        conversationId,
+        async () => {
+          const work = await db.workSession.findFirst({
+            where: {
+              workspaceId: sandbox.workspaceId,
+              agentId: config.agentId,
+              conversationId,
+            },
+            select: { id: true },
           });
-        }
-      }).catch((error) => {
+          if (work) {
+            // Work deletion calls back into this lifecycle module to remove the volume.
+            // Load the Work cleanup path only when recovering its durable delete intent.
+            const { deleteWorkSession } = await import("@/lib/work/sessions");
+            await deleteWorkSession(sandbox.workspaceId, work.id);
+          } else {
+            await deleteAgentConversationSandboxes({
+              workspaceId: sandbox.workspaceId,
+              agentId: config.agentId,
+              conversationId,
+            });
+          }
+        },
+      ).catch((error) => {
         if (!(error instanceof AgentExecutionBusyError))
           logSystemEvent("maintenance.sandboxes.delete_failed", {
             domain: "runtime",

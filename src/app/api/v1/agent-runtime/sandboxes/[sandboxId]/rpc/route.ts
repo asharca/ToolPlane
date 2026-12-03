@@ -6,6 +6,7 @@ import {
   agentRuntimeTokenFromRequest,
   bindRuntimeLogContext,
 } from "@/lib/agents/runtime-access";
+import { resolveAgentEnvironmentCredentials } from "@/lib/agents/environment-credentials";
 import { resolveAgentRuntimeGrant } from "@/lib/agents/runtime-grant";
 import { parseJson } from "@/lib/agents/public-api/body";
 import {
@@ -99,6 +100,7 @@ export const POST = withRequestLogging(
           select: {
             id: true,
             kind: true,
+            config: true,
             workspaceId: true,
             deploymentId: true,
             deployment: {
@@ -135,6 +137,10 @@ export const POST = withRequestLogging(
       .safeParse(body.params);
     if (!call.success)
       return rpcError(id, 400, -32602, "Invalid tool parameters");
+    const injectComputerCredentials =
+      sandbox.kind === "vm" &&
+      grant.computerSandboxId === sandboxId &&
+      (call.data.name === "shell_exec" || call.data.name === "process_exec");
     const result = await callSandboxTool(
       sandbox,
       allowed,
@@ -146,6 +152,27 @@ export const POST = withRequestLogging(
             sandboxId
           ]?.some((name) => name === call.data.name),
         ),
+      injectComputerCredentials
+        ? async () => {
+            const latest = await resolveAgentRuntimeGrant(token);
+            if (
+              latest?.computerSandboxId !== sandboxId ||
+              !latest.externalSandboxTools[sandboxId]?.some(
+                (name) => name === call.data.name,
+              )
+            ) {
+              throw new Error("MCP_GRANT_REVOKED");
+            }
+            return resolveAgentEnvironmentCredentials({
+              workspaceId: token.workspaceId,
+              agentId: token.agentId,
+              agentRevisionId: token.agentRevisionId,
+              conversationId: token.conversationId,
+              contextId: token.a2aContextId,
+              target: "computer",
+            });
+          }
+        : undefined,
     );
     return NextResponse.json({ jsonrpc: "2.0", id, result });
   },

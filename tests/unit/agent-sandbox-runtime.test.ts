@@ -1,6 +1,7 @@
 import { assertDefined } from "../assert-defined";
 import { describe, expect, it } from "vitest";
 import {
+  mkdir,
   mkdtemp,
   writeFile,
   readFile,
@@ -257,6 +258,62 @@ describe("sandbox Agent runtime helpers", () => {
       await expect(stat(join(skillRoot, "new"))).rejects.toMatchObject({
         code: "ENOENT",
       });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies read-only LSP mount entrypoints and rejects missing or escaping paths", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "sandbox-lsp-mount-")),
+    );
+    const lspDir = join(root, "lsp");
+    const tsCli = join(
+      lspDir,
+      "node_modules",
+      "typescript-language-server",
+      "lib",
+      "cli.mjs",
+    );
+    const pyrightEntry = join(
+      lspDir,
+      "node_modules",
+      "pyright",
+      "langserver.index.js",
+    );
+    const outside = join(root, "outside.js");
+    const run = () =>
+      spawnSync(process.execPath, ["-e", SANDBOX_TURN_PREPARER], {
+        input: JSON.stringify({
+          files: [],
+          lspMountDirectory: lspDir,
+        }),
+        encoding: "utf8",
+      });
+    try {
+      await mkdir(
+        join(lspDir, "node_modules", "typescript-language-server", "lib"),
+        {
+          recursive: true,
+        },
+      );
+      await mkdir(join(lspDir, "node_modules", "pyright"), { recursive: true });
+      await writeFile(join(lspDir, ".artifact.json"), "{}");
+      await writeFile(tsCli, "");
+      await writeFile(pyrightEntry, "");
+      const ok = run();
+      expect(ok.status, ok.stderr).toBe(0);
+
+      await rm(pyrightEntry);
+      await writeFile(outside, "");
+      await symlink(outside, pyrightEntry);
+      const escaped = run();
+      expect(escaped.status).not.toBe(0);
+      expect(escaped.stderr).toContain("PI_LSP_ARTIFACT_INVALID");
+
+      await rm(pyrightEntry);
+      const missing = run();
+      expect(missing.status).not.toBe(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

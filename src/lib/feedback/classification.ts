@@ -147,3 +147,18 @@ export function shouldReportFailureCode(code: string): boolean {
     FAILURE_CLASSIFICATION[code as AllFailureCode] === "report"
   );
 }
+
+export function shouldReportFailure(
+  code: string,
+  reason?: string | null,
+): boolean {
+  if (!shouldReportFailureCode(code)) return false;
+  if (
+    reason &&
+    Object.hasOwn(FAILURE_CLASSIFICATION, reason) &&
+    FAILURE_CLASSIFICATION[reason as AllFailureCode] === "ignore"
+  ) {
+    return false;
+  }
+  return true;
+}

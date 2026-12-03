@@ -92,7 +92,6 @@ export default async function AgentDetailPage({
     installs,
     catalog,
     pluginDeployments,
-    current,
     externalLinks,
     agentQuota,
     computer,
@@ -102,18 +101,10 @@ export default async function AgentDetailPage({
     listProviders(ws.id),
     listAgentDeploymentOptions(ws.id, toolTimeouts),
     listAgentSkillOptions(ws.id, selectedSkills),
-    listSandboxes(ws.id),
+    listSandboxes(ws.id, { excludeSessionSandboxes: true }),
     listPlugins(ws, { installedOnly: true }),
     listPlugins(ws),
     listPluginBindingDeployments(ws.id),
-    db.agent.findFirst({
-      where: { id: agentId, workspaceId: ws.id },
-      select: {
-        currentRevisionVersion: true,
-        advisor: true,
-        computerSandboxId: true,
-      },
-    }),
     db.agentExternalSandbox.findMany({
       where: { agentId, agent: { workspaceId: ws.id } },
       select: { sandboxId: true, access: true },
@@ -126,10 +117,10 @@ export default async function AgentDetailPage({
     (link) => link.isDefault,
   )?.sandboxId;
   const ownSandbox = sandboxes.find((sandbox) => sandbox.id === ownSandboxId);
-  const revision = current?.currentRevisionVersion
+  const revision = agent.currentRevisionVersion
     ? await db.agentRevision.findUnique({
         where: {
-          agentId_version: { agentId, version: current.currentRevisionVersion },
+          agentId_version: { agentId, version: agent.currentRevisionVersion },
         },
         select: { id: true, version: true, config: true },
       })
@@ -138,7 +129,7 @@ export default async function AgentDetailPage({
     ? { ...revision, config: AgentRevisionConfigSchema.parse(revision.config) }
     : null;
   const advisor =
-    current?.advisor == null ? null : AgentAdvisorSchema.parse(current.advisor);
+    agent.advisor == null ? null : AgentAdvisorSchema.parse(agent.advisor);
   const settingsTargets: readonly AgentSettingsTarget[] = [
     "general",
     "instructions",
@@ -218,6 +209,7 @@ export default async function AgentDetailPage({
           skills,
           publishedRevision,
           canManageCredentials: ws.ownerId === user.id,
+          canManageAgents: ws.permissions.includes("agents"),
           canApprovePluginSync: ws.permissions.includes("plugins"),
           piPackages: buildAgentPluginOptions(installs.items, agent),
           pluginCatalog: buildAgentPluginCatalog(
@@ -245,7 +237,7 @@ export default async function AgentDetailPage({
           externalSandboxes: sandboxes
             .filter(
               (sandbox) =>
-                sandbox.id !== current?.computerSandboxId &&
+                sandbox.id !== agent.computerSandboxId &&
                 isExternalSandboxCandidate({
                   kind: sandbox.kind,
                   config: sandbox.config,

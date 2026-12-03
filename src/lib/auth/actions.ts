@@ -18,6 +18,7 @@ import { createSession, clearSession } from "./session";
 import { createApiToken, revokeApiToken } from "./tokens";
 import { safeRelativePath } from "./safe-redirect";
 import { reconcileAdminRole } from "./admin";
+import { isPasswordLoginAllowed } from "./oidc-settings";
 import { normalizeTimeZone } from "@/lib/timezone";
 import { requestPasswordReset, resetPasswordWithToken } from "./password-reset";
 import { allowPasswordResetRequest } from "./request-rate-limit";
@@ -49,6 +50,9 @@ export async function signupAction(
   formData: FormData,
 ): Promise<AuthState> {
   const t = await getTranslations("auth");
+  if (!(await isPasswordLoginAllowed())) {
+    return { error: t("passwordLoginDisabled") };
+  }
   const email = normalizedEmail(formData);
   const password = boundedText(formData, "password", PASSWORD_MAX_LENGTH);
   const rawName = boundedText(formData, "name", NAME_MAX_LENGTH);
@@ -90,6 +94,13 @@ export async function loginAction(
   formData: FormData,
 ): Promise<AuthState> {
   const t = await getTranslations("auth");
+  if (!(await isPasswordLoginAllowed())) {
+    logSystemEvent("auth.login", {
+      outcome: "denied",
+      errorCode: "PASSWORD_LOGIN_DISABLED",
+    });
+    return { error: t("passwordLoginDisabled") };
+  }
   const email = normalizedEmail(formData);
   const password = boundedText(formData, "password", PASSWORD_MAX_LENGTH);
   const detectedTimeZone = normalizeTimeZone(formData.get("detectedTimeZone"));
@@ -186,6 +197,9 @@ export async function resetPasswordAction(
   formData: FormData,
 ): Promise<AuthState> {
   const t = await getTranslations("auth");
+  if (!(await isPasswordLoginAllowed())) {
+    return { error: t("passwordLoginDisabled") };
+  }
   const token = boundedText(formData, "token", RESET_TOKEN_MAX_LENGTH) ?? "";
   const password = boundedText(formData, "password", PASSWORD_MAX_LENGTH);
   const confirmation = boundedText(
@@ -252,7 +266,13 @@ export async function changePasswordAction(
     where: { id: userId },
     select: { id: true, passwordHash: true },
   });
-  if (!user || !(await verifyPassword(currentPassword, user.passwordHash))) {
+  if (!user) {
+    return { error: t("currentPasswordInvalid") };
+  }
+  if (!user.passwordHash) {
+    return { error: t("oidcNoLocalPassword") };
+  }
+  if (!(await verifyPassword(currentPassword, user.passwordHash))) {
     return { error: t("currentPasswordInvalid") };
   }
   if (await verifyPassword(newPassword, user.passwordHash)) {

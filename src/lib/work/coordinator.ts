@@ -16,7 +16,11 @@ import { persistAgentPromptInvocation } from "@/lib/agents/prompt-invocation";
 import type { SandboxRuntimeActivity } from "@/lib/agents/sandbox-runtime";
 import type { AgentExecutionStage } from "@/lib/agents/execution-stages";
 import { taskRuntimeFailure } from "@/lib/agents/runtime-failure";
-import { workFailures, type WorkFailureCode } from "./failures";
+import {
+  formatWorkFailure,
+  workFailures,
+  type WorkFailureValue,
+} from "./failures";
 import { updateWorkSessionStatus } from "./lifecycle";
 import { finalizeWorkSessionCancellation } from "./sessions";
 import {
@@ -669,7 +673,7 @@ async function executeWork(workSessionId: string) {
           },
         ];
   };
-  let failureCode: WorkFailureCode = "WORK_EXECUTION_FAILED";
+  let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
   try {
     const stillRunning = await db.workSession.count({
       where: { id: work.id, status: "running" },
@@ -838,8 +842,13 @@ async function executeWork(workSessionId: string) {
               invocation,
             }),
         });
-        const runtimeCode = taskRuntimeFailure(result.task)?.code;
-        if (workFailures.is(runtimeCode)) failureCode = runtimeCode;
+        const runtimeFailure = taskRuntimeFailure(result.task);
+        if (runtimeFailure && workFailures.is(runtimeFailure.code)) {
+          failureCode = formatWorkFailure({
+            code: runtimeFailure.code,
+            reason: runtimeFailure.reason,
+          });
+        }
         response = agentEntryResult(result.task, result.path);
         replyFiles = await captureReplyArtifacts({
           workspaceId: work.workspaceId,

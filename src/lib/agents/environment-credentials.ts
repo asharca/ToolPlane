@@ -6,6 +6,7 @@ import { encryptSecretText, decryptSecretText } from "@/lib/security/secrets";
 import { AgentRevisionError, requireAgentRevision } from "./revisions";
 import { writeAudit } from "@/lib/observability/audit";
 import { isValidBaseEnvironmentName } from "@/lib/plugins/env-schema";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 
 export function assertAgentCredentialName(name: string) {
   if (!isValidBaseEnvironmentName(name)) {
@@ -152,7 +153,51 @@ export type AgentEnvironmentCredentialContext = {
   agentRevisionId: string;
   conversationId?: string;
   contextId?: string;
+  target?: "sandbox" | "computer";
 };
+
+async function decryptReferencedCredentials(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  agentId: string,
+  references: readonly { name: string; credentialId: string }[],
+): Promise<Record<string, string>> {
+  if (!references.length) return {};
+  // Never select all workspace credentials, even temporarily.
+  const rows = await tx.agentEnvironmentCredential.findMany({
+    where: {
+      id: { in: references.map((ref) => ref.credentialId) },
+      workspaceId,
+      agentId,
+      revokedAt: null,
+    },
+    select: { id: true, name: true, encryptedValue: true },
+  });
+  if (rows.length !== references.length)
+    throw new AgentRevisionError("AGENT_CREDENTIAL_REVOKED");
+  const values: Record<string, string> = {};
+  for (const row of rows) {
+    const payload: unknown = JSON.parse(decryptSecretText(row.encryptedValue));
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !("id" in payload) ||
+      payload.id !== row.id ||
+      !("workspaceId" in payload) ||
+      payload.workspaceId !== workspaceId ||
+      !("agentId" in payload) ||
+      payload.agentId !== agentId ||
+      !("name" in payload) ||
+      payload.name !== row.name ||
+      !("value" in payload) ||
+      typeof payload.value !== "string"
+    ) {
+      throw new AgentRevisionError("AGENT_CREDENTIAL_INVALID");
+    }
+    values[row.name] = payload.value;
+  }
+  return values;
+}
 
 /** Only a persisted, resolved session may decrypt its exact pinned reference allowlist. */
 export async function resolveAgentEnvironmentCredentials(
@@ -202,42 +247,72 @@ export async function resolveAgentEnvironmentCredentials(
       context.agentId,
       references,
     );
-    if (!references.length) return {};
-    // Never select all workspace credentials, even temporarily.
-    const rows = await tx.agentEnvironmentCredential.findMany({
-      where: {
-        id: { in: references.map((ref) => ref.credentialId) },
-        workspaceId: context.workspaceId,
-        agentId: context.agentId,
-        revokedAt: null,
-      },
-      select: { id: true, name: true, encryptedValue: true },
-    });
-    if (rows.length !== references.length)
-      throw new AgentRevisionError("AGENT_CREDENTIAL_REVOKED");
-    const values: Record<string, string> = {};
-    for (const row of rows) {
-      const payload: unknown = JSON.parse(
-        decryptSecretText(row.encryptedValue),
-      );
-      if (
-        !payload ||
-        typeof payload !== "object" ||
-        !("id" in payload) ||
-        payload.id !== row.id ||
-        !("workspaceId" in payload) ||
-        payload.workspaceId !== context.workspaceId ||
-        !("agentId" in payload) ||
-        payload.agentId !== context.agentId ||
-        !("name" in payload) ||
-        payload.name !== row.name ||
-        !("value" in payload) ||
-        typeof payload.value !== "string"
-      ) {
-        throw new AgentRevisionError("AGENT_CREDENTIAL_INVALID");
-      }
-      values[row.name] = payload.value;
-    }
-    return values;
+    const selected =
+      context.target === "computer"
+        ? references.filter((ref) => ref.injectIntoComputer === true)
+        : references;
+    return decryptReferencedCredentials(
+      tx,
+      context.workspaceId,
+      context.agentId,
+      selected,
+    );
   });
+}
+
+/**
+ * Resolves opted-in Agent credentials for the owner/admin interactive Web Terminal
+ * of an enabled dedicated computer; returns {} for members, disabled computers,
+ * or invalid/revoked credentials so the terminal fails closed.
+ */
+export async function resolveDedicatedComputerTerminalCredentials(input: {
+  workspaceId: string;
+  sandboxId: string;
+  actorUserId: string;
+}): Promise<Record<string, string>> {
+  const scope = await resolveWorkspaceScope(
+    { id: input.workspaceId },
+    input.actorUserId,
+    "resources",
+  );
+  if (!scope || scope.role === "member") return {};
+  try {
+    return await db.$transaction(async (tx) => {
+      const agent = await tx.agent.findFirst({
+        where: {
+          workspaceId: input.workspaceId,
+          computerSandboxId: input.sandboxId,
+          retiredAt: null,
+          runtimeKind: "pi-sdk",
+          currentRevisionVersion: { gt: 0 },
+          externalSandboxes: {
+            some: { sandboxId: input.sandboxId, access: "full" },
+          },
+        },
+        select: { id: true },
+      });
+      if (!agent) return {};
+      const revision = await requireAgentRevision(tx, agent.id);
+      const references =
+        revision.config.environment.credentialReferences.filter(
+          (ref) => ref.injectIntoComputer === true,
+        );
+      if (!references.length) return {};
+      await assertAgentEnvironmentCredentialReferences(
+        tx,
+        input.workspaceId,
+        agent.id,
+        references,
+      );
+      return decryptReferencedCredentials(
+        tx,
+        input.workspaceId,
+        agent.id,
+        references,
+      );
+    });
+  } catch (error) {
+    if (error instanceof AgentRevisionError) return {};
+    throw error;
+  }
 }

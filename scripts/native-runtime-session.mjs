@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
 import { chmod, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const string = (value) => (typeof value === "string" ? value : undefined);
 const nullableString = (value) => (value === null ? null : string(value));
@@ -148,18 +151,75 @@ function projectResponse(event) {
 }
 
 if (import.meta.main) {
-  // Native Pi SDK stays alive between turns; console output is never a protocol channel.
-  const inputPath = process.argv[2];
-  const input = JSON.parse(await readFile(inputPath, "utf8"));
-  if (input.kind !== "pi-sdk") throw new Error("AGENT_RUNTIME_RETIRED");
-  const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(input.statePath).digest("hex").slice(0, 32)}.sock`;
-  if (process.argv[3] === "serve") await serve(input, socketPath);
-  else await request(input, socketPath, inputPath);
+  if (process.argv[2] === "preload") await preload(process.argv[3]);
+  else {
+    // Native Pi SDK stays alive between turns; console output is never a protocol channel.
+    const inputPath = process.argv[2];
+    const rawInput =
+      inputPath === "-"
+        ? readFileSync(0, "utf8")
+        : await readFile(inputPath, "utf8");
+    const input = JSON.parse(rawInput);
+    if (input.kind !== "pi-sdk") throw new Error("AGENT_RUNTIME_RETIRED");
+    const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(input.statePath).digest("hex").slice(0, 32)}.sock`;
+    if (process.argv[3] === "serve") await serve(input, socketPath);
+    else if (process.argv[3] === "standby")
+      launch(
+        {
+          kind: input.kind,
+          statePath: input.statePath,
+          cwd: input.cwd,
+          broker: input.broker,
+          packageRoot: input.packageRoot,
+          standby: true,
+        },
+        "-",
+      );
+    else await request(input, socketPath, inputPath);
+  }
+}
+
+/** Imports the pinned SDK before the first turn, then runs the host that turn names. */
+async function preload(packageRoot) {
+  try {
+    // The host imports this same real path, so its SDK import reuses the module.
+    const entry = realpathSync(
+      join(
+        packageRoot,
+        "node_modules/@earendil-works/pi-coding-agent/dist/index.js",
+      ),
+    );
+    await import(pathToFileURL(entry).href);
+  } catch {
+    // A sandbox without the shared runtime installs it on its first turn.
+  }
+  const { argv } = JSON.parse(readFileSync(4, "utf8"));
+  process.argv = [process.argv[0], ...argv];
+  await import(pathToFileURL(resolve(argv[0])).href);
+}
+
+// The resident broker outlives this driver; it receives only non-secret session metadata.
+function launch(bootstrap, inputPath) {
+  const stdinBootstrap = inputPath === "-";
+  const child = spawn(
+    process.execPath,
+    // Keep the driver's sandbox node flags (V8 pool) for the resident broker.
+    [...process.execArgv, process.argv[1], inputPath, "serve"],
+    stdinBootstrap
+      ? { detached: true, stdio: ["pipe", "ignore", "ignore"] }
+      : { detached: true, stdio: "ignore" },
+  );
+  if (stdinBootstrap) {
+    child.stdin.on("error", () => {});
+    child.stdin.end(`${JSON.stringify(bootstrap)}\n`);
+  }
+  child.unref();
 }
 
 async function request(input, socketPath, inputPath) {
   let launched = false;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  const retryDelays = [25, 25, 50, 50, 100];
+  for (let attempt = 0; attempt < 120; attempt++) {
     const result = await new Promise((resolve, reject) => {
       const socket = createConnection(socketPath);
       let connected = false;
@@ -198,27 +258,32 @@ async function request(input, socketPath, inputPath) {
       socket.once("close", () => process.removeListener("SIGTERM", abort));
     });
     if (result === "done") return;
+    const waitMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
     if (result === "restart") {
       launched = false;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     if (!launched) {
-      const child = spawn(
-        process.execPath,
-        // Keep the driver's sandbox node flags (V8 pool) for the resident broker.
-        [...process.execArgv, process.argv[1], inputPath, "serve"],
-        { detached: true, stdio: "ignore" },
+      launch(
+        {
+          kind: input.kind,
+          binary: input.binary,
+          args: input.args,
+          cwd: input.cwd,
+          statePath: input.statePath,
+          signature: input.signature,
+        },
+        inputPath,
       );
-      child.unref();
       launched = true;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   throw new Error("Native runtime session did not start.");
 }
 
 async function serve(input, socketPath) {
-  let child, active, sdkRequestId, idle;
+  let child, active, sdkRequestId, idle, preloaded, preloadCwd;
   let activeRunId;
   const controls = new Map();
   let buffer = "",
@@ -295,6 +360,24 @@ async function serve(input, socketPath) {
         activeRunId = job.runId;
         clearTimeout(idle);
         if (
+          input.standby &&
+          input.broker &&
+          job.broker === input.broker &&
+          job.kind === "pi-sdk" &&
+          job.statePath === input.statePath &&
+          typeof job.signature === "string"
+        ) {
+          // The first turn binds a standby broker as its own launch would have.
+          input = {
+            kind: job.kind,
+            binary: job.binary,
+            args: job.args,
+            cwd: job.cwd,
+            statePath: job.statePath,
+            signature: job.signature,
+          };
+        }
+        if (
           job.kind !== "pi-sdk" ||
           job.signature !== input.signature ||
           job.statePath !== input.statePath ||
@@ -319,11 +402,29 @@ async function serve(input, socketPath) {
     });
   });
   function start() {
-    child = spawn(input.binary, [...input.args], {
-      cwd: input.cwd ?? process.cwd(),
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
-      detached: true,
-    });
+    const ready = preloaded;
+    preloaded = undefined;
+    const script = input.args.findIndex((arg) => !arg.startsWith("-"));
+    if (
+      ready?.exitCode === null &&
+      ready.signalCode === null &&
+      input.cwd === preloadCwd &&
+      (input.binary === "node" || input.binary === process.execPath) &&
+      script >= 0 &&
+      input.args.slice(0, script).join("\0") === process.execArgv.join("\0")
+    ) {
+      child = ready;
+      child.stdio[4].end(
+        `${JSON.stringify({ argv: input.args.slice(script) })}\n`,
+      );
+    } else {
+      if (ready) killGroup(ready);
+      child = spawn(input.binary, [...input.args], {
+        cwd: input.cwd ?? process.cwd(),
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
+        detached: true,
+      });
+    }
     // Extension console output is discarded, never parsed as broker protocol.
     child.stdout.resume();
     child.stderr.resume();
@@ -409,7 +510,7 @@ async function serve(input, socketPath) {
         sdkRequestId = undefined;
         activeRunId = undefined;
         socket.end();
-        idle = setTimeout(stop, 120000);
+        idle = setTimeout(stop, 900000);
       }
       if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) {
         fail("PI_SDK_PROTOCOL_INVALID");
@@ -425,18 +526,30 @@ async function serve(input, socketPath) {
       void stop();
     });
   }
+  function killGroup(target) {
+    try {
+      process.kill(-target.pid, "SIGKILL");
+    } catch {}
+  }
   async function stop() {
     if (stopping) return;
     stopping = true;
     clearTimeout(idle);
-    if (child?.pid) {
+    if (preloaded) killGroup(preloaded);
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => {
+        child.once("exit", resolve);
+      });
       child.stdin.write(
         `${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`,
       );
       try {
         process.kill(-child.pid, "SIGTERM");
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await Promise.race([
+        exited,
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}
@@ -455,6 +568,22 @@ async function serve(input, socketPath) {
   });
   server.listen(socketPath, () => {
     void chmod(socketPath, 0o600);
+    if (!input.standby) return;
+    // Pay the SDK import before the first turn; unused standbys expire like idle hosts.
+    preloadCwd = input.cwd;
+    preloaded = spawn(
+      process.execPath,
+      [...process.execArgv, process.argv[1], "preload", input.packageRoot],
+      {
+        cwd: input.cwd,
+        stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+        detached: true,
+      },
+    );
+    preloaded.once("error", () => {});
+    preloaded.stdout.resume();
+    preloaded.stderr.resume();
+    idle = setTimeout(stop, 900000);
   });
   process.on("SIGTERM", stop);
 }

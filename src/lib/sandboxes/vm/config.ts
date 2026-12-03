@@ -8,10 +8,16 @@ import {
 } from "./computer-contract";
 
 export const IMAGE = "ubuntu-24.04-20261017";
+export const DESKTOP_IMAGE = "ubuntu-24.04-desktop-20261017";
+export const VM_IMAGES = [IMAGE, DESKTOP_IMAGE] as const;
+export type VmImageId = (typeof VM_IMAGES)[number];
+export function baseImageVolume(image: VmImageId) {
+  return `base-${image}.qcow2`;
+}
 export const POOL = "toolplane-vm";
 export const NETWORK = "toolplane-vm";
 export const POOL_PATH = "/var/lib/libvirt/images/toolplane-vm";
-export const BASE = `base-${IMAGE}.qcow2`;
+export const BASE = baseImageVolume(IMAGE);
 export const SYSTEM_DISK_GIB = 20;
 export const egressPolicy = z
   .object({
@@ -44,11 +50,19 @@ export type VmSpec = {
   cpus: number;
   memoryMiB: number;
   diskGiB: number;
-  image: string;
+  image: VmImageId;
 };
-export function vmSpec(input: z.infer<typeof VmInput>): VmSpec {
+export function vmSpec(
+  input: z.infer<typeof VmInput>,
+  image: VmImageId = IMAGE,
+): VmSpec {
   const { cpus, memoryGiB, diskGiB } = VmInput.parse(input);
-  return { cpus, memoryMiB: memoryGiB * 1024, diskGiB, image: IMAGE };
+  return {
+    cpus,
+    memoryMiB: memoryGiB * 1024,
+    diskGiB,
+    image: z.enum(VM_IMAGES).parse(image),
+  };
 }
 
 const failures = z.enum([
@@ -64,7 +78,7 @@ export const storedVmResources = z.object({
   cpus: z.number().int().min(1).max(16),
   memoryMiB: z.number().int().min(1024).max(65536).multipleOf(1024),
   diskGiB: z.number().int().min(10).max(500),
-  image: z.literal(IMAGE),
+  image: z.enum(VM_IMAGES),
 });
 const publicConfig = z.object({
   vm: storedVmResources.extend({
@@ -91,6 +105,25 @@ export const storedVmAllocation = publicConfig.shape.vm.extend({
   pendingBoot: z.enum(["first_boot", "rebuild"]).optional(),
   rebuildPhase: z.enum(["replace", "boot"]).optional(),
 });
+
+const AUTO_RECOVERABLE_VM_FAILURES = new Set<VmFailureCode>([
+  "VM_PROVISION_FAILED",
+  "VM_BOOT_TIMEOUT",
+]);
+
+/** True only for provisioned, non-rebuilding VMs whose error can heal on start. */
+export function isAutoRecoverableVmError(config: unknown): boolean {
+  const raw =
+    config && typeof config === "object" && !Array.isArray(config)
+      ? (config as { vm?: unknown }).vm
+      : null;
+  const parsed = storedVmAllocation.safeParse(raw);
+  if (!parsed.success || parsed.data.pendingBoot !== undefined) return false;
+  return (
+    parsed.data.failureCode === undefined ||
+    AUTO_RECOVERABLE_VM_FAILURES.has(parsed.data.failureCode)
+  );
+}
 export class VmError extends Error {
   constructor(
     readonly code: VmFailureCode = "VM_PROVISION_FAILED",
@@ -244,12 +277,15 @@ export function domainXml(
   dedicatedFilter = volumes.data !== undefined,
 ) {
   const { domain, mac } = vmIdentity(id);
-  vmSpec({
-    name: id,
-    cpus: spec.cpus,
-    diskGiB: spec.diskGiB,
-    memoryGiB: spec.memoryMiB / 1024,
-  });
+  vmSpec(
+    {
+      name: id,
+      cpus: spec.cpus,
+      diskGiB: spec.diskGiB,
+      memoryGiB: spec.memoryMiB / 1024,
+    },
+    spec.image,
+  );
   if (!isVmAddress(ip)) throw new VmError();
   // The pool is a dedicated directory. Exact expected basenames also reject
   // traversal, sibling pools, other guests' disks and XML metacharacters.

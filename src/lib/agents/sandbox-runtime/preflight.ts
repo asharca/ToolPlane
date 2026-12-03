@@ -6,7 +6,17 @@ import {
 } from "@/lib/runtime/ownership-state";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   agentOptionalBuiltinTool,
   normalizeOptionalBuiltinTools,
@@ -57,12 +67,69 @@ export async function piOptionalBuiltinExtensionSources(
   return sources;
 }
 
-let debugpyArtifact: Promise<string> | undefined;
+const debugpyGlobal = globalThis as typeof globalThis & {
+  __toolplaneDebugpyArtifact?: Promise<string>;
+};
+
+const DebugpyArtifactSchema = z
+  .object({
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    data: z.string().max(12 * 1024 * 1024),
+  })
+  .strict();
+
+function verifyDebugpyPayload(raw: string): string {
+  const artifact = DebugpyArtifactSchema.parse(JSON.parse(raw));
+  const bytes = Buffer.from(artifact.data, "base64");
+  if (
+    bytes.toString("base64") !== artifact.data ||
+    createHash("sha256").update(bytes).digest("hex") !== artifact.sha256
+  )
+    throw new Error("DEBUG_DEPENDENCY_MISSING");
+  return JSON.stringify(artifact);
+}
+
+async function readCachedDebugpyArtifact(
+  cachePath: string,
+): Promise<string | null> {
+  const info = await lstat(/* turbopackIgnore: true */ cachePath).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  if (
+    !info?.isFile() ||
+    info.nlink !== 1 ||
+    info.size > 16 * 1024 * 1024 ||
+    (await realpath(/* turbopackIgnore: true */ cachePath)) !== cachePath
+  )
+    return null;
+  const raw = await readFile(/* turbopackIgnore: true */ cachePath, "utf8");
+  return verifyDebugpyPayload(raw);
+}
+
+export async function debugpyImagePresent(): Promise<boolean> {
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    execFile(
+      "docker",
+      ["image", "ls", "--quiet", "--no-trunc", PI_DEBUGPY_CAPTURE_IMAGE],
+      { env: dockerEnv(), signal: runtimeAbortSignal(), timeout: 10_000 },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+    const out = await promise;
+    return Boolean(out.trim());
+  } catch {
+    return false;
+  }
+}
 
 /** Separate dependency artifact: never changes or replaces an installed SDK. */
 export function prepareDebugpyArtifact(): Promise<string> {
-  if (debugpyArtifact) return debugpyArtifact;
-  debugpyArtifact = trackRuntimeOperation(async () => {
+  if (debugpyGlobal.__toolplaneDebugpyArtifact)
+    return debugpyGlobal.__toolplaneDebugpyArtifact;
+  const pending = trackRuntimeOperation(async () => {
     assertRuntimeOwner(true);
     const name = `toolplane-debugpy-export-${randomUUID()}`;
     const signal = runtimeAbortSignal();
@@ -110,6 +177,26 @@ export function prepareDebugpyArtifact(): Promise<string> {
       ).trim();
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId))
         throw new Error("DEBUG_DEPENDENCY_MISSING");
+      const cacheRoot = join(
+        await realpath(/* turbopackIgnore: true */ homedir()),
+        ".cache",
+        "toolplane",
+        "debugpy",
+        imageId.slice(7),
+      );
+      await mkdir(/* turbopackIgnore: true */ cacheRoot, {
+        recursive: true,
+        mode: 0o700,
+      });
+      const cachePath = join(cacheRoot, "artifact.json");
+      if (
+        (await realpath(/* turbopackIgnore: true */ cacheRoot)) === cacheRoot
+      ) {
+        const cached = await readCachedDebugpyArtifact(cachePath).catch(
+          () => null,
+        );
+        if (cached) return cached;
+      }
       const source = await readFile(
         `${process.cwd()}/scripts/pi-debugpy-export.mjs`,
         "utf8",
@@ -141,28 +228,33 @@ export function prepareDebugpyArtifact(): Promise<string> {
         ["start", "-ai", name],
         `${source}\nprocess.stdout.write(JSON.stringify(await exportDebugpy()));`,
       );
-      const artifact = z
-        .object({
-          sha256: z.string().regex(/^[a-f0-9]{64}$/),
-          data: z.string().max(12 * 1024 * 1024),
-        })
-        .strict()
-        .parse(JSON.parse(raw));
-      const bytes = Buffer.from(artifact.data, "base64");
-      if (
-        bytes.toString("base64") !== artifact.data ||
-        createHash("sha256").update(bytes).digest("hex") !== artifact.sha256
-      )
-        throw new Error("DEBUG_DEPENDENCY_MISSING");
-      return JSON.stringify(artifact);
+      const serialized = verifyDebugpyPayload(raw);
+      const tempPath = `${cachePath}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(/* turbopackIgnore: true */ tempPath, serialized, {
+          flag: "wx",
+          mode: 0o600,
+        });
+        await rename(
+          /* turbopackIgnore: true */ tempPath,
+          /* turbopackIgnore: true */ cachePath,
+        );
+      } catch {
+        await rm(/* turbopackIgnore: true */ tempPath, { force: true }).catch(
+          () => undefined,
+        );
+      }
+      return serialized;
     } finally {
       if (created) await runDockerOnce(["rm", "-f", name]);
     }
   }).catch((error: unknown) => {
-    debugpyArtifact = undefined;
+    if (debugpyGlobal.__toolplaneDebugpyArtifact === pending)
+      debugpyGlobal.__toolplaneDebugpyArtifact = undefined;
     throw error;
   });
-  return debugpyArtifact;
+  debugpyGlobal.__toolplaneDebugpyArtifact = pending;
+  return pending;
 }
 
 /**
@@ -179,7 +271,7 @@ const files = JSON.parse(raw.slice(0, split));
 const root = "${PREFLIGHT_ROOT}";
 mkdirSync(root, { mode: 0o755 });
 for (const [name, data] of Object.entries(files)) {
-  if (!/^[a-z0-9.-]+$/.test(name)) throw new Error("PI_CAPABILITY_PREFLIGHT_FAILED");
+  if (!/^[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*$/.test(name)) throw new Error("PI_CAPABILITY_PREFLIGHT_FAILED");
   writeFileSync(root + "/" + name, Buffer.from(data, "base64"), { mode: 0o444, flag: "wx" });
 }
 chmodSync(root, 0o555);

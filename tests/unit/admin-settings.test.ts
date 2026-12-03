@@ -44,14 +44,18 @@ vi.mock("@/lib/agents/agent-execution-gate", () => ({
 import {
   AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
   PRIVATE_HOSTS_SETTING_KEY,
+  VM_SANDBOX_AUTO_STOP_SETTING_KEY,
   getAgentSandboxAutoStopSettings,
   updateAgentSandboxAutoStopSettings,
+  getVmSandboxAutoStopSettings,
+  updateVmSandboxAutoStopSettings,
   getAgentConcurrencySettings,
   updateAgentConcurrencySettings,
   resolvePrivateHostsSettings,
 } from "@/lib/admin/settings";
 import {
   updateAgentSandboxAutoStopSettingsAction,
+  updateVmSandboxAutoStopSettingsAction,
   updatePrivateHostsSettingsAction,
 } from "@/lib/admin/settings-actions";
 import { resolveSshAddress } from "@/lib/sandboxes/ssh-servers";
@@ -156,7 +160,7 @@ describe("system settings storage", () => {
         await expect(
           updateAgentSandboxAutoStopSettingsAction({}, form),
         ).rejects.toThrow(
-          user ? "redirect:/" : "redirect:/app/login?next=/admin",
+          user ? "redirect:/" : "redirect:/app/login?next=%2Fadmin",
         );
       }
       expect(mocks.upsert).not.toHaveBeenCalled();
@@ -373,7 +377,7 @@ describe("system settings storage", () => {
         await expect(
           updatePrivateHostsSettingsAction({}, form),
         ).rejects.toThrow(
-          user ? "redirect:/" : "redirect:/app/login?next=/admin",
+          user ? "redirect:/" : "redirect:/app/login?next=%2Fadmin",
         );
       }
       expect(mocks.upsert).not.toHaveBeenCalled();
@@ -392,4 +396,68 @@ describe("system settings storage", () => {
       });
     },
   );
+
+  it("manages independent VM auto-stop settings with audited save, reset, and bounds", async () => {
+    let stored: { value: string } | null = null;
+    mocks.findUnique.mockImplementation(async () => stored);
+    mocks.upsert.mockImplementation(async ({ update }) => {
+      stored = { value: update.value };
+      return stored;
+    });
+    mocks.deleteMany.mockImplementation(async () => {
+      stored = null;
+      return { count: 1 };
+    });
+
+    await expect(getVmSandboxAutoStopSettings()).resolves.toEqual({
+      enabled: true,
+      idleMinutes: 15,
+      source: "default",
+    });
+
+    const form = new FormData();
+    form.set("vmSandboxAutoStopEnabled", "false");
+    form.set("vmSandboxIdleMinutes", "120");
+    await expect(
+      updateVmSandboxAutoStopSettingsAction({}, form),
+    ).resolves.toEqual({ ok: true });
+    await expect(getVmSandboxAutoStopSettings()).resolves.toEqual({
+      enabled: false,
+      idleMinutes: 120,
+      source: "database",
+    });
+
+    const bad = new FormData();
+    bad.set("vmSandboxAutoStopEnabled", "true");
+    bad.set("vmSandboxIdleMinutes", "2");
+    await expect(
+      updateVmSandboxAutoStopSettingsAction({}, bad),
+    ).resolves.toEqual({ error: "errorVmSandboxAutoStop" });
+    await expect(
+      updateVmSandboxAutoStopSettings(true, 99999, "admin"),
+    ).rejects.toThrow("Invalid VM sandbox auto-stop settings");
+
+    const reset = new FormData();
+    reset.set("intent", "reset");
+    await expect(
+      updateVmSandboxAutoStopSettingsAction({}, reset),
+    ).resolves.toEqual({ ok: true });
+    await expect(getVmSandboxAutoStopSettings()).resolves.toEqual({
+      enabled: true,
+      idleMinutes: 15,
+      source: "default",
+    });
+    expect(mocks.auditCreate.mock.calls.at(-1)?.[0].data.targetId).toBe(
+      VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+    );
+
+    mocks.currentUser.mockResolvedValue(null);
+    await expect(
+      updateVmSandboxAutoStopSettingsAction({}, form),
+    ).rejects.toThrow("redirect:/app/login?next=%2Fadmin");
+    mocks.currentUser.mockResolvedValue({ id: "member", role: "user" });
+    await expect(
+      updateVmSandboxAutoStopSettingsAction({}, form),
+    ).rejects.toThrow("redirect:/");
+  });
 });

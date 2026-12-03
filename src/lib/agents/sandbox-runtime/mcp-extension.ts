@@ -259,6 +259,9 @@ function transferTool(sandboxes, maxResultBytes) {
       if (!['pull', 'push'].includes(params.direction)) throw new Error('Invalid transfer direction.');
       const pull = params.direction === 'pull';
       const wireName = pull ? 'download_file' : 'write_file';
+      if (target.tools.size === 0) {
+        throw new Error('This external sandbox is currently offline or unavailable (no tools exposed). Report that the sandbox/computer is unavailable instead of installing heavy system software locally.');
+      }
       if (!target.tools.has(wireName)) {
         throw new Error(wireName + ' is unavailable on this sandbox. The transfer requires ' + (pull ? 'read' : 'write') + ' access and an exposed ' + wireName + ' tool.');
       }

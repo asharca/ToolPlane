@@ -363,7 +363,8 @@ export default async function DeploymentInspectorPage({
         initialStatus={status}
       />
       <DashboardPage className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
-        {dep.source === "remote" &&
+        {canManage &&
+        dep.source === "remote" &&
         dep.sourceRef?.startsWith("http:") &&
         !allowHttp &&
         (dep.installCfg as { allowUnsafeHttp?: boolean } | null)

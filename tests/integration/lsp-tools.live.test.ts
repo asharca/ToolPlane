@@ -29,9 +29,11 @@ const hash = createHash('sha256');
 for await (const bytes of createReadStream(archive)) hash.update(bytes);
 const digest = hash.digest('hex');
 assert.equal(await verifyLspArtifact(digest), false);
+assert.equal(verifyLspRuntimeMount(digest), false);
 const directory = await installLspArtifact(digest, createReadStream(archive));
 assert.equal(directory, '/workspace/.toolplane-tools/lsp/' + digest);
 assert.equal(await verifyLspArtifact(digest), true);
+assert.equal(verifyLspRuntimeMount(digest), true);
 // Reuse is idempotent, consumes the transport, and does not change the SDK tree.
 assert.equal(await installLspArtifact(digest, createReadStream(archive)), directory);
 await assert.rejects(fs.stat('/workspace/.toolplane/runtime-packages'), { code: 'ENOENT' });
@@ -148,7 +150,7 @@ console.log('LSP_REAL_SERVERS_OK');
       { timeout: 180_000, maxBuffer: 1024 * 1024 },
     );
     result.child.stdin?.end(
-      `${installer}\nawait writeFile('/tmp/optional-lsp.mjs', ${JSON.stringify(extension)});\n${scenario}`,
+      `${installer}\nwriteFileSync('/tmp/optional-lsp.mjs', ${JSON.stringify(extension)});\n${scenario}`,
     );
     expect((await result).stdout.trim()).toBe("LSP_REAL_SERVERS_OK");
   }, 190_000);

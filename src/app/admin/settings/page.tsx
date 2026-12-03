@@ -1,4 +1,5 @@
 import { getLocale, getTranslations } from "next-intl/server";
+import { headers } from "next/headers";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { SettingsChanges } from "@/components/admin/SettingsChanges";
@@ -6,6 +7,10 @@ import { getSettingChanges } from "@/lib/admin/audited-setting";
 import { adminHref } from "@/lib/admin/navigation";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 import { requireAdmin } from "@/lib/auth/admin";
+import {
+  AUTH_OIDC_SETTING_KEY,
+  getOidcAdminOverview,
+} from "@/lib/auth/oidc-settings";
 import {
   MAX_ADMIN_ATTACHMENT_MEGABYTES,
   AGENT_ATTACHMENT_LIMIT_SETTING_KEY,
@@ -16,6 +21,7 @@ import { AdminPage, AdminPageHeader } from "@/components/admin/AdminUI";
 import { McpRuntimeSettingsForm } from "@/components/admin/McpRuntimeSettingsForm";
 import { AgentConcurrencySettingsForm } from "@/components/admin/AgentConcurrencySettingsForm";
 import { AgentSandboxAutoStopSettingsForm } from "@/components/admin/AgentSandboxAutoStopSettingsForm";
+import { VmSandboxAutoStopSettingsForm } from "@/components/admin/VmSandboxAutoStopSettingsForm";
 import { SandboxResourcesSettingsForm } from "@/components/admin/SandboxResourcesSettingsForm";
 import { AgentComputerDefaultsSettingsForm } from "@/components/admin/AgentComputerDefaultsSettingsForm";
 import { PrivateHostsSettingsForm } from "@/components/admin/PrivateHostsSettingsForm";
@@ -24,6 +30,7 @@ import { SkillImportSettingsForm } from "@/components/admin/SkillImportSettingsF
 import { TransportSettingsForm } from "@/components/admin/TransportSettingsForm";
 import { UserLimitsSettingsForm } from "@/components/admin/UserLimitsSettingsForm";
 import { McpOAuthClientsSettings } from "@/components/admin/McpOAuthClientsSettings";
+import { OidcSettingsForm } from "@/components/admin/OidcSettingsForm";
 import { getMcpOAuthAdminOverview } from "@/lib/admin/mcp-oauth-clients";
 import { getUserLimitDefaults } from "@/lib/storage/user-quota";
 import { LogSettings } from "@/components/admin/LogSettings";
@@ -39,6 +46,11 @@ import {
   getAgentConcurrencySettings,
   AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
   getAgentSandboxAutoStopSettings,
+  VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+  getVmSandboxAutoStopSettings,
+  DEFAULT_VM_SANDBOX_IDLE_MINUTES,
+  MIN_VM_SANDBOX_IDLE_MINUTES,
+  MAX_VM_SANDBOX_IDLE_MINUTES,
   SANDBOX_RESOURCES_SETTING_KEY,
   getSandboxResourceSettings,
   DEFAULT_SANDBOX_CPUS,
@@ -60,7 +72,10 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function AdminSettingsPage() {
-  const admin = await requireAdmin();
+  const [admin, requestHeaders] = await Promise.all([
+    requireAdmin(),
+    headers(),
+  ]);
   const [
     t,
     attachmentLimit,
@@ -69,12 +84,14 @@ export default async function AdminSettingsPage() {
     privateHosts,
     agentConcurrency,
     agentSandboxAutoStop,
+    vmSandboxAutoStop,
     sandboxResources,
     agentComputerDefaults,
     transportSettings,
     userLimitDefaults,
     logSettings,
     mcpOAuthOverview,
+    oidcOverview,
   ] = await Promise.all([
     getTranslations("admin"),
     resolveAgentAttachmentLimit(),
@@ -83,12 +100,14 @@ export default async function AdminSettingsPage() {
     resolvePrivateHostsSettings(),
     getAgentConcurrencySettings(),
     getAgentSandboxAutoStopSettings(),
+    getVmSandboxAutoStopSettings(),
     getSandboxResourceSettings(),
     getAgentComputerDefaults(),
     getTransportSettings(),
     getUserLimitDefaults(),
     getLogSettings(),
     getMcpOAuthAdminOverview(),
+    getOidcAdminOverview(requestHeaders),
   ]);
   const [ops, locale, changes] = await Promise.all([
     getTranslations("adminOps"),
@@ -96,6 +115,7 @@ export default async function AdminSettingsPage() {
     getSettingChanges([
       AGENT_CONCURRENCY_SETTING_KEY,
       AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
+      VM_SANDBOX_AUTO_STOP_SETTING_KEY,
       SANDBOX_RESOURCES_SETTING_KEY,
       AGENT_COMPUTER_DEFAULTS_SETTING_KEY,
       AGENT_ATTACHMENT_LIMIT_SETTING_KEY,
@@ -103,6 +123,7 @@ export default async function AdminSettingsPage() {
       PRIVATE_HOSTS_SETTING_KEY,
       SKILL_IMPORT_MAX_SKILLS_SETTING_KEY,
       TRANSPORT_SETTINGS_KEY,
+      AUTH_OIDC_SETTING_KEY,
       "user.limits",
       LOG_SETTINGS_KEY,
     ]),
@@ -144,6 +165,7 @@ export default async function AdminSettingsPage() {
 
   const navSections = [
     { id: "user-limits", label: t("userLimitDefaults") },
+    { id: "oidc-auth", label: t("oidcTitle") },
     { id: "agent-execution", label: t("settingsAgentExecution") },
     { id: "mcp-runtime", label: t("settingsMcpRuntime") },
     { id: "transport", label: t("settingsTransport") },
@@ -177,6 +199,12 @@ export default async function AdminSettingsPage() {
                 <UserLimitsSettingsForm defaults={userLimitDefaults} />,
               )}
             </div>
+            <div id="oidc-auth" className="scroll-mt-6">
+              {section(
+                AUTH_OIDC_SETTING_KEY,
+                <OidcSettingsForm overview={oidcOverview} />,
+              )}
+            </div>
             <fieldset
               id="agent-execution"
               className="min-w-0 scroll-mt-6 space-y-6"
@@ -195,6 +223,15 @@ export default async function AdminSettingsPage() {
               {section(
                 AGENT_SANDBOX_AUTO_STOP_SETTING_KEY,
                 <AgentSandboxAutoStopSettingsForm {...agentSandboxAutoStop} />,
+              )}
+              {section(
+                VM_SANDBOX_AUTO_STOP_SETTING_KEY,
+                <VmSandboxAutoStopSettingsForm
+                  {...vmSandboxAutoStop}
+                  minIdleMinutes={MIN_VM_SANDBOX_IDLE_MINUTES}
+                  maxIdleMinutes={MAX_VM_SANDBOX_IDLE_MINUTES}
+                  defaultIdleMinutes={DEFAULT_VM_SANDBOX_IDLE_MINUTES}
+                />,
               )}
               {section(
                 SANDBOX_RESOURCES_SETTING_KEY,

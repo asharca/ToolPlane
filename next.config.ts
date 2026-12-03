@@ -205,7 +205,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     turbopackFileSystemCacheForDev: true,
-    optimizePackageImports: ["radix-ui", "motion/react"],
+    optimizePackageImports: ["radix-ui"],
     serverActions: {
       bodySizeLimit: "64mb",
     },

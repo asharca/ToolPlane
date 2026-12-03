@@ -15,7 +15,13 @@ import {
 import type { SetupRunStatus } from "@/lib/sandboxes/vm/computer-contract";
 import { storedVmResources, VmError } from "@/lib/sandboxes/vm/config";
 import { vmHostConfigured } from "@/lib/sandboxes/vm/libvirt";
-import { runVmLifecycle } from "@/lib/sandboxes/vm/lifecycle";
+import {
+  beginVmPowerTransition,
+  canAutoRecoverVm,
+  recordVmAutoRecoveryFailure,
+  runVmLifecycle,
+  vmPowerTransition,
+} from "@/lib/sandboxes/vm/lifecycle";
 import {
   createVmSandbox,
   VmCreationError,
@@ -96,11 +102,25 @@ export async function agentComputerView(
   const config = sandbox.config as { vm?: unknown } | null;
   const vm = storedVmResources.safeParse(config?.vm);
   if (!vm.success) return null;
-  const status = sandboxDisplayStatus(
+  const baseStatus = sandboxDisplayStatus(
     "vm",
     sandbox.deployment.status,
     (dbStatus) => effectiveStatus(sandbox.deploymentId, dbStatus),
   );
+  const enabled = agent.externalSandboxes.some(
+    (row) => row.sandboxId === sandbox.id,
+  );
+  const transition = vmPowerTransition(sandbox.id);
+  const status =
+    baseStatus === "deleting" || baseStatus === "provisioning"
+      ? baseStatus
+      : transition === "starting" && baseStatus !== "running"
+        ? "starting"
+        : transition === "stopping" && baseStatus !== "stopped"
+          ? "stopping"
+          : enabled && baseStatus === "stopped"
+            ? "sleeping"
+            : baseStatus;
   return {
     sandboxId: sandbox.id,
     name: sandbox.name,
@@ -112,9 +132,7 @@ export async function agentComputerView(
     cpus: vm.data.cpus,
     memoryGiB: vm.data.memoryMiB / 1024,
     diskGiB: vm.data.diskGiB,
-    enabled: agent.externalSandboxes.some(
-      (row) => row.sandboxId === sandbox.id,
-    ),
+    enabled,
     setup: {
       entries: sandbox._count.setupEntries,
       latestStatus:
@@ -123,17 +141,37 @@ export async function agentComputerView(
   };
 }
 
-async function viewerAccess(scope: WorkspaceScope, agentId: string) {
-  const [manage, resources] = await Promise.all([
+async function viewerAccess(
+  scope: WorkspaceScope,
+  agentId: string,
+  needResourceScope = false,
+) {
+  if (!needResourceScope && Array.isArray(scope.permissions)) {
+    const manageable = await isManageableAgent(scope.id, agentId);
+    const canManage = scope.permissions.includes("agents") && manageable;
+    const manager =
+      scope.role !== "member" && scope.permissions.includes("resources");
+    return {
+      manageable,
+      canManage,
+      resources: null,
+      canCreate: canManage && manager,
+      // The VM screen route admits workspace owners and admins only.
+      screen: manager,
+    };
+  }
+  const [manage, resources, manageable] = await Promise.all([
     resolveWorkspaceScope({ id: scope.id }, scope.actorUserId, "agents"),
     resolveWorkspaceScope({ id: scope.id }, scope.actorUserId, "resources"),
+    isManageableAgent(scope.id, agentId),
   ]);
-  const canManage =
-    Boolean(manage) && (await isManageableAgent(scope.id, agentId));
+  const canManage = Boolean(manage) && manageable;
   const manager = Boolean(resources && resources.role !== "member");
   return {
+    manageable,
     canManage,
     resources: canManage && manager ? resources : null,
+    canCreate: Boolean(canManage && manager),
     // The VM screen route admits workspace owners and admins only.
     screen: manager,
   };
@@ -150,10 +188,49 @@ export async function getAgentComputerState(
   return {
     available: vmHostConfigured(),
     canManage: access.canManage,
-    canCreate: Boolean(access.resources),
+    canCreate: access.canCreate,
     canViewScreen: access.screen,
+    canWake: Boolean(computer?.enabled && access.manageable),
     computer,
   };
+}
+
+/**
+ * Wakes an already-enabled dedicated computer from sleep or error for any
+ * workspace member; never creates, enables, disables, or creates attachments.
+ */
+export async function wakeAgentComputer(
+  scope: WorkspaceScope,
+  agentId: string,
+): Promise<AgentComputerState> {
+  if (!runtimeCanOperate())
+    throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+  if (!(await isManageableAgent(scope.id, agentId)))
+    throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
+  const agent = await db.agent.findFirst({
+    where: {
+      id: agentId,
+      workspace: workspaceScopeWhere(scope),
+      retiredAt: null,
+      runtimeKind: "pi-sdk",
+    },
+    select: {
+      computerSandboxId: true,
+      externalSandboxes: {
+        where: { access: "full" },
+        select: { sandboxId: true },
+      },
+    },
+  });
+  const computerId = agent?.computerSandboxId;
+  const enabled = Boolean(
+    computerId &&
+      agent?.externalSandboxes.some((row) => row.sandboxId === computerId),
+  );
+  if (!computerId || !enabled)
+    throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
+  setComputerPower(scope.id, computerId, true);
+  return getAgentComputerState(scope, agentId);
 }
 
 /**
@@ -168,7 +245,7 @@ export async function setAgentComputerEnabled(
   agentId: string,
   enabled: boolean,
 ): Promise<AgentComputerState> {
-  const access = await viewerAccess(scope, agentId);
+  const access = await viewerAccess(scope, agentId, true);
   if (!access.canManage)
     throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
   if (!runtimeCanOperate())
@@ -257,6 +334,10 @@ export async function setAgentComputerEnabled(
  * already provisioning; one still provisioning is left to finish.
  */
 function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
+  const releaseTransition = beginVmPowerTransition(
+    sandboxId,
+    on ? "starting" : "stopping",
+  );
   // Like the sandbox page's own start/stop, wait briefly for open streams (the
   // panel's screen closes as the switch turns off) instead of rejecting.
   void enqueueSandboxOperation(
@@ -271,10 +352,52 @@ function setComputerPower(workspaceId: string, sandboxId: string, on: boolean) {
       const status = sandbox.deployment.status;
       if (on && (status === "stopped" || status === "error"))
         await runVmLifecycle(sandbox, "start");
-      else if (!on && status === "running")
+      else if (!on && (status === "running" || status === "starting"))
         await runVmLifecycle(sandbox, "stop");
       // runVmLifecycle records its own failure outcome and event.
     },
     "drain",
-  ).catch(() => undefined);
+  )
+    .catch(() => undefined)
+    .finally(releaseTransition);
+}
+
+/**
+ * Eagerly wakes a stopped or auto-recoverable error computer in the background
+ * when a task is admitted, overlapping VM resume with container setup.
+ */
+export function prewarmAgentComputer(workspaceId: string, sandboxId: string) {
+  if (!runtimeCanOperate()) return;
+  const releaseTransition = beginVmPowerTransition(sandboxId, "starting");
+  void enqueueSandboxOperation(
+    workspaceId,
+    sandboxId,
+    async () => {
+      const sandbox = await db.sandbox.findFirst({
+        where: { id: sandboxId, workspaceId, kind: "vm" },
+        include: {
+          deployment: true,
+          sshServer: { select: { sandboxId: true } },
+        },
+      });
+      if (!sandbox) return;
+      const status = sandbox.deployment.status;
+      if (status === "stopped") {
+        await runVmLifecycle(sandbox, "start");
+      } else if (
+        status === "error" &&
+        sandbox.sshServer &&
+        canAutoRecoverVm(sandbox)
+      ) {
+        try {
+          await runVmLifecycle(sandbox, "start");
+        } catch {
+          recordVmAutoRecoveryFailure(sandbox.id);
+        }
+      }
+    },
+    "drain",
+  )
+    .catch(() => undefined)
+    .finally(releaseTransition);
 }

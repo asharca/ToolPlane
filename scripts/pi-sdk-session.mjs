@@ -1971,6 +1971,7 @@ async function handle(request) {
       sessionPath(lastState.sessionFile);
     await refreshContext(request.context);
     if (aborted) fail("PI_SDK_ABORTED");
+    let justBound = false;
     if (!runtime) {
       const manager = saved
         ? sdk.SessionManager.open(sessionPath(saved.sessionFile), sessionsDir)
@@ -1984,13 +1985,14 @@ async function handle(request) {
       });
       runtime.setRebindSession(bindSession);
       await bindSession(runtime.session);
+      justBound = true;
     }
     // Select the admitted model (or, while it cools down after a failure, its
     // first available fallback). History survives; global defaults do not change.
     await selectTurnModel(runtime.session);
     applyConfiguredThinkingLevel(runtime.session);
     applyRetryBudget();
-    await nativeUi.projectTodos(runtime.session.sessionManager);
+    if (!justBound) await nativeUi.projectTodos(runtime.session.sessionManager);
     await advisor.start(context.advisor, context.runtimeToken, request.id);
     let command;
     let compaction;

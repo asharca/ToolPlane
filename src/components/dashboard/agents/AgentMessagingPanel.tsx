@@ -657,12 +657,14 @@ export function AgentMessagingPanel({
   connections: initialConnections,
   ready = true,
   showHeader = true,
+  canManage = true,
 }: {
   slug: string;
   agentId: string;
   connections: Channel[];
   ready?: boolean;
   showHeader?: boolean;
+  canManage?: boolean;
 }) {
   const t = useTranslations("console.agentMessaging");
   const endpoint = `/api/v1/workspaces/${encodeURIComponent(slug)}/agent-channels`;
@@ -690,6 +692,7 @@ export function AgentMessagingPanel({
   const busy = useRef(0);
   const send = useCallback(
     async (command: Command): Promise<ChannelResponse | null> => {
+      if (!canManage) return null;
       revision.current += 1;
       busy.current += 1;
       setPending((count) => count + 1);
@@ -711,7 +714,7 @@ export function AgentMessagingPanel({
       if (result.data.connections) setConnections(result.data.connections);
       return result.data;
     },
-    [endpoint, requestFailed],
+    [canManage, endpoint, requestFailed],
   );
 
   useEffect(() => {
@@ -1003,38 +1006,45 @@ export function AgentMessagingPanel({
     <div
       className={`h-full min-h-0 min-w-0 overflow-y-auto py-5 ${showHeader ? "px-4 sm:px-6" : "px-6"}`}
     >
-      <header
-        className={`mb-5 flex items-center gap-3 ${showHeader ? "justify-between" : "justify-end"}`}
-      >
-        {showHeader ? (
-          <h2 className="text-lg font-semibold">{t("title")}</h2>
-        ) : null}
-        <MorphPopover open={adding} onOpenChange={setAdding}>
-          <MorphPopoverTrigger>
-            <Button disabled={Boolean(pending)} variant="primary" size="sm">
-              <Plus className="size-4" />
-              {t("addChannel")}
-            </Button>
-          </MorphPopoverTrigger>
-          <MorphPopoverContent className="w-56 p-2">
-            <section className="grid gap-1" aria-label={t("choosePlatform")}>
-              {PLATFORMS.map((platform) => (
-                <Button
-                  key={platform}
-                  disabled={Boolean(pending)}
-                  variant="ghost"
-                  size="sm"
-                  className="justify-start"
-                  onClick={() => void add(platform)}
-                >
-                  <PlatformIcon platform={platform} />
-                  {platformName(platform)}
+      {showHeader || canManage ? (
+        <header
+          className={`mb-5 flex items-center gap-3 ${showHeader ? "justify-between" : "justify-end"}`}
+        >
+          {showHeader ? (
+            <h2 className="text-lg font-semibold">{t("title")}</h2>
+          ) : null}
+          {canManage ? (
+            <MorphPopover open={adding} onOpenChange={setAdding}>
+              <MorphPopoverTrigger>
+                <Button disabled={Boolean(pending)} variant="primary" size="sm">
+                  <Plus className="size-4" />
+                  {t("addChannel")}
                 </Button>
-              ))}
-            </section>
-          </MorphPopoverContent>
-        </MorphPopover>
-      </header>
+              </MorphPopoverTrigger>
+              <MorphPopoverContent className="w-56 p-2">
+                <section
+                  className="grid gap-1"
+                  aria-label={t("choosePlatform")}
+                >
+                  {PLATFORMS.map((platform) => (
+                    <Button
+                      key={platform}
+                      disabled={Boolean(pending)}
+                      variant="ghost"
+                      size="sm"
+                      className="justify-start"
+                      onClick={() => void add(platform)}
+                    >
+                      <PlatformIcon platform={platform} />
+                      {platformName(platform)}
+                    </Button>
+                  ))}
+                </section>
+              </MorphPopoverContent>
+            </MorphPopover>
+          ) : null}
+        </header>
+      ) : null}
       <nav
         aria-label={t("platformNavigation")}
         className="mb-4 flex gap-1 overflow-x-auto pb-2"
@@ -1071,6 +1081,9 @@ export function AgentMessagingPanel({
         ))}
       </nav>
       <section aria-label={t("channelList")} className="min-w-0">
+        {!canManage && (
+          <p className="mb-4 text-xs text-muted-foreground">{t("readOnly")}</p>
+        )}
         {!ready && (
           <p className="mb-4 text-xs text-muted-foreground">
             {t(
@@ -1151,110 +1164,128 @@ export function AgentMessagingPanel({
                             count: channel.revisions.outdatedConversations,
                           })}
                         </p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          disabled={Boolean(pending)}
-                          onClick={async () => {
-                            const result = await send({
-                              action: "upgradeConversations",
-                              connectionId: channel.id,
-                            });
-                            if (
-                              result &&
-                              result.upgraded !== undefined &&
-                              result.skipped !== undefined
-                            )
-                              notify(
-                                t("conversationsUpgraded", {
-                                  upgraded: result.upgraded,
-                                  skipped: result.skipped,
-                                }),
-                              );
-                            else if (!result)
-                              notify(requestFailed, { severity: "error" });
-                          }}
-                        >
-                          {t("upgradeAll")}
-                        </Button>
+                        {canManage ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={Boolean(pending)}
+                            onClick={async () => {
+                              const result = await send({
+                                action: "upgradeConversations",
+                                connectionId: channel.id,
+                              });
+                              if (
+                                result &&
+                                result.upgraded !== undefined &&
+                                result.skipped !== undefined
+                              )
+                                notify(
+                                  t("conversationsUpgraded", {
+                                    upgraded: result.upgraded,
+                                    skipped: result.skipped,
+                                  }),
+                                );
+                              else if (!result)
+                                notify(requestFailed, { severity: "error" });
+                            }}
+                          >
+                            {t("upgradeAll")}
+                          </Button>
+                        ) : null}
                       </div>
                     )}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-expanded={expanded}
-                      aria-controls={expanded ? panelId : undefined}
-                      disabled={Boolean(pending)}
-                      onClick={() =>
-                        expanded
-                          ? closeDetails()
-                          : openDetail(channel.id, "configure")
-                      }
-                    >
-                      {t(expanded ? "collapse" : "configure")}
-                      {expanded ? (
-                        <ChevronUp className="size-4" />
-                      ) : (
-                        <ChevronDown className="size-4" />
-                      )}
-                    </Button>
-                    <MorphPopover
-                      open={moreId === channel.id}
-                      onOpenChange={(open) =>
-                        setMoreId(open ? channel.id : null)
-                      }
-                    >
-                      <MorphPopoverTrigger>
+                    {canManage ? (
+                      <>
                         <Button
+                          type="button"
                           variant="ghost"
-                          size="icon"
-                          aria-label={t("moreActions", { name: channel.name })}
+                          size="sm"
+                          aria-expanded={expanded}
+                          aria-controls={expanded ? panelId : undefined}
                           disabled={Boolean(pending)}
+                          onClick={() =>
+                            expanded
+                              ? closeDetails()
+                              : openDetail(channel.id, "configure")
+                          }
                         >
-                          <MoreHorizontal className="size-4" />
+                          {t(expanded ? "collapse" : "configure")}
+                          {expanded ? (
+                            <ChevronUp className="size-4" />
+                          ) : (
+                            <ChevronDown className="size-4" />
+                          )}
                         </Button>
-                      </MorphPopoverTrigger>
-                      <MorphPopoverContent className="w-44 p-1">
-                        <div className="grid gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="justify-start"
-                            onClick={() => openDetail(channel.id, "migrate")}
-                          >
-                            <ArrowRightLeft className="size-4" />
-                            {t("migrate")}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="justify-start text-destructive"
-                            onClick={() => openDetail(channel.id, "delete")}
-                          >
-                            <Trash2 className="size-4" />
-                            {t("delete")}
-                          </Button>
-                        </div>
-                      </MorphPopoverContent>
-                    </MorphPopover>
-                    <Switch
-                      checked={active}
-                      disabled={Boolean(pending)}
-                      ariaLabel={`${t(active ? "stop" : "start")} ${channel.name}`}
-                      onCheckedChange={() =>
-                        void send({
-                          action: active ? "stop" : "start",
-                          connectionId: channel.id,
-                        })
-                      }
-                    />
+                        <MorphPopover
+                          open={moreId === channel.id}
+                          onOpenChange={(open) =>
+                            setMoreId(open ? channel.id : null)
+                          }
+                        >
+                          <MorphPopoverTrigger>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={t("moreActions", {
+                                name: channel.name,
+                              })}
+                              disabled={Boolean(pending)}
+                            >
+                              <MoreHorizontal className="size-4" />
+                            </Button>
+                          </MorphPopoverTrigger>
+                          <MorphPopoverContent className="w-44 p-1">
+                            <div className="grid gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="justify-start"
+                                onClick={() =>
+                                  openDetail(channel.id, "migrate")
+                                }
+                              >
+                                <ArrowRightLeft className="size-4" />
+                                {t("migrate")}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="justify-start text-destructive"
+                                onClick={() => openDetail(channel.id, "delete")}
+                              >
+                                <Trash2 className="size-4" />
+                                {t("delete")}
+                              </Button>
+                            </div>
+                          </MorphPopoverContent>
+                        </MorphPopover>
+                        <Switch
+                          checked={active}
+                          disabled={Boolean(pending)}
+                          ariaLabel={`${t(active ? "stop" : "start")} ${channel.name}`}
+                          onCheckedChange={() =>
+                            void send({
+                              action: active ? "stop" : "start",
+                              connectionId: channel.id,
+                            })
+                          }
+                        />
+                      </>
+                    ) : (
+                      <ButtonLink
+                        href={`/app/${encodeURIComponent(slug)}/observability?tab=channels&channelId=${encodeURIComponent(channel.id)}${channel.agentId ? `&agentId=${encodeURIComponent(channel.agentId)}` : ""}`}
+                        variant="ghost"
+                        size="sm"
+                      >
+                        {t("observe")}
+                      </ButtonLink>
+                    )}
                   </div>
                 </div>
-                {expanded && (
+                {canManage && expanded && (
                   <div id={panelId} className="min-w-0 border-t border-border">
                     {detailView === "migrate" || detailView === "delete" ? (
                       detailContent

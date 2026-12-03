@@ -13,6 +13,7 @@ import {
 import { recordSandboxActivity } from "../activity";
 import { stopWorkspaceSandboxMcps } from "../lifecycle";
 import {
+  isAutoRecoverableVmError,
   publicVmConfig,
   storedVmAllocation,
   storedVmResources,
@@ -83,13 +84,9 @@ export async function markVmRebuild(sandbox: VmSandbox) {
   });
 }
 
-async function waitForCloudInit(
-  sandbox: GuestTarget,
-  dataDisk: boolean,
-  policy?: EgressPolicy,
-) {
-  // A fresh system has no SSH listener yet. Only retry the read-only readiness probe.
-  const deadline = Date.now() + 120_000;
+async function waitForSshReady(sandbox: GuestTarget, timeoutMs = 120_000) {
+  // A fresh or resuming system may have no SSH listener yet. Only retry the read-only probe.
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       if (
@@ -98,12 +95,20 @@ async function waitForCloudInit(
       )
         break;
     } catch {
-      /* boot in progress */
+      /* boot or resume in progress */
     }
     if (Date.now() >= deadline)
       throw new VmError("VM_BOOT_TIMEOUT", "ssh.ready", "timed_out");
     await delay(1500);
   }
+}
+
+async function waitForCloudInit(
+  sandbox: GuestTarget,
+  dataDisk: boolean,
+  policy?: EgressPolicy,
+) {
+  await waitForSshReady(sandbox, 120_000);
   // The preserved seed uses the original all-mode defaults. Restore a restricted
   // policy as soon as SSH is ready so late cloud-init package operations can use it.
   if (policy && policy.mode !== "all") await applyGuestEgress(sandbox, policy);
@@ -120,6 +125,79 @@ async function waitForCloudInit(
     );
 }
 
+const VM_AUTO_RECOVERY_COOLDOWN_MS = 120_000;
+
+const vmPowerGlobal = globalThis as typeof globalThis & {
+  __toolplaneVmPowerTransitions?: Map<
+    string,
+    { state: "starting" | "stopping"; token: symbol }
+  >;
+  __toolplaneVmAutoRecoveryCooldown?: Map<string, number>;
+};
+
+function vmAutoRecoveryCooldowns() {
+  vmPowerGlobal.__toolplaneVmAutoRecoveryCooldown ??= new Map();
+  return vmPowerGlobal.__toolplaneVmAutoRecoveryCooldown;
+}
+
+export function isVmAutoRecoveryCoolingDown(sandboxId: string): boolean {
+  const map = vmAutoRecoveryCooldowns();
+  const until = map.get(sandboxId);
+  if (until === undefined) return false;
+  if (Date.now() >= until) {
+    map.delete(sandboxId);
+    return false;
+  }
+  return true;
+}
+
+export function recordVmAutoRecoveryFailure(sandboxId: string): void {
+  vmAutoRecoveryCooldowns().set(
+    sandboxId,
+    Date.now() + VM_AUTO_RECOVERY_COOLDOWN_MS,
+  );
+}
+
+export function clearVmAutoRecoveryCooldown(sandboxId: string): void {
+  vmAutoRecoveryCooldowns().delete(sandboxId);
+}
+
+export function canAutoRecoverVm(sandbox: {
+  id: string;
+  config?: unknown;
+}): boolean {
+  return (
+    isAutoRecoverableVmError(sandbox.config) &&
+    !isVmAutoRecoveryCoolingDown(sandbox.id)
+  );
+}
+
+function vmPowerTransitions() {
+  vmPowerGlobal.__toolplaneVmPowerTransitions ??= new Map();
+  return vmPowerGlobal.__toolplaneVmPowerTransitions;
+}
+
+/** In-flight boot/shutdown intent for a VM sandbox; clears once the lifecycle settles. */
+export function vmPowerTransition(
+  sandboxId: string,
+): "starting" | "stopping" | null {
+  return vmPowerTransitions().get(sandboxId)?.state ?? null;
+}
+
+/** Tracks an in-flight VM power transition until its returned releaser runs. */
+export function beginVmPowerTransition(
+  sandboxId: string,
+  state: "starting" | "stopping",
+): () => void {
+  const map = vmPowerTransitions();
+  const token = Symbol(state);
+  map.set(sandboxId, { state, token });
+  return () => {
+    const current = map.get(sandboxId);
+    if (current?.token === token) map.delete(sandboxId);
+  };
+}
+
 /** Caller owns the sandbox lifecycle queue. */
 export async function runVmLifecycle(
   sandbox: VmSandbox,
@@ -127,6 +205,10 @@ export async function runVmLifecycle(
 ) {
   if (sandbox.kind !== "vm" || sandbox.deployment.status === "deleting")
     throw new VmError();
+  const releaseTransition = beginVmPowerTransition(
+    sandbox.id,
+    operation === "stop" ? "stopping" : "starting",
+  );
   try {
     let config = sandbox.config as { vm: Prisma.InputJsonObject };
     if (config.vm.pendingBoot === "rebuild" && operation !== "stop")
@@ -218,7 +300,8 @@ export async function runVmLifecycle(
         trigger ??= "boot";
       }
     }
-    if ((await startVm(sandbox.id)) === "cold") trigger ??= "boot";
+    const boot = await startVm(sandbox.id);
+    if (boot === "cold") trigger ??= "boot";
     if (allocation.dataDiskGiB || allocation.egress) await startVmProxy();
     const fresh = trigger === "first_boot" || trigger === "rebuild";
     if (fresh)
@@ -227,6 +310,9 @@ export async function runVmLifecycle(
         allocation.dataDiskGiB !== undefined,
         allocation.egress,
       );
+    else if (boot === "cold" || operation === "restart")
+      await waitForSshReady(sandbox, 120_000);
+    else await waitForSshReady(sandbox, 30_000);
     await startProcess(
       sandbox.deploymentId,
       resolveSpawnSpec(sandbox.deployment),
@@ -237,6 +323,7 @@ export async function runVmLifecycle(
     if (!fresh && allocation.egress)
       await applyGuestEgress(sandbox, allocation.egress);
     await setVmOutcome(sandbox);
+    clearVmAutoRecoveryCooldown(sandbox.id);
     if (trigger) void runComputerSetup(sandbox, trigger);
     if (allocation.pendingBoot) {
       const current = sandbox.config as { vm: Prisma.InputJsonObject };
@@ -269,6 +356,8 @@ export async function runVmLifecycle(
       });
     }
     throw failure;
+  } finally {
+    releaseTransition();
   }
 }
 

@@ -77,6 +77,7 @@ type SettingsData = {
     config: AgentRevisionConfig;
   } | null;
   canManageCredentials?: boolean;
+  canManageAgents?: boolean;
   canApprovePluginSync?: boolean;
 };
 
@@ -159,6 +160,7 @@ export function AgentSettings({
   const usageT = useTranslations("console.agentUsage");
   const approvalT = useTranslations("console.toolApproval");
   const executable = isExecutableAgentRuntimeKind(settings.runtimeKind);
+  const canManageAgents = settings.canManageAgents ?? false;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
     resolveSettingsTab({ initialSettingsTab, executable }),
   );
@@ -201,7 +203,9 @@ export function AgentSettings({
     [
       { id: "usage", label: usageT("title") },
       { id: "changelog", label: t("changelogTab") },
-      { id: "evolution", label: t("evolutionTab") },
+      ...(canManageAgents
+        ? [{ id: "evolution" as const, label: t("evolutionTab") }]
+        : []),
     ],
     [{ id: "clone", label: t("cloneAgent") }],
   ];
@@ -301,6 +305,7 @@ export function AgentSettings({
                 runtimeKind={settings.runtimeKind}
                 publishedRevision={settings.publishedRevision}
                 canManageCredentials={settings.canManageCredentials}
+                canManageAgents={canManageAgents}
                 canApprovePluginSync={settings.canApprovePluginSync}
                 activePage={
                   formSection
@@ -319,6 +324,7 @@ export function AgentSettings({
                   key={agentId}
                   agentId={agentId}
                   currentRevisionId={settings.publishedRevision?.id ?? null}
+                  canManage={canManageAgents}
                 />
               </div>
             ) : settingsTab === "memories" ? (
@@ -335,7 +341,7 @@ export function AgentSettings({
                   key={`${slug}:${agentId}:triggers`}
                   slug={slug}
                   agentId={agentId}
-                  canManage={settings.canApprovePluginSync ?? false}
+                  canManage={canManageAgents}
                 />
               </div>
             ) : settingsTab === "usage" ? (
@@ -343,7 +349,7 @@ export function AgentSettings({
                 <AgentUsagePanel
                   key={`${slug}:${agentId}:usage`}
                   agentId={agentId}
-                  canManage={settings.canApprovePluginSync ?? false}
+                  canManage={canManageAgents}
                 />
               </div>
             ) : settingsTab === "channels" && executable ? (
@@ -353,6 +359,7 @@ export function AgentSettings({
                   agentId={agentId}
                   connections={channelSettings.connections}
                   ready={ready}
+                  canManage={canManageAgents}
                 />
               </div>
             ) : settingsTab === "a2a" ? (

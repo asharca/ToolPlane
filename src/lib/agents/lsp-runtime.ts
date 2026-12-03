@@ -6,15 +6,18 @@ import { createReadStream, createWriteStream } from "node:fs";
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   realpath,
   rename,
   rm,
+  stat,
+  writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
   assertRuntimeOwner,
@@ -26,17 +29,143 @@ export const LSP_TOOLS_IMAGE =
   process.env.TOOLPLANE_LSP_TOOLS_IMAGE?.trim() ||
   "ghcr.io/asharca/toolplane-lsp-tools:1";
 const MAX_BYTES = 264 * 1024 * 1024;
+type Identity = {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+};
 type Artifact = {
   path: string;
   sha256: string;
   directory: string;
   installer: string;
+  imageId: string;
 };
-let prepared: Promise<Artifact> | undefined;
+type CachedArtifact = Artifact & { identity: Identity };
+export type LspRuntimeVolume = {
+  volume: string;
+  directory: string;
+  sha256: string;
+};
+const lspGlobal = globalThis as typeof globalThis & {
+  __toolplaneLspPrepared?: Promise<CachedArtifact>;
+  __toolplaneLspVolumes?: Map<string, Promise<LspRuntimeVolume>>;
+};
+function volumeCache(): Map<string, Promise<LspRuntimeVolume>> {
+  lspGlobal.__toolplaneLspVolumes ??= new Map();
+  return lspGlobal.__toolplaneLspVolumes;
+}
 const execute = promisify(execFile);
 const fail = () => new Error("PI_LSP_ARTIFACT_UNAVAILABLE");
 
-async function prepare(): Promise<Artifact> {
+async function cacheLock(directory: string) {
+  const info = await stat(/* turbopackIgnore: true */ dirname(directory));
+  const address = `\0toolplane-lsp-artifact-${createHash("sha256")
+    .update(JSON.stringify([directory, info.dev, info.ino]))
+    .digest("hex")}`;
+  const deadline = Date.now() + 15 * 60_000;
+  for (;;) {
+    assertRuntimeOwner(true);
+    const server = createServer((socket) => socket.destroy());
+    const {
+      promise,
+      resolve: acquired,
+      reject,
+    } = Promise.withResolvers<boolean>();
+    server.once("error", (error: NodeJS.ErrnoException) =>
+      error.code === "EADDRINUSE" ? acquired(false) : reject(error),
+    );
+    server.listen(address, () => acquired(true));
+    if (await promise)
+      return () => {
+        const {
+          promise: closed,
+          resolve,
+          reject: failed,
+        } = Promise.withResolvers<void>();
+        server.close((error) => (error ? failed(error) : resolve()));
+        return closed;
+      };
+    if (Date.now() >= deadline) throw fail();
+    await delay(100, undefined, { signal: runtimeAbortSignal() });
+  }
+}
+
+async function identity(path: string): Promise<Identity> {
+  const info = await lstat(/* turbopackIgnore: true */ path);
+  if (
+    !info.isFile() ||
+    info.nlink !== 1 ||
+    info.size > MAX_BYTES ||
+    (await realpath(/* turbopackIgnore: true */ path)) !== path
+  )
+    throw fail();
+  return {
+    dev: info.dev,
+    ino: info.ino,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+  };
+}
+
+async function readCached(
+  directory: string,
+  imageId: string,
+  installer: string,
+): Promise<CachedArtifact | null> {
+  const info = await lstat(/* turbopackIgnore: true */ directory).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  if (!info) return null;
+  if (
+    !info.isDirectory() ||
+    (await realpath(/* turbopackIgnore: true */ directory)) !== directory
+  )
+    throw fail();
+  const path = join(directory, "lsp.archive");
+  const metadataPath = join(directory, "artifact.json");
+  const metadataInfo = await identity(metadataPath);
+  if (metadataInfo.size > 4096) throw fail();
+  const metadata = JSON.parse(
+    await readFile(/* turbopackIgnore: true */ metadataPath, "utf8"),
+  );
+  if (
+    metadata.imageId !== imageId ||
+    metadata.arch !== process.arch ||
+    metadata.platform !== "linux" ||
+    !/^[a-f0-9]{64}$/.test(metadata.sha256)
+  )
+    throw fail();
+  const before = await identity(path);
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(
+    /* turbopackIgnore: true */ path,
+  )) {
+    assertRuntimeOwner(true);
+    hash.update(bytes);
+  }
+  if (
+    hash.digest("hex") !== metadata.sha256 ||
+    JSON.stringify(before) !== JSON.stringify(await identity(path))
+  )
+    throw fail();
+  return {
+    path,
+    sha256: metadata.sha256 as string,
+    directory: `/workspace/.toolplane-tools/lsp/${metadata.sha256}`,
+    installer,
+    imageId,
+    identity: before,
+  };
+}
+
+async function prepare(): Promise<CachedArtifact> {
   assertRuntimeOwner(true);
   const signal = runtimeAbortSignal();
   const image = JSON.parse(
@@ -63,14 +192,32 @@ async function prepare(): Promise<Artifact> {
     join(process.cwd(), "scripts/lsp-tools-install.mjs"),
     "utf8",
   );
-  const parent = join(await realpath(homedir()), ".cache/toolplane/lsp-tools");
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  if ((await realpath(parent)) !== parent) throw fail();
-  const stage = await mkdtemp(join(parent, ".capture-"));
+  const parent = join(
+    await realpath(/* turbopackIgnore: true */ homedir()),
+    ".cache/toolplane/lsp-tools",
+    `linux-${process.arch}`,
+  );
+  await mkdir(/* turbopackIgnore: true */ parent, {
+    recursive: true,
+    mode: 0o700,
+  });
+  if ((await realpath(/* turbopackIgnore: true */ parent)) !== parent)
+    throw fail();
+  const cacheDirectory = join(parent, image.Id.slice(7));
+  const release = await cacheLock(cacheDirectory);
+  const stage = `${cacheDirectory}.prepare-${randomUUID()}`;
   const name = `toolplane-lsp-export-${randomUUID()}`;
-  const path = join(stage, "artifact");
+  const path = join(stage, "lsp.archive");
   let child: ChildProcess | undefined;
   try {
+    const cached = await readCached(cacheDirectory, image.Id, installer).catch(
+      () => null,
+    );
+    if (cached) {
+      assertRuntimeOwner(true);
+      return cached;
+    }
+    await mkdir(/* turbopackIgnore: true */ stage, { mode: 0o700 });
     assertRuntimeOwner(true);
     child = spawn(
       "docker",
@@ -124,7 +271,10 @@ async function prepare(): Promise<Artifact> {
       pipeline(
         child.stdout,
         bounded,
-        createWriteStream(path, { flags: "wx", mode: 0o600 }),
+        createWriteStream(/* turbopackIgnore: true */ path, {
+          flags: "wx",
+          mode: 0o600,
+        }),
       ),
     ];
     try {
@@ -136,31 +286,33 @@ async function prepare(): Promise<Artifact> {
     }
     assertRuntimeOwner(true);
     const sha256 = hash.digest("hex");
-    const destination = join(parent, `${sha256}.archive`);
-    const existing = await lstat(destination).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      },
+    await writeFile(
+      /* turbopackIgnore: true */ join(stage, "artifact.json"),
+      JSON.stringify({
+        imageId: image.Id,
+        platform: "linux",
+        arch: process.arch,
+        sha256,
+      }),
+      { flag: "wx", mode: 0o600 },
     );
-    if (existing) {
-      if (
-        !existing.isFile() ||
-        existing.nlink !== 1 ||
-        existing.size !== size ||
-        (await realpath(destination)) !== destination
-      )
-        throw fail();
-      const digest = createHash("sha256");
-      for await (const bytes of createReadStream(destination))
-        digest.update(bytes);
-      if (digest.digest("hex") !== sha256) throw fail();
-    } else await rename(path, destination);
+    assertRuntimeOwner(true);
+    await rm(/* turbopackIgnore: true */ cacheDirectory, {
+      recursive: true,
+      force: true,
+    });
+    await rename(
+      /* turbopackIgnore: true */ stage,
+      /* turbopackIgnore: true */ cacheDirectory,
+    );
+    const archivePath = join(cacheDirectory, "lsp.archive");
     return {
-      path: destination,
+      path: archivePath,
       sha256,
       directory: `/workspace/.toolplane-tools/lsp/${sha256}`,
       installer,
+      imageId: image.Id,
+      identity: await identity(archivePath),
     };
   } catch {
     throw fail();
@@ -169,7 +321,24 @@ async function prepare(): Promise<Artifact> {
     await execute("docker", ["rm", "--force", name], { timeout: 30_000 }).catch(
       () => undefined,
     );
-    await rm(stage, { recursive: true, force: true });
+    await rm(/* turbopackIgnore: true */ stage, {
+      recursive: true,
+      force: true,
+    });
+    await release();
+  }
+}
+
+export async function lspToolsImagePresent(): Promise<boolean> {
+  try {
+    await execute(
+      "docker",
+      ["image", "inspect", LSP_TOOLS_IMAGE, "--format", "{{.Id}}"],
+      { signal: runtimeAbortSignal(), timeout: 10_000 },
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -177,25 +346,130 @@ async function prepare(): Promise<Artifact> {
 export function prepareLspRuntime(): Promise<Artifact> {
   return trackRuntimeOperation(async () => {
     assertRuntimeOwner(true);
-    if (!prepared) {
+    if (!lspGlobal.__toolplaneLspPrepared) {
       const pending = prepare().catch(() => {
         throw fail();
       });
-      prepared = pending;
+      lspGlobal.__toolplaneLspPrepared = pending;
       void pending.catch(() => {
-        if (prepared === pending) prepared = undefined;
+        if (lspGlobal.__toolplaneLspPrepared === pending)
+          lspGlobal.__toolplaneLspPrepared = undefined;
       });
     }
-    const artifact = await prepared;
+    const artifact = await lspGlobal.__toolplaneLspPrepared;
     assertRuntimeOwner(true);
-    const info = await lstat(artifact.path);
     if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.size > MAX_BYTES ||
-      (await realpath(artifact.path)) !== artifact.path
+      JSON.stringify(await identity(artifact.path)) !==
+      JSON.stringify(artifact.identity)
     )
       throw fail();
-    return artifact;
+    return {
+      path: artifact.path,
+      sha256: artifact.sha256,
+      directory: artifact.directory,
+      installer: artifact.installer,
+      imageId: artifact.imageId,
+    };
+  }, true);
+}
+
+async function populateLspRuntimeVolume(
+  artifact: Artifact,
+): Promise<LspRuntimeVolume> {
+  const volume = `toolplane-lsp-tools-${artifact.sha256.slice(0, 32)}`;
+  await execute(
+    "docker",
+    [
+      "volume",
+      "create",
+      "--label",
+      `toolplane.lsp-tools=${artifact.sha256}`,
+      volume,
+    ],
+    { signal: runtimeAbortSignal(), timeout: 30_000 },
+  );
+  const script = `${artifact.installer}
+const sha256 = process.argv[1];
+const directory = "/workspace/.toolplane-tools/lsp/" + sha256;
+if (!(await verifyLspArtifact(sha256))) {
+  await installLspArtifact(sha256);
+}
+chmodLspTreeReadable(directory);
+`;
+  const ownerSignal = runtimeAbortSignal();
+  assertRuntimeOwner(true);
+  const child = spawn(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "--interactive",
+      "--network",
+      "none",
+      "--read-only",
+      "--user",
+      "0:0",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--mount",
+      `type=volume,src=${volume},dst=/workspace`,
+      "--entrypoint",
+      "node",
+      artifact.imageId,
+      "--input-type=module",
+      "-e",
+      script,
+      artifact.sha256,
+    ],
+    {
+      stdio: ["pipe", "ignore", "pipe"],
+      signal: ownerSignal
+        ? AbortSignal.any([ownerSignal, AbortSignal.timeout(300_000)])
+        : AbortSignal.timeout(300_000),
+    },
+  );
+  let stderr = "";
+  child.stderr.on("data", (bytes: Buffer) => {
+    if (stderr.length < 4096) stderr += bytes.toString("utf8");
+  });
+  const { promise: exited, resolve, reject } = Promise.withResolvers<void>();
+  child.once("error", reject);
+  child.once("close", (code) =>
+    code === 0
+      ? resolve()
+      : reject(new Error(`PI_LSP_VOLUME_PREPARE_FAILED: ${stderr}`)),
+  );
+  await Promise.all([
+    exited,
+    pipeline(
+      createReadStream(/* turbopackIgnore: true */ artifact.path),
+      child.stdin,
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    }),
+  ]);
+  assertRuntimeOwner(true);
+  return { volume, directory: artifact.directory, sha256: artifact.sha256 };
+}
+
+/**
+ * One read-only LSP tools tree per artifact, mounted into new session sandboxes
+ * that enable `lsp` so turns avoid per-session installs and full-tree SHA-256 walks.
+ */
+export function prepareLspRuntimeVolume(): Promise<LspRuntimeVolume> {
+  return trackRuntimeOperation(async () => {
+    const artifact = await prepareLspRuntime();
+    const volumes = volumeCache();
+    const current = volumes.get(artifact.sha256);
+    if (current) return current;
+    const pending = populateLspRuntimeVolume(artifact);
+    volumes.set(artifact.sha256, pending);
+    void pending.catch(() => {
+      if (volumes.get(artifact.sha256) === pending)
+        volumes.delete(artifact.sha256);
+    });
+    return pending;
   }, true);
 }

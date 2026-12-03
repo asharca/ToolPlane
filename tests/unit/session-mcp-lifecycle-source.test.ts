@@ -482,4 +482,18 @@ describe("source-deployment session lifecycle", () => {
     expect(mocks.removeVolume).not.toHaveBeenCalled();
     expectOnlyStoppedSourceWrites();
   });
+
+  it("removes surviving session-mcp containers and config volumes even after restart clears in-memory tracking", async () => {
+    const orphanedProcessId = `session-mcp-${"a".repeat(64)}`;
+    resetGlobals();
+    mocks.update.mockClear();
+    mocks.removeContainer.mockClear();
+    mocks.removeVolume.mockClear();
+
+    await supervisor.stopProcess(orphanedProcessId);
+
+    expect(mocks.removeContainer).toHaveBeenCalledWith(orphanedProcessId);
+    expect(mocks.removeVolume).toHaveBeenCalledWith(orphanedProcessId);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
 });
