@@ -1,9 +1,47 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
-import { ScrollText } from "lucide-react";
+import { PanelRightOpen, ScrollText } from "lucide-react";
+import { Button } from "@/components/motion/button";
 import { DashboardEmptyState } from "@/components/dashboard/DashboardUI";
+
+/** Primary log cell: truncating detail link plus an optional side-panel preview that never overlaps it. */
+export function InspectableCell({
+  href,
+  onInspect,
+  children,
+}: {
+  href: string;
+  onInspect?: () => void;
+  children: ReactNode;
+}) {
+  const common = useTranslations("common");
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <Link
+        href={href}
+        className="min-w-0 flex-1 font-medium text-primary hover:underline [&>span]:block [&>span]:truncate"
+      >
+        {children}
+      </Link>
+      {onInspect ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+          title={common("preview")}
+          aria-label={common("preview")}
+          onClick={onInspect}
+        >
+          <PanelRightOpen className="size-3.5" />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
 
 export function RelativeTime({ value }: { value: string }) {
   const locale = useLocale();
