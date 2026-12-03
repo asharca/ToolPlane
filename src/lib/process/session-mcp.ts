@@ -26,7 +26,7 @@ import {
   liveMcpRuntimeSnapshot,
   mcpRuntimeCredentialIdentity,
 } from "./supervisor";
-import { listMcpTools, mcpRpc } from "./mcp-client";
+import { listMcpTools, mcpRpc, type McpTool } from "./mcp-client";
 import { mcpToolCallDeadlineMs } from "./mcp-tool-timeout";
 import {
   sessionMcpPackageLaunch,
@@ -194,11 +194,16 @@ async function authorizeSessionMcpRequest(
   };
 }
 
+type AuthorizedSessionMcp = Awaited<
+  ReturnType<typeof authorizeSessionMcpRequest>
+>;
+
 async function resolveSessionMcp(
   context: SessionMcpContext,
   deploymentId: string,
   requireToolGrant = true,
   requestedToolName?: string,
+  authorized?: AuthorizedSessionMcp,
 ) {
   const {
     grant,
@@ -208,12 +213,14 @@ async function resolveSessionMcp(
     spec,
     inAgentSandbox,
     toolDeadlineMs,
-  } = await authorizeSessionMcpRequest(
-    context,
-    deploymentId,
-    requireToolGrant,
-    requestedToolName,
-  );
+  } =
+    authorized ??
+    (await authorizeSessionMcpRequest(
+      context,
+      deploymentId,
+      requireToolGrant,
+      requestedToolName,
+    ));
   if (spec.kind === "bridge") {
     assertSessionMcpRecipePinned(deployment);
     if (!grant.runtimeImageDigest)
@@ -349,13 +356,59 @@ async function runSessionMcpOperation<T>(
   return result.value;
 }
 
+const toolCatalogGlobal = globalThis as typeof globalThis & {
+  __toolplaneSessionMcpToolCatalogs?: Map<string, McpTool[]>;
+};
+
+/**
+ * A session container's tool list is fixed by its pinned definition, image,
+ * runtime files and credentials, so later sessions reuse the first listing.
+ */
+function sessionToolCatalogKey(
+  deploymentId: string,
+  authorized: AuthorizedSessionMcp,
+) {
+  const { grant, spec, inAgentSandbox } = authorized;
+  if (spec.kind !== "bridge" || !grant.runtimeImageDigest) return undefined;
+  return JSON.stringify([
+    deploymentId,
+    grant.definitionChecksum,
+    grant.runtimeImageDigest,
+    grant.runtimeFilesChecksum,
+    mcpRuntimeCredentialIdentity(spec),
+    inAgentSandbox,
+  ]);
+}
+
 /** Discovery is protocol evidence only; it never invokes any business tool. */
 export async function listSessionMcpTools(
   context: SessionMcpContext,
   deploymentId: string,
 ) {
+  toolCatalogGlobal.__toolplaneSessionMcpToolCatalogs ??= new Map();
+  const catalogs = toolCatalogGlobal.__toolplaneSessionMcpToolCatalogs;
   return runSessionMcpOperation(context, deploymentId, async () => {
-    const runtime = await resolveSessionMcp(context, deploymentId);
+    const authorized = await authorizeSessionMcpRequest(context, deploymentId);
+    const key = sessionToolCatalogKey(deploymentId, authorized);
+    const cached = key ? catalogs.get(key) : undefined;
+    // Only a cold server skips listing; a live one is checked and listed as usual.
+    if (
+      cached &&
+      !liveMcpRuntimeSnapshot(
+        sessionMcpProcessId(context, deploymentId, authorized.inAgentSandbox),
+      )
+    ) {
+      // The session's first tool call waits for this start in the deployment queue.
+      void warmSessionMcp(context, deploymentId).catch(() => undefined);
+      return cached.filter((tool) => authorized.allowed.has(tool.name));
+    }
+    const runtime = await resolveSessionMcp(
+      context,
+      deploymentId,
+      true,
+      undefined,
+      authorized,
+    );
     const tools = await listMcpTools(runtime.processId, {
       callbackContext: {
         deploymentId,
@@ -366,6 +419,11 @@ export async function listSessionMcpTools(
       // current so grant sync can publish the next revision.
       persistCatalog: runtime.processId === deploymentId,
     });
+    // An empty list may be a rejected catalog; never pin it for later sessions.
+    if (key && tools.length) {
+      if (catalogs.size >= 256) catalogs.clear();
+      catalogs.set(key, tools);
+    }
     return tools.filter((tool) => runtime.allowed.has(tool.name));
   });
 }
@@ -374,10 +432,35 @@ export async function listSessionMcpTools(
 export async function warmSessionMcp(
   context: SessionMcpContext,
   deploymentId: string,
+  detachedOnly = false,
 ): Promise<void> {
   await runSessionMcpOperation(context, deploymentId, async () => {
-    await resolveSessionMcp(context, deploymentId);
+    const authorized = await authorizeSessionMcpRequest(context, deploymentId);
+    // An agent-sandbox placement mounts the session sandbox admission creates.
+    if (detachedOnly && authorized.inAgentSandbox) return;
+    await resolveSessionMcp(context, deploymentId, true, undefined, authorized);
   });
+}
+
+/**
+ * Starts every MCP server the session's revision grants. Before sandbox
+ * admission only servers that do not mount the session sandbox can start.
+ */
+export async function warmRevisionSessionMcps(
+  context: SessionMcpContext,
+  detachedOnly = false,
+): Promise<void> {
+  const revision = await db.agentRevision.findFirst({
+    where: { id: context.agentRevisionId, agentId: context.agentId },
+    select: { config: true },
+  });
+  if (!revision) return;
+  const { mcpGrants } = AgentRevisionConfigSchema.parse(revision.config);
+  await Promise.allSettled(
+    mcpGrants.map((grant) =>
+      warmSessionMcp(context, grant.deploymentId, detachedOnly),
+    ),
+  );
 }
 
 export async function callSessionMcpTool(
