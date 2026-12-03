@@ -78,9 +78,24 @@ const SSH_SERVER_PUBLIC_FIELDS = {
   authType: true,
 } as const;
 
-export async function listSandboxes(workspaceId: string) {
+export async function listSandboxes(
+  workspaceId: string,
+  options?: { excludeSessionSandboxes?: boolean },
+) {
   const sandboxes = await db.sandbox.findMany({
-    where: { workspaceId },
+    where: {
+      workspaceId,
+      ...(options?.excludeSessionSandboxes
+        ? {
+            NOT: {
+              config: {
+                path: ["managedBy"],
+                equals: "agent-conversation",
+              },
+            },
+          }
+        : {}),
+    },
     orderBy: { createdAt: "desc" },
     include: {
       deployment: true,

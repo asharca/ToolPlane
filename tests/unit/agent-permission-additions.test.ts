@@ -154,6 +154,41 @@ describe("settings permission additions", () => {
     after.a2a.policy.targets[0].capabilityIds = ["read"];
     expect(agentPermissionAdditions(before, after)).toEqual([]);
   });
+  it("tracks optional computer injection for environment credentials without changing unchecked checksums", () => {
+    const before = config();
+    const parsed = AgentRevisionConfigSchema.parse(before);
+    expect(
+      Object.hasOwn(
+        parsed.environment.credentialReferences[0],
+        "injectIntoComputer",
+      ),
+    ).toBe(false);
+    expect(marketReleaseChecksum(parsed)).toBe(marketReleaseChecksum(before));
+
+    const enabled = config();
+    enabled.environment.credentialReferences[0].injectIntoComputer = true;
+    expect(agentPermissionAdditions(before, enabled)).toEqual([
+      {
+        kind: "credential",
+        resourceId: "credential",
+        values: ["KEY:computer"],
+      },
+    ]);
+    // Unchecking is a permission reduction and requires no new approval.
+    expect(agentPermissionAdditions(enabled, before)).toEqual([]);
+
+    const freshWithComputer = config();
+    freshWithComputer.environment.credentialReferences[0].injectIntoComputer = true;
+    const emptyBefore = config();
+    emptyBefore.environment.credentialReferences = [];
+    expect(agentPermissionAdditions(emptyBefore, freshWithComputer)).toEqual([
+      {
+        kind: "credential",
+        resourceId: "credential",
+        values: ["KEY:computer"],
+      },
+    ]);
+  });
   it("shows additional builtin tools without requiring MCP consent", () => {
     const before = config();
     const after = config();

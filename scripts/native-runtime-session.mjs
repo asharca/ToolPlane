@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 
@@ -150,7 +151,11 @@ function projectResponse(event) {
 if (import.meta.main) {
   // Native Pi SDK stays alive between turns; console output is never a protocol channel.
   const inputPath = process.argv[2];
-  const input = JSON.parse(await readFile(inputPath, "utf8"));
+  const rawInput =
+    inputPath === "-"
+      ? readFileSync(0, "utf8")
+      : await readFile(inputPath, "utf8");
+  const input = JSON.parse(rawInput);
   if (input.kind !== "pi-sdk") throw new Error("AGENT_RUNTIME_RETIRED");
   const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(input.statePath).digest("hex").slice(0, 32)}.sock`;
   if (process.argv[3] === "serve") await serve(input, socketPath);
@@ -205,12 +210,29 @@ async function request(input, socketPath, inputPath) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     if (!launched) {
+      const stdinBootstrap = inputPath === "-";
       const child = spawn(
         process.execPath,
         // Keep the driver's sandbox node flags (V8 pool) for the resident broker.
         [...process.execArgv, process.argv[1], inputPath, "serve"],
-        { detached: true, stdio: "ignore" },
+        stdinBootstrap
+          ? { detached: true, stdio: ["pipe", "ignore", "ignore"] }
+          : { detached: true, stdio: "ignore" },
       );
+      if (stdinBootstrap) {
+        child.stdin.on("error", () => {});
+        // Pass only non-secret session metadata; turn credentials arrive over the socket.
+        child.stdin.end(
+          `${JSON.stringify({
+            kind: input.kind,
+            binary: input.binary,
+            args: input.args,
+            cwd: input.cwd,
+            statePath: input.statePath,
+            signature: input.signature,
+          })}\n`,
+        );
+      }
       child.unref();
       launched = true;
     }

@@ -948,19 +948,19 @@ const CONTENT: Record<"en" | "zh", MarketingContent> = {
             {
               id: "coord",
               role: "发起者",
-              title: "Coordinator Agent",
+              title: "主协调智能体",
               detail: "拆分任务并附带原始文件名（完整支持 UTF-8 / 中文）",
             },
             {
               id: "gate",
               role: "平台护栏",
-              title: "Depth & Approval Gate",
+              title: "深度与审批闸门",
               detail: "校验递归深度、防循环调用并按策略挂起高风险审批",
             },
             {
               id: "sub",
               role: "子智能体",
-              title: "Audit Sub-Agent",
+              title: "审计子智能体",
               detail: "在独立修订与沙箱内执行，持久化保存工具调用过程",
             },
           ],

@@ -4,7 +4,6 @@ import Link from "next/link";
 import { ArrowLeft, RotateCcw } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Logo } from "@/components/layout/Logo";
-import { Button, ButtonLink } from "@/components/motion/button";
 import { SITE } from "@/lib/site";
 
 export default function AppError({
@@ -27,14 +26,21 @@ export default function AppError({
           {t("serverErrorDesc")}
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-          <Button type="button" onClick={reset}>
+          <button
+            type="button"
+            onClick={reset}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <RotateCcw className="size-4" />
             {t("tryAgain")}
-          </Button>
-          <ButtonLink href="/" variant="secondary">
+          </button>
+          <Link
+            href="/"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border bg-card px-5 text-sm font-medium text-foreground transition-colors hover:border-(--color-border-strong) hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <ArrowLeft className="size-4" />
             {t("backHome")}
-          </ButtonLink>
+          </Link>
         </div>
       </div>
     </div>

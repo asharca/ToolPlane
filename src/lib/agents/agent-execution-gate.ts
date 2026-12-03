@@ -4,6 +4,7 @@ import { getAgentConcurrencySettings } from "@/lib/admin/settings";
 import type { AgentConcurrencySettings } from "@/lib/admin/settings";
 
 type Lease = { key: string; agentId: string };
+type SessionMaintenance = { agentId: string; token: symbol; draft: boolean };
 type Pending = {
   lease: Lease;
   wait: boolean;
@@ -18,6 +19,8 @@ type Gate = {
   maintenance: Map<string, symbol>;
   drafts: Set<string>;
   maintenanceContext: AsyncLocalStorage<ReadonlyMap<string, symbol>>;
+  sessionMaintenance: Map<string, SessionMaintenance>;
+  sessionMaintenanceContext: AsyncLocalStorage<ReadonlyMap<string, symbol>>;
   context: AsyncLocalStorage<Lease>;
   draining: boolean;
   dirty: boolean;
@@ -32,12 +35,35 @@ globals.__agentExecutionGate ??= {
   maintenance: new Map(),
   drafts: new Set(),
   maintenanceContext: new AsyncLocalStorage<ReadonlyMap<string, symbol>>(),
+  sessionMaintenance: new Map(),
+  sessionMaintenanceContext: new AsyncLocalStorage<
+    ReadonlyMap<string, symbol>
+  >(),
   context: new AsyncLocalStorage<Lease>(),
   draining: false,
   dirty: false,
 };
 const gate = globals.__agentExecutionGate;
 gate.drafts ??= new Set();
+gate.sessionMaintenance ??= new Map();
+gate.sessionMaintenanceContext ??= new AsyncLocalStorage<
+  ReadonlyMap<string, symbol>
+>();
+
+function sessionKey(agentId: string, sessionId: string): string {
+  return JSON.stringify([agentId, sessionId]);
+}
+
+function hasExclusiveAgentMaintenance(agentId: string): boolean {
+  return gate.maintenance.has(agentId) && !gate.drafts.has(agentId);
+}
+
+function sessionExecutionBusy(key: string): boolean {
+  return (
+    gate.active.has(key) ||
+    gate.pending.some((pending) => pending.lease.key === key)
+  );
+}
 
 export class AgentExecutionBusyError extends Error {
   constructor() {
@@ -75,9 +101,10 @@ async function drain() {
         for (const active of gate.active.values()) {
           if (active.agentId === lease.agentId) activeForAgent++;
         }
+        const sessionLock = gate.sessionMaintenance.get(lease.key);
         const available =
-          (!gate.maintenance.has(lease.agentId) ||
-            gate.drafts.has(lease.agentId)) &&
+          !hasExclusiveAgentMaintenance(lease.agentId) &&
+          !(sessionLock && !sessionLock.draft) &&
           !gate.active.has(lease.key) &&
           gate.active.size < limits.maxTotal &&
           activeForAgent < limits.maxPerAgent;
@@ -104,6 +131,9 @@ export function refreshAgentExecutionLimits(): void {
 export function agentExecutionBusy(agentId: string): boolean {
   return (
     gate.maintenance.has(agentId) ||
+    [...gate.sessionMaintenance.values()].some(
+      (entry) => entry.agentId === agentId,
+    ) ||
     [...gate.active.values()].some((lease) => lease.agentId === agentId) ||
     gate.pending.some((pending) => pending.lease.agentId === agentId)
   );
@@ -119,7 +149,7 @@ export async function withAgentExecutionLease<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   input.signal?.throwIfAborted();
-  const key = JSON.stringify([input.agentId, input.sessionId]);
+  const key = sessionKey(input.agentId, input.sessionId);
   const inherited = gate.context.getStore();
   if (inherited?.key === key && gate.active.get(key) === inherited) return fn();
 
@@ -191,4 +221,62 @@ export function withAgentMaintenanceLease<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return withAgentMutationLease(agentId, fn, false);
+}
+
+async function withAgentSessionMutationLease<T>(
+  agentId: string,
+  sessionId: string,
+  fn: () => Promise<T>,
+  draft: boolean,
+): Promise<T> {
+  const key = sessionKey(agentId, sessionId);
+  const inheritedAgentToken = gate.maintenanceContext.getStore()?.get(agentId);
+  const ownsExclusiveAgentMaintenance =
+    Boolean(inheritedAgentToken) &&
+    gate.maintenance.get(agentId) === inheritedAgentToken &&
+    !gate.drafts.has(agentId);
+  if (hasExclusiveAgentMaintenance(agentId)) {
+    if (!ownsExclusiveAgentMaintenance) throw new AgentExecutionBusyError();
+    return fn();
+  }
+  const inheritedSession = gate.sessionMaintenanceContext.getStore();
+  const inheritedSessionToken = inheritedSession?.get(key);
+  const existing = gate.sessionMaintenance.get(key);
+  if (inheritedSessionToken && existing?.token === inheritedSessionToken) {
+    if (!draft && existing.draft) throw new AgentExecutionBusyError();
+    return fn();
+  }
+  if (existing || (!draft && sessionExecutionBusy(key))) {
+    throw new AgentExecutionBusyError();
+  }
+  const token = Symbol(key);
+  gate.sessionMaintenance.set(key, { agentId, token, draft });
+  const context = new Map(inheritedSession);
+  context.set(key, token);
+  try {
+    return await gate.sessionMaintenanceContext.run(context, fn);
+  } finally {
+    if (gate.sessionMaintenance.get(key)?.token === token) {
+      gate.sessionMaintenance.delete(key);
+    }
+    refreshAgentExecutionLimits();
+  }
+}
+
+/** Serialize per-session writes with session/agent maintenance without blocking other sessions. */
+export function withAgentSessionDraftLease<T>(
+  agentId: string,
+  sessionId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withAgentSessionMutationLease(agentId, sessionId, fn, true);
+}
+
+/** Serialize destructive per-session maintenance against that session and whole-agent maintenance. */
+export function withAgentSessionMaintenanceLease<T>(
+  agentId: string,
+  sessionId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withAgentSessionMutationLease(agentId, sessionId, fn, false);
 }

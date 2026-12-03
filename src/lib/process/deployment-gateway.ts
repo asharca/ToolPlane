@@ -23,7 +23,11 @@ export async function resolveLiveDeployment(
       id: deploymentId,
       workspace: workspaceAccessWhere(user.id),
     },
-    select: { id: true, workspaceId: true, sandbox: { select: { id: true } } },
+    select: {
+      id: true,
+      workspaceId: true,
+      sandbox: { select: { id: true, kind: true } },
+    },
   });
   if (!dep) {
     return {

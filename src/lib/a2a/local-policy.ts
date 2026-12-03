@@ -58,17 +58,17 @@ export async function assertLocalActor(
   workspaceId: string,
   actorId: string,
 ) {
-  if (
-    !(await tx.workspace.count({
+  const [workspaceCount, userCount] = await Promise.all([
+    tx.workspace.count({
       where: {
         id: workspaceId,
         owner: { status: "active" },
         ...workspaceAccessWhere(actorId),
       },
-    })) ||
-    !(await tx.user.count({ where: { id: actorId, status: "active" } }))
-  )
-    throw missing();
+    }),
+    tx.user.count({ where: { id: actorId, status: "active" } }),
+  ]);
+  if (!workspaceCount || !userCount) throw missing();
 }
 export type LocalTargetReason =
   | "SUBAGENT_RUNTIME_UNAVAILABLE"
@@ -237,6 +237,13 @@ export async function assertLocalGrant(
   for (let index = 0; index < grant.ancestorTaskIds.length; index++) {
     const ancestor = await tx.a2ATask.findUnique({
       where: { id: grant.ancestorTaskIds[index] },
+      select: {
+        id: true,
+        grant: true,
+        cancelRequestedAt: true,
+        deadlineAt: true,
+        state: true,
+      },
     });
     if (
       !ancestor ||

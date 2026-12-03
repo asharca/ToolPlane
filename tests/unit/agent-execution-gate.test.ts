@@ -14,6 +14,8 @@ import {
   withAgentDraftLease,
   withAgentExecutionLease,
   withAgentMaintenanceLease,
+  withAgentSessionDraftLease,
+  withAgentSessionMaintenanceLease,
 } from "@/lib/agents/agent-execution-gate";
 
 function deferred() {
@@ -292,5 +294,141 @@ describe("Agent execution admission", () => {
     hold.resolve();
     await replacement;
     expect(agentExecutionBusy("owner-one")).toBe(false);
+  });
+
+  it("isolates per-session maintenance and draft leases from sibling sessions while respecting whole-agent maintenance", async () => {
+    limits.maxPerAgent = 1;
+    const s1Hold = deferred();
+    const s1Entered = deferred();
+    const s1 = withAgentExecutionLease(
+      { agentId: "scoped", sessionId: "s1" },
+      async () => {
+        s1Entered.resolve();
+        await s1Hold.promise;
+      },
+    );
+    await s1Entered.promise;
+    const s3Work = vi.fn(async () => "s3-done");
+    const s3 = withAgentExecutionLease(
+      { agentId: "scoped", sessionId: "s3" },
+      s3Work,
+    );
+    await flush();
+
+    // Deleting an unrelated idle session succeeds while s1 runs and s3 is queued.
+    await expect(
+      withAgentSessionMaintenanceLease(
+        "scoped",
+        "s2",
+        async () => "deleted-s2",
+      ),
+    ).resolves.toBe("deleted-s2");
+
+    // Active and pending sessions cannot enter per-session maintenance.
+    await expect(
+      withAgentSessionMaintenanceLease("scoped", "s1", async () => "bad"),
+    ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+    await expect(
+      withAgentSessionMaintenanceLease("scoped", "s3", async () => "bad"),
+    ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+
+    // Per-session draft lease is permitted during active execution, blocks session maintenance,
+    // blocks whole-agent maintenance, and cannot upgrade to session maintenance.
+    await withAgentSessionDraftLease("scoped", "s1", async () => {
+      await expect(
+        withAgentSessionDraftLease("scoped", "s1", async () => "nested-draft"),
+      ).resolves.toBe("nested-draft");
+      await expect(
+        withAgentSessionMaintenanceLease("scoped", "s1", async () => "upgrade"),
+      ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+      await expect(
+        withAgentMaintenanceLease("scoped", async () => "agent-maint"),
+      ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+    });
+
+    // Release s1 & s3 so we can verify session maintenance exclusiveness cleanly.
+    s1Hold.resolve();
+    await Promise.all([s1, s3]);
+    expect(s3Work).toHaveBeenCalledOnce();
+
+    const m2Hold = deferred();
+    const m2Entered = deferred();
+    const m2 = withAgentSessionMaintenanceLease("scoped", "s2", async () => {
+      await expect(
+        withAgentSessionDraftLease("scoped", "s2", async () => "nested-draft"),
+      ).resolves.toBe("nested-draft");
+      await expect(
+        withAgentExecutionLease(
+          { agentId: "scoped", sessionId: "s2", wait: false },
+          async () => "admitted",
+        ),
+      ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+      m2Entered.resolve();
+      await m2Hold.promise;
+      return "done";
+    });
+    await m2Entered.promise;
+    expect(agentExecutionBusy("scoped")).toBe(true);
+    await expect(
+      withAgentSessionMaintenanceLease("scoped", "s2", async () => "dup"),
+    ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+    await expect(
+      withAgentSessionDraftLease("scoped", "s2", async () => "dup-draft"),
+    ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+    await expect(
+      withAgentMaintenanceLease("scoped", async () => "agent-maint"),
+    ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+    await expect(
+      withAgentDraftLease("scoped", async () => "agent-draft-ok"),
+    ).resolves.toBe("agent-draft-ok");
+
+    const queuedS2 = vi.fn(async () => "s2-after-delete");
+    const waitingS2 = withAgentExecutionLease(
+      { agentId: "scoped", sessionId: "s2" },
+      queuedS2,
+    );
+    await flush();
+    expect(queuedS2).not.toHaveBeenCalled();
+
+    // Unrelated session execution still starts while s2 maintenance holds its own lease.
+    await expect(
+      withAgentExecutionLease(
+        { agentId: "scoped", sessionId: "s4", wait: false },
+        async () => "s4-ok",
+      ),
+    ).resolves.toBe("s4-ok");
+
+    m2Hold.resolve();
+    await expect(m2).resolves.toBe("done");
+    await expect(waitingS2).resolves.toBe("s2-after-delete");
+
+    // Whole-agent maintenance permits nested session cleanup from owner but rejects outside callers.
+    const attempt = deferred();
+    let staleAttempt: Promise<void> | undefined;
+    await withAgentMaintenanceLease("scoped", async () => {
+      await expect(
+        withAgentSessionMaintenanceLease(
+          "scoped",
+          "s2",
+          async () => "owned-cleanup",
+        ),
+      ).resolves.toBe("owned-cleanup");
+      staleAttempt = (async () => {
+        await attempt.promise;
+        await expect(
+          withAgentSessionMaintenanceLease("scoped", "s2", async () => "stale"),
+        ).rejects.toBeInstanceOf(AgentExecutionBusyError);
+      })();
+    });
+    const replacement = withAgentSessionMaintenanceLease(
+      "scoped",
+      "s2",
+      async () => {
+        attempt.resolve();
+        await staleAttempt;
+      },
+    );
+    await replacement;
+    expect(agentExecutionBusy("scoped")).toBe(false);
   });
 });

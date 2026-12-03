@@ -894,6 +894,7 @@ async function runSessionSandboxAgentTurn(
       skillRoot,
       workspaceRoot,
       mcpServers,
+      sandboxDeploymentId,
     );
   } finally {
     void recordSandboxActivity(options.sandboxId);

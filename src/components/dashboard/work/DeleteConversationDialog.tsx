@@ -23,6 +23,15 @@ export type DeleteConversationTarget = ConversationSummary & {
   workSessionId?: string;
 };
 
+const DELETE_ERROR_CODES = new Set([
+  "work_active",
+  "conversation_busy",
+  "sandbox_access_active",
+  "sandbox_terminal_active",
+  "sandbox_work_active",
+  "workspace_deleting",
+]);
+
 /**
  * Deletes a Work session through its API, or a chat conversation through the
  * server action (which redirects on success).
@@ -50,7 +59,10 @@ export function DeleteConversationDialog({
     <CenterMorphModal
       open={Boolean(target)}
       onOpenChange={(open) => {
-        if (!open && !pending) onClose();
+        if (!open && !pending) {
+          setError("");
+          onClose();
+        }
       }}
     >
       <CenterMorphModalContent
@@ -92,7 +104,21 @@ export function DeleteConversationDialog({
                   { method: "DELETE" },
                 );
                 if (!result.ok) {
-                  setError(result.message ?? t("deleteConversationError"));
+                  setError(
+                    DELETE_ERROR_CODES.has(result.code)
+                      ? t(
+                          `deleteConversationErrors.${
+                            result.code as
+                              | "work_active"
+                              | "conversation_busy"
+                              | "sandbox_access_active"
+                              | "sandbox_terminal_active"
+                              | "sandbox_work_active"
+                              | "workspace_deleting"
+                          }`,
+                        )
+                      : (result.message ?? t("deleteConversationError")),
+                  );
                   return;
                 }
                 notify(t("conversationDeleted"));

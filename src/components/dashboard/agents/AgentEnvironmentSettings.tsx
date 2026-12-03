@@ -3,6 +3,7 @@
 import { type Dispatch, type SetStateAction, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/motion/button/base";
+import { Checkbox } from "@/components/motion/checkbox";
 import { Input } from "@/components/motion/input";
 import { Switch } from "@/components/motion/switch";
 import { BouncyAccordion } from "@/components/motion/bouncy-accordion";
@@ -92,20 +93,45 @@ export function AgentEnvironmentSettings({
     setCredentials(result.credentials ?? []);
     setCredentialsState("loaded");
   }
-  const referencedCredentialIds = (() => {
+  const referencedCredentials = (() => {
     try {
       const definition = JSON.parse(
         environment,
       ) as AgentRevisionConfig["environment"];
-      return new Set(
-        definition.credentialReferences.map(
-          (reference) => reference.credentialId,
-        ),
+      return new Map(
+        definition.credentialReferences.map((reference) => [
+          reference.credentialId,
+          reference,
+        ]),
       );
     } catch {
-      return new Set<string>();
+      return new Map<
+        string,
+        AgentRevisionConfig["environment"]["credentialReferences"][number]
+      >();
     }
   })();
+  function setComputerInjection(credentialId: string, inject: boolean) {
+    setEnvironment((current) => {
+      try {
+        const definition = JSON.parse(
+          current,
+        ) as AgentRevisionConfig["environment"];
+        let updated = false;
+        definition.credentialReferences = definition.credentialReferences.map(
+          (reference) => {
+            if (reference.credentialId !== credentialId) return reference;
+            updated = true;
+            const { injectIntoComputer: _prev, ...rest } = reference;
+            return inject ? { ...rest, injectIntoComputer: true } : rest;
+          },
+        );
+        return updated ? JSON.stringify(definition, null, 2) : current;
+      } catch {
+        return current;
+      }
+    });
+  }
   // A revoked credential can no longer be referenced; leaving it in the draft would fail the next save.
   function dropCredentialReference(credentialId: string) {
     setEnvironment((current) => {
@@ -144,84 +170,99 @@ export function AgentEnvironmentSettings({
               </p>
             ) : credentials.length ? (
               <ul className="m-0 list-none divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 p-0">
-                {credentials.map((credential) => (
-                  <li
-                    key={credential.id}
-                    className="flex min-w-0 items-center gap-3 px-4 py-2"
-                  >
-                    <span
-                      className={`min-w-0 flex-1 truncate font-mono text-sm ${credential.revokedAt ? "text-muted-foreground line-through" : ""}`}
+                {credentials.map((credential) => {
+                  const referenced = referencedCredentials.get(credential.id);
+                  return (
+                    <li
+                      key={credential.id}
+                      className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-2"
                     >
-                      {credential.name}
-                    </span>
-                    {credential.revokedAt ? (
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {r("credentialRevoked")}
+                      <span
+                        className={`min-w-0 flex-1 truncate font-mono text-sm ${credential.revokedAt ? "text-muted-foreground line-through" : ""}`}
+                      >
+                        {credential.name}
                       </span>
-                    ) : (
-                      <>
-                        {referencedCredentialIds.has(credential.id) ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {r("credentialReferenced")}
-                          </span>
-                        ) : (
+                      {credential.revokedAt ? (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {r("credentialRevoked")}
+                        </span>
+                      ) : (
+                        <>
+                          {referenced ? (
+                            <>
+                              <Checkbox
+                                checked={referenced.injectIntoComputer === true}
+                                disabled={pending || !environment.trim()}
+                                label={r("credentialInjectComputer")}
+                                className="shrink-0"
+                                onCheckedChange={(checked) => {
+                                  setComputerInjection(credential.id, checked);
+                                  onReviewStale();
+                                }}
+                              />
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {r("credentialReferenced")}
+                              </span>
+                            </>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={pending || !environment.trim()}
+                              onClick={() =>
+                                void perform(async () => {
+                                  const definition = JSON.parse(
+                                    environment,
+                                  ) as AgentRevisionConfig["environment"];
+                                  definition.credentialReferences = [
+                                    ...definition.credentialReferences.filter(
+                                      (reference) =>
+                                        reference.name !== credential.name,
+                                    ),
+                                    {
+                                      name: credential.name,
+                                      credentialId: credential.id,
+                                    },
+                                  ];
+                                  setEnvironment(
+                                    JSON.stringify(definition, null, 2),
+                                  );
+                                  onReviewStale();
+                                })
+                              }
+                            >
+                              {r("credentialRef")}
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={pending || !environment.trim()}
+                            disabled={pending}
                             onClick={() =>
                               void perform(async () => {
-                                const definition = JSON.parse(
-                                  environment,
-                                ) as AgentRevisionConfig["environment"];
-                                definition.credentialReferences = [
-                                  ...definition.credentialReferences.filter(
-                                    (reference) =>
-                                      reference.name !== credential.name,
-                                  ),
-                                  {
-                                    name: credential.name,
-                                    credentialId: credential.id,
-                                  },
-                                ];
-                                setEnvironment(
-                                  JSON.stringify(definition, null, 2),
-                                );
+                                const data = identity();
+                                data.set("credentialId", credential.id);
+                                const result =
+                                  await revokeAgentEnvironmentCredentialAction(
+                                    data,
+                                  );
+                                if ("error" in result)
+                                  throw new DisplayError(result.error);
+                                dropCredentialReference(credential.id);
+                                await loadCredentials();
                                 onReviewStale();
                               })
                             }
                           >
-                            {r("credentialRef")}
+                            {r("revokeCredential")}
                           </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={pending}
-                          onClick={() =>
-                            void perform(async () => {
-                              const data = identity();
-                              data.set("credentialId", credential.id);
-                              const result =
-                                await revokeAgentEnvironmentCredentialAction(
-                                  data,
-                                );
-                              if ("error" in result)
-                                throw new DisplayError(result.error);
-                              dropCredentialReference(credential.id);
-                              await loadCredentials();
-                              onReviewStale();
-                            })
-                          }
-                        >
-                          {r("revokeCredential")}
-                        </Button>
-                      </>
-                    )}
-                  </li>
-                ))}
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-sm text-muted-foreground">

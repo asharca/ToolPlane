@@ -117,17 +117,37 @@ export async function agentComputerView(
   };
 }
 
-async function viewerAccess(scope: WorkspaceScope, agentId: string) {
-  const [manage, resources] = await Promise.all([
+async function viewerAccess(
+  scope: WorkspaceScope,
+  agentId: string,
+  needResourceScope = false,
+) {
+  if (!needResourceScope && Array.isArray(scope.permissions)) {
+    const manageable = await isManageableAgent(scope.id, agentId);
+    const canManage = scope.permissions.includes("agents") && manageable;
+    const manager =
+      scope.role !== "member" && scope.permissions.includes("resources");
+    return {
+      manageable,
+      canManage,
+      resources: null,
+      canCreate: canManage && manager,
+      // The VM screen route admits workspace owners and admins only.
+      screen: manager,
+    };
+  }
+  const [manage, resources, manageable] = await Promise.all([
     resolveWorkspaceScope({ id: scope.id }, scope.actorUserId, "agents"),
     resolveWorkspaceScope({ id: scope.id }, scope.actorUserId, "resources"),
+    isManageableAgent(scope.id, agentId),
   ]);
-  const canManage =
-    Boolean(manage) && (await isManageableAgent(scope.id, agentId));
+  const canManage = Boolean(manage) && manageable;
   const manager = Boolean(resources && resources.role !== "member");
   return {
+    manageable,
     canManage,
     resources: canManage && manager ? resources : null,
+    canCreate: Boolean(canManage && manager),
     // The VM screen route admits workspace owners and admins only.
     screen: manager,
   };
@@ -144,10 +164,49 @@ export async function getAgentComputerState(
   return {
     available: vmHostConfigured(),
     canManage: access.canManage,
-    canCreate: Boolean(access.resources),
+    canCreate: access.canCreate,
     canViewScreen: access.screen,
+    canWake: Boolean(computer?.enabled && access.manageable),
     computer,
   };
+}
+
+/**
+ * Wakes an already-enabled dedicated computer from sleep or error for any
+ * workspace member; never creates, enables, disables, or creates attachments.
+ */
+export async function wakeAgentComputer(
+  scope: WorkspaceScope,
+  agentId: string,
+): Promise<AgentComputerState> {
+  if (!runtimeCanOperate())
+    throw new AgentComputerError("AGENT_COMPUTER_UNAVAILABLE");
+  if (!(await isManageableAgent(scope.id, agentId)))
+    throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
+  const agent = await db.agent.findFirst({
+    where: {
+      id: agentId,
+      workspace: workspaceScopeWhere(scope),
+      retiredAt: null,
+      runtimeKind: "pi-sdk",
+    },
+    select: {
+      computerSandboxId: true,
+      externalSandboxes: {
+        where: { access: "full" },
+        select: { sandboxId: true },
+      },
+    },
+  });
+  const computerId = agent?.computerSandboxId;
+  const enabled = Boolean(
+    computerId &&
+      agent?.externalSandboxes.some((row) => row.sandboxId === computerId),
+  );
+  if (!computerId || !enabled)
+    throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
+  setComputerPower(scope.id, computerId, true);
+  return getAgentComputerState(scope, agentId);
 }
 
 /**
@@ -162,7 +221,7 @@ export async function setAgentComputerEnabled(
   agentId: string,
   enabled: boolean,
 ): Promise<AgentComputerState> {
-  const access = await viewerAccess(scope, agentId);
+  const access = await viewerAccess(scope, agentId, true);
   if (!access.canManage)
     throw new AgentComputerError("AGENT_COMPUTER_FORBIDDEN");
   if (!runtimeCanOperate())

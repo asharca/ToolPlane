@@ -492,6 +492,17 @@ export async function handleMessageFeedback(
         role: "assistant",
         conversation: { agentId, agent: { workspaceId: scope.workspaceId } },
       },
+      include: {
+        conversation: {
+          select: {
+            runtimeSessionKey: true,
+            triggerId: true,
+            workSession: {
+              select: { id: true, workspaceId: true, agentId: true },
+            },
+          },
+        },
+      },
     });
     if (!message) throw new EvolutionError("NOT_FOUND");
     if (
@@ -507,41 +518,44 @@ export async function handleMessageFeedback(
     )
       throw new EvolutionError("NOT_FOUND");
     if (!canReview) {
-      const ownWork = await db.workSession.findFirst({
-        where: {
-          conversationId,
-          agentId,
-          workspaceId: scope.workspaceId,
-          a2aActorId: scope.actorId,
-        },
-      });
-      const binding = await db.a2AEntryBinding.findFirst({
-        where: {
-          sourceId: ownWork?.id ?? conversationId,
-          context: { agentId, workspaceId: scope.workspaceId },
-        },
-        include: { lastTask: true },
-      });
-      const grant = binding?.lastTask.grant as unknown as TaskGrant | undefined;
-      if (
-        !binding ||
-        !grant ||
-        !isLocalGrant(grant) ||
-        grant.actorId !== scope.actorId
-      )
-        throw new EvolutionError("NOT_FOUND");
-      try {
-        await getConsoleTaskTree(
-          {
-            workspaceId: scope.workspaceId,
-            agentId,
-            actorId: scope.actorId,
-            slug,
+      const workspaceVisible =
+        (message.conversation.workSession?.workspaceId === scope.workspaceId &&
+          message.conversation.workSession.agentId === agentId) ||
+        Boolean(
+          message.conversation.runtimeSessionKey?.startsWith("channel:"),
+        ) ||
+        Boolean(message.conversation.triggerId);
+      if (!workspaceVisible) {
+        const binding = await db.a2AEntryBinding.findFirst({
+          where: {
+            sourceId: conversationId,
+            context: { agentId, workspaceId: scope.workspaceId },
           },
-          binding.lastTask.rootTaskId ?? binding.lastTask.id,
-        );
-      } catch {
-        throw new EvolutionError("NOT_FOUND");
+          include: { lastTask: true },
+        });
+        const grant = binding?.lastTask.grant as unknown as
+          | TaskGrant
+          | undefined;
+        if (
+          !binding ||
+          !grant ||
+          !isLocalGrant(grant) ||
+          grant.actorId !== scope.actorId
+        )
+          throw new EvolutionError("NOT_FOUND");
+        try {
+          await getConsoleTaskTree(
+            {
+              workspaceId: scope.workspaceId,
+              agentId,
+              actorId: scope.actorId,
+              slug,
+            },
+            binding.lastTask.rootTaskId ?? binding.lastTask.id,
+          );
+        } catch {
+          throw new EvolutionError("NOT_FOUND");
+        }
       }
     }
     const where = {

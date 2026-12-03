@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   effectiveStatus: vi.fn(),
   runVmLifecycle: vi.fn(),
   enqueueSandboxOperation: vi.fn(),
+  createVmSandbox: vi.fn(),
   resolveWorkspaceScope: vi.fn(),
   isManageableAgent: vi.fn(),
   runtimeCanOperate: vi.fn(),
@@ -48,7 +49,7 @@ vi.mock("@/lib/sandboxes/vm/libvirt", () => ({
 }));
 
 vi.mock("@/lib/sandboxes/vm/management", () => ({
-  createVmSandbox: vi.fn(),
+  createVmSandbox: mocks.createVmSandbox,
   VmCreationError: class VmCreationError extends Error {},
 }));
 
@@ -77,7 +78,9 @@ vi.mock("@/lib/agents/agent-execution-gate", () => ({
 
 import {
   agentComputerView,
+  getAgentComputerState,
   setAgentComputerEnabled,
+  wakeAgentComputer,
 } from "@/lib/agents/computer";
 import { beginVmPowerTransition } from "@/lib/sandboxes/vm/lifecycle";
 import type { WorkspaceScope } from "@/lib/workspace/scope";
@@ -253,5 +256,112 @@ describe("agent computer power and sleep state", () => {
       expect.objectContaining({ id: "vm-1" }),
       "stop",
     );
+  });
+
+  it("exposes canWake=true to ordinary members only for an already-enabled computer", async () => {
+    const memberScope = {
+      id: "ws-1",
+      slug: "ws",
+      actorUserId: "member-1",
+      role: "member",
+    } as unknown as WorkspaceScope;
+    mocks.resolveWorkspaceScope.mockResolvedValue(null);
+    mocks.agentFindFirst.mockResolvedValue(
+      makeComputerAgent({ enabled: true, deploymentStatus: "stopped" }),
+    );
+
+    const enabledState = await getAgentComputerState(memberScope, "agent-1");
+    expect(enabledState.canManage).toBe(false);
+    expect(enabledState.canCreate).toBe(false);
+    expect(enabledState.canViewScreen).toBe(false);
+    expect(enabledState.canWake).toBe(true);
+    expect(enabledState.computer?.status).toBe("sleeping");
+
+    mocks.agentFindFirst.mockResolvedValue(
+      makeComputerAgent({ enabled: false, deploymentStatus: "stopped" }),
+    );
+    const disabledState = await getAgentComputerState(memberScope, "agent-1");
+    expect(disabledState.canWake).toBe(false);
+  });
+
+  it("allows ordinary members to wake an already-enabled sleeping computer without touching attachments", async () => {
+    const memberScope = {
+      id: "ws-1",
+      slug: "ws",
+      actorUserId: "member-1",
+      role: "member",
+    } as unknown as WorkspaceScope;
+    const queuedOps: Array<() => Promise<unknown>> = [];
+    mocks.resolveWorkspaceScope.mockResolvedValue(null);
+    mocks.enqueueSandboxOperation.mockImplementation(
+      (_ws: string, _sb: string, op: () => Promise<unknown>) => {
+        const done = Promise.resolve().then(op);
+        queuedOps.push(() => done);
+        return done;
+      },
+    );
+    mocks.agentFindFirst
+      .mockResolvedValueOnce({
+        computerSandboxId: "vm-1",
+        externalSandboxes: [{ sandboxId: "vm-1" }],
+      })
+      .mockResolvedValueOnce(
+        makeComputerAgent({ enabled: true, deploymentStatus: "stopped" }),
+      );
+    mocks.sandboxFindFirst.mockResolvedValue({
+      id: "vm-1",
+      workspaceId: "ws-1",
+      kind: "vm",
+      deploymentId: "dep-1",
+      deployment: { status: "stopped" },
+    });
+
+    const state = await wakeAgentComputer(memberScope, "agent-1");
+    expect(state.computer?.status).toBe("starting");
+    expect(mocks.externalUpsert).not.toHaveBeenCalled();
+    expect(mocks.createVmSandbox).not.toHaveBeenCalled();
+
+    await Promise.all(queuedOps.map((run) => run()));
+    expect(mocks.runVmLifecycle).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "vm-1" }),
+      "start",
+    );
+  });
+
+  it("rejects member wake when the computer is disabled or missing and rejects member toggle", async () => {
+    const memberScope = {
+      id: "ws-1",
+      slug: "ws",
+      actorUserId: "member-1",
+      role: "member",
+    } as unknown as WorkspaceScope;
+    mocks.resolveWorkspaceScope.mockResolvedValue(null);
+
+    mocks.agentFindFirst.mockResolvedValueOnce({
+      computerSandboxId: "vm-1",
+      externalSandboxes: [],
+    });
+    await expect(
+      wakeAgentComputer(memberScope, "agent-1"),
+    ).rejects.toMatchObject({
+      code: "AGENT_COMPUTER_FORBIDDEN",
+    });
+
+    mocks.agentFindFirst.mockResolvedValueOnce({
+      computerSandboxId: null,
+      externalSandboxes: [],
+    });
+    await expect(
+      wakeAgentComputer(memberScope, "agent-1"),
+    ).rejects.toMatchObject({
+      code: "AGENT_COMPUTER_FORBIDDEN",
+    });
+
+    await expect(
+      setAgentComputerEnabled(memberScope, "agent-1", true),
+    ).rejects.toMatchObject({
+      code: "AGENT_COMPUTER_FORBIDDEN",
+    });
+    expect(mocks.runVmLifecycle).not.toHaveBeenCalled();
   });
 });

@@ -156,12 +156,17 @@ export function useWorkspacePanels({
     desktopPanel === "computer" || mobilePanel === "computer",
   );
   const [screenReload, setScreenReload] = useState(0);
+  const [desktopSwitchPending, setDesktopSwitchPending] = useState<{
+    scope: string;
+    pending: boolean;
+  }>({ scope: sessionScope, pending: false });
   const desktop = useAgentDesktop({
     slug,
     agentId: desktopAgentId,
     conversationId,
     revision: desktopRevision,
     onChanged: () => {
+      setDesktopSwitchPending({ scope: sessionScope, pending: true });
       setScreenReload((current) => current + 1);
       refreshSession?.();
     },
@@ -230,16 +235,67 @@ export function useWorkspacePanels({
     screenControlRequest.scope === composerScope
       ? screenControlRequest.value
       : 0;
+  // Opening files, terminal or the browser wakes a session sandbox that idled
+  // out, through the same start path a turn uses; nothing else starts it.
+  const openPanel = desktopPanel ?? mobilePanel;
+  const wakeKey =
+    sandboxApiBase &&
+    !controlSandbox?.running &&
+    ((controlSandbox &&
+      !controlSandbox.readOnly &&
+      (openPanel === "files" || openPanel === "terminal")) ||
+      (openPanel === "screen" && desktop.checked))
+      ? `${sandboxApiBase}:${controlSandbox?.id ?? "pending"}`
+      : null;
+  const [wake, setWake] = useState<{
+    key: string;
+    state: "starting" | "failed";
+  } | null>(null);
+  const sandboxWake = wakeKey && wake?.key === wakeKey ? wake.state : null;
+  const refreshSandboxRef = useRef(refreshSandbox);
+  refreshSandboxRef.current = refreshSandbox;
+  useEffect(() => {
+    if (!wakeKey || !sandboxApiBase) {
+      setWake(null);
+      return;
+    }
+    if (wake?.key === wakeKey) return;
+    setWake({ key: wakeKey, state: "starting" });
+    void apiRequest(`${sandboxApiBase}/wake`, { method: "POST" }).then(
+      (result) => {
+        if (!result.ok) {
+          setWake((current) =>
+            current?.key === wakeKey
+              ? { ...current, state: "failed" }
+              : current,
+          );
+          return;
+        }
+        refreshSandboxRef.current?.();
+      },
+    );
+  }, [wakeKey, sandboxApiBase, wake?.key]);
+  const desktopSwitched =
+    desktopSwitchPending.scope === sessionScope &&
+    desktopSwitchPending.pending &&
+    !hasScreen;
+  const sandboxStarting =
+    sandboxWake === "starting" ||
+    ["copying", "provisioning"].includes(controlSandbox?.status ?? "");
   const awaitingDesktop =
-    desktop.visible && desktop.checked && !hasScreen && conversationId !== null;
+    desktop.visible &&
+    desktop.checked &&
+    !hasScreen &&
+    conversationId !== null &&
+    (desktopSwitched ||
+      sandboxStarting ||
+      (screenRunning && openPanel === "screen"));
   const displayPollKey = awaitingDesktop
     ? `${screenKey}:${conversationId}:${screenReload}`
     : "";
   const [displayPoll, setDisplayPoll] = useState({ key: "", tick: 0 });
   const displayPollTick =
     displayPoll.key === displayPollKey ? displayPoll.tick : 0;
-  const refreshSandboxRef = useRef(refreshSandbox);
-  refreshSandboxRef.current = refreshSandbox;
 
   useEffect(() => {
     if (!displayPollKey || displayPollTick >= DESKTOP_DISPLAY_POLL_LIMIT)
@@ -436,45 +492,6 @@ export function useWorkspacePanels({
       setMobilePanelForSession,
     ],
   );
-
-  // Opening files, terminal or the browser wakes a session sandbox that idled
-  // out, through the same start path a turn uses; nothing else starts it.
-  const openPanel = desktopPanel ?? mobilePanel;
-  const wakeKey =
-    sandboxApiBase &&
-    !controlSandbox?.running &&
-    ((controlSandbox &&
-      !controlSandbox.readOnly &&
-      (openPanel === "files" || openPanel === "terminal")) ||
-      (openPanel === "screen" && desktop.checked))
-      ? `${sandboxApiBase}:${controlSandbox?.id ?? "pending"}`
-      : null;
-  const [wake, setWake] = useState<{
-    key: string;
-    state: "starting" | "failed";
-  } | null>(null);
-  const sandboxWake = wakeKey && wake?.key === wakeKey ? wake.state : null;
-  useEffect(() => {
-    if (!wakeKey || !sandboxApiBase) {
-      setWake(null);
-      return;
-    }
-    if (wake?.key === wakeKey) return;
-    setWake({ key: wakeKey, state: "starting" });
-    void apiRequest(`${sandboxApiBase}/wake`, { method: "POST" }).then(
-      (result) => {
-        if (!result.ok) {
-          setWake((current) =>
-            current?.key === wakeKey
-              ? { ...current, state: "failed" }
-              : current,
-          );
-          return;
-        }
-        refreshSandboxRef.current?.();
-      },
-    );
-  }, [wakeKey, sandboxApiBase, wake?.key]);
 
   function togglePanel(panel: WorkPanel) {
     if (panel === "screen") {
@@ -1221,7 +1238,8 @@ export function WorkspacePanels({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              {effectiveDesktopPanel === "computer" ? (
+              {effectiveDesktopPanel === "computer" &&
+              panels.computer.state?.canManage ? (
                 <>
                   <ComputerPowerSwitch control={panels.computer} />
                   <span
@@ -1230,7 +1248,8 @@ export function WorkspacePanels({
                   />
                 </>
               ) : effectiveDesktopPanel === "screen" &&
-                panels.desktop.visible ? (
+                panels.desktop.visible &&
+                panels.desktop.state?.canManage ? (
                 <>
                   <DesktopPowerSwitch control={panels.desktop} />
                   <span
@@ -1340,10 +1359,12 @@ export function WorkspacePanels({
                   <StatusBadge status={computerStatus} />
                 ) : null}
               </div>
-              {effectiveMobilePanel === "computer" ? (
+              {effectiveMobilePanel === "computer" &&
+              panels.computer.state?.canManage ? (
                 <ComputerPowerSwitch control={panels.computer} />
               ) : effectiveMobilePanel === "screen" &&
-                panels.desktop.visible ? (
+                panels.desktop.visible &&
+                panels.desktop.state?.canManage ? (
                 <DesktopPowerSwitch control={panels.desktop} />
               ) : null}
             </header>

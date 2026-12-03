@@ -12,6 +12,7 @@ export type WorkAgent = {
   pinned: boolean;
   supportsWork: boolean;
   ready: boolean;
+  a2aEnabled?: boolean;
   runtimeKind: string | null;
   currentRevisionVersion?: number;
   mcpToolsUpdated?: {

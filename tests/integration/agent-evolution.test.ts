@@ -667,3 +667,151 @@ it("bills actual reflection model usage to both ledgers and enforces evolution a
     "AGENT_BUDGET_EXCEEDED",
   );
 });
+it("allows workspace members to read and write personal feedback on workspace-visible work and channel messages without leaking other users' feedback or widening evolution management", async () => {
+  const workConv = await createConversation(scope.workspaceId, scope.agentId);
+  if (!workConv) throw new Error("Work conversation fixture was not created");
+  await db.workSession.create({
+    data: {
+      workspaceId: scope.workspaceId,
+      agentId: scope.agentId,
+      conversationId: workConv.id,
+      a2aActorId: scope.actorId,
+      runtimeKind: "pi-sdk",
+      status: "completed",
+      task: "Workspace shared task",
+    },
+  });
+  const workMsg = await db.message.create({
+    data: {
+      conversationId: workConv.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "Shared work result" }],
+    },
+  });
+
+  auth.id = scope.actorId;
+  const ownerPut = await handleMessageFeedback(
+    request("PUT", { rating: "positive", comment: "Owner note" }),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(ownerPut.status).toBe(200);
+
+  auth.id = memberId;
+  const memberGetInitial = await handleMessageFeedback(
+    request("GET"),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(memberGetInitial.status).toBe(200);
+  expect((await memberGetInitial.json()).data).toBeNull();
+
+  const memberPut = await handleMessageFeedback(
+    request("PUT", { rating: "negative", comment: "Member note" }),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(memberPut.status).toBe(200);
+  expect((await memberPut.json()).data.createdById).toBe(memberId);
+
+  auth.id = scope.actorId;
+  const ownerGet = await handleMessageFeedback(
+    request("GET"),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(ownerGet.status).toBe(200);
+  expect((await ownerGet.json()).data.comment).toBe("Owner note");
+
+  auth.id = memberId;
+  const memberGetSaved = await handleMessageFeedback(
+    request("GET"),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(memberGetSaved.status).toBe(200);
+  expect((await memberGetSaved.json()).data.comment).toBe("Member note");
+
+  const memberDelete = await handleMessageFeedback(
+    request("PUT", { rating: null }),
+    scope.agentId,
+    workConv.id,
+    workMsg.id,
+  );
+  expect(memberDelete.status).toBe(200);
+  expect(
+    await db.agentMessageFeedback.count({ where: { messageId: workMsg.id } }),
+  ).toBe(1);
+
+  auth.id = outsiderId;
+  expect(
+    (
+      await handleMessageFeedback(
+        request("GET"),
+        scope.agentId,
+        workConv.id,
+        workMsg.id,
+      )
+    ).status,
+  ).toBe(404);
+
+  const channelConv = await db.conversation.create({
+    data: {
+      agentId: scope.agentId,
+      agentRevisionId: baseId,
+      legacyRevisionUnresolved: false,
+      runtimeSessionKey: `channel:conn-${stamp}:chat-1`,
+    },
+  });
+  const channelMsg = await db.message.create({
+    data: {
+      conversationId: channelConv.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "Channel reply" }],
+    },
+  });
+
+  auth.id = memberId;
+  expect(
+    (
+      await handleMessageFeedback(
+        request("GET"),
+        scope.agentId,
+        channelConv.id,
+        channelMsg.id,
+      )
+    ).status,
+  ).toBe(200);
+  const channelPut = await handleMessageFeedback(
+    request("PUT", { rating: "positive", comment: "Good channel reply" }),
+    scope.agentId,
+    channelConv.id,
+    channelMsg.id,
+  );
+  expect(channelPut.status).toBe(200);
+  expect((await channelPut.json()).data.createdById).toBe(memberId);
+
+  const evolutionFeedback = await handleEvolution(
+    request("GET"),
+    scope.agentId,
+    "feedback",
+  );
+  expect(evolutionFeedback.status).toBe(403);
+
+  auth.id = outsiderId;
+  expect(
+    (
+      await handleMessageFeedback(
+        request("GET"),
+        scope.agentId,
+        channelConv.id,
+        channelMsg.id,
+      )
+    ).status,
+  ).toBe(404);
+});

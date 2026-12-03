@@ -65,85 +65,92 @@ async function authorizeSession(context: SessionMcpContext, stopping = false) {
   assertRuntimeOwner(stopping);
   if (Boolean(context.conversationId) === Boolean(context.a2aContextId))
     throw new Error("MCP_SESSION_REQUIRED");
-  const agent = await db.agent.findFirst({
-    where: {
-      id: context.agentId,
-      workspaceId: context.workspaceId,
-      ...(stopping
-        ? {}
-        : {
-            retiredAt: null,
-            runtimeKind: { in: ["pi-sdk"] },
-            workspace: { status: "active" },
-          }),
-    },
-    select: { id: true, runtimeKind: true },
-  });
-  if (!agent) throw new Error("MCP_SESSION_FORBIDDEN");
-  const where = {
+  const sessionWhere = {
     agentId: context.agentId,
     agentRevisionId: context.agentRevisionId,
     legacyRevisionUnresolved: false,
   };
-  const session = context.conversationId
-    ? await db.conversation.findFirst({
-        where: { ...where, id: context.conversationId },
-        select: { id: true },
-      })
-    : await db.a2AContext.findFirst({
-        where: {
-          ...where,
-          id: context.a2aContextId,
-          workspaceId: context.workspaceId,
-          ...(stopping ? {} : { expiresAt: { gt: new Date() } }),
-        },
-        select: { id: true },
-      });
-  if (!session) throw new Error("MCP_SESSION_FORBIDDEN");
-  const revision = await db.agentRevision.findFirst({
-    where: { id: context.agentRevisionId, agentId: context.agentId },
-    select: { config: true },
-  });
+  const [agent, session, revision] = await Promise.all([
+    db.agent.findFirst({
+      where: {
+        id: context.agentId,
+        workspaceId: context.workspaceId,
+        ...(stopping
+          ? {}
+          : {
+              retiredAt: null,
+              runtimeKind: { in: ["pi-sdk"] },
+              workspace: { status: "active" },
+            }),
+      },
+      select: { id: true, runtimeKind: true },
+    }),
+    context.conversationId
+      ? db.conversation.findFirst({
+          where: { ...sessionWhere, id: context.conversationId },
+          select: { id: true },
+        })
+      : db.a2AContext.findFirst({
+          where: {
+            ...sessionWhere,
+            id: context.a2aContextId,
+            workspaceId: context.workspaceId,
+            ...(stopping ? {} : { expiresAt: { gt: new Date() } }),
+          },
+          select: { id: true },
+        }),
+    db.agentRevision.findFirst({
+      where: { id: context.agentRevisionId, agentId: context.agentId },
+      select: { config: true },
+    }),
+  ]);
+  if (!agent || !session) throw new Error("MCP_SESSION_FORBIDDEN");
   if (!revision) throw new Error("MCP_REVISION_FORBIDDEN");
   const config = AgentRevisionConfigSchema.parse(revision.config);
   if (!stopping && config.runtimeKind !== agent.runtimeKind)
     throw new Error("MCP_REVISION_FORBIDDEN");
   if (!stopping) {
-    await assertMarketReleasesExecutable(
-      db,
-      config.packages.map((entry) => entry.releaseId),
-    );
-    await assertAgentEnvironmentCredentialReferences(
-      db,
-      context.workspaceId,
-      context.agentId,
-      config.environment.credentialReferences,
-    );
+    await Promise.all([
+      assertMarketReleasesExecutable(
+        db,
+        config.packages.map((entry) => entry.releaseId),
+      ),
+      assertAgentEnvironmentCredentialReferences(
+        db,
+        context.workspaceId,
+        context.agentId,
+        config.environment.credentialReferences,
+      ),
+    ]);
   }
   return config;
 }
 
-async function resolveSessionMcp(
+async function authorizeSessionMcpRequest(
   context: SessionMcpContext,
   deploymentId: string,
   requireToolGrant = true,
   requestedToolName?: string,
 ) {
-  const revision = await authorizeSession(context);
+  const [revision, binding, deployment, runtimeFilesChecksum] =
+    await Promise.all([
+      authorizeSession(context),
+      db.agentServer.findUnique({
+        where: {
+          agentId_deploymentId: { agentId: context.agentId, deploymentId },
+        },
+      }),
+      db.deployment.findFirst({
+        where: { id: deploymentId, workspaceId: context.workspaceId },
+      }),
+      mcpRuntimeFilesChecksum(db, deploymentId),
+    ]);
   const grant = revision.mcpGrants.find(
     (entry) => entry.deploymentId === deploymentId,
   );
-  if (!grant) throw new Error("MCP_GRANT_REVOKED");
-  const binding = await db.agentServer.findUnique({
-    where: { agentId_deploymentId: { agentId: context.agentId, deploymentId } },
-  });
-  const deployment = await db.deployment.findFirst({
-    where: { id: deploymentId, workspaceId: context.workspaceId },
-  });
-  if (!binding || !deployment) throw new Error("MCP_GRANT_REVOKED");
+  if (!grant || !binding || !deployment) throw new Error("MCP_GRANT_REVOKED");
   if (grant.definitionChecksum !== mcpDefinitionChecksum(deployment))
     throw new Error("MCP_DEFINITION_CHANGED");
-  const runtimeFilesChecksum = await mcpRuntimeFilesChecksum(db, deploymentId);
   if (grant.runtimeFilesChecksum !== runtimeFilesChecksum)
     throw new Error("MCP_RUNTIME_FILES_CHANGED");
   const hasRuntimeConfigFiles =
@@ -175,6 +182,38 @@ async function resolveSessionMcp(
     throw new Error("MCP_SESSION_RECIPE_UNSUPPORTED");
   const inAgentSandbox =
     spec.kind === "bridge" && mcpRunsInAgentSandbox(deployment);
+  return {
+    revision,
+    grant,
+    deployment,
+    hasRuntimeConfigFiles,
+    allowed,
+    spec,
+    inAgentSandbox,
+    toolDeadlineMs: mcpToolCallDeadlineMs(revision, deploymentId),
+  };
+}
+
+async function resolveSessionMcp(
+  context: SessionMcpContext,
+  deploymentId: string,
+  requireToolGrant = true,
+  requestedToolName?: string,
+) {
+  const {
+    grant,
+    deployment,
+    hasRuntimeConfigFiles,
+    allowed,
+    spec,
+    inAgentSandbox,
+    toolDeadlineMs,
+  } = await authorizeSessionMcpRequest(
+    context,
+    deploymentId,
+    requireToolGrant,
+    requestedToolName,
+  );
   if (spec.kind === "bridge") {
     assertSessionMcpRecipePinned(deployment);
     if (!grant.runtimeImageDigest)
@@ -249,7 +288,50 @@ async function resolveSessionMcp(
     allowed,
     processId,
     spec,
-    toolDeadlineMs: mcpToolCallDeadlineMs(revision, deploymentId),
+    inAgentSandbox,
+    toolDeadlineMs,
+  };
+}
+
+async function recheckSessionMcpBeforeEffect(
+  context: SessionMcpContext,
+  deploymentId: string,
+  requestedToolName: string,
+  previous: Awaited<ReturnType<typeof resolveSessionMcp>>,
+) {
+  const verified = await authorizeSessionMcpRequest(
+    context,
+    deploymentId,
+    true,
+    requestedToolName,
+  );
+  if (verified.inAgentSandbox !== previous.inAgentSandbox) {
+    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+  }
+  const expectedProcessId =
+    verified.spec.kind === "remote"
+      ? deploymentId
+      : sessionMcpProcessId(context, deploymentId, verified.inAgentSandbox);
+  if (expectedProcessId !== previous.processId) {
+    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+  }
+  const snapshot = liveMcpRuntimeSnapshot(expectedProcessId);
+  if (!snapshot) {
+    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+  }
+  if (
+    snapshot.credentialIdentity !== mcpRuntimeCredentialIdentity(verified.spec)
+  )
+    throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
+  if (
+    verified.spec.kind === "remote" &&
+    snapshot.remoteConnectionIdentity !==
+      remoteMcpConnectionIdentity(verified.spec)
+  )
+    throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
+  return {
+    processId: expectedProcessId,
+    toolDeadlineMs: verified.toolDeadlineMs,
   };
 }
 
@@ -319,7 +401,12 @@ export async function callSessionMcpTool(
     if (!tools.some((tool) => tool.name === name))
       throw new Error("MCP_TOOL_UNAVAILABLE");
     // Recheck the live grant after discovery, immediately before the side effect.
-    const fresh = await resolveSessionMcp(context, deploymentId, true, name);
+    const fresh = await recheckSessionMcpBeforeEffect(
+      context,
+      deploymentId,
+      name,
+      runtime,
+    );
     const result = await mcpRpc(
       fresh.processId,
       "tools/call",

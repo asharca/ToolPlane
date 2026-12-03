@@ -40,6 +40,7 @@ export function SubagentResources({
   agentId,
   snapshot,
   draft,
+  canManage = true,
   disabled,
   onLoad,
   onChange,
@@ -49,6 +50,7 @@ export function SubagentResources({
   agentId: string;
   snapshot: SubagentResourcesSnapshot | null;
   draft: SubagentDraft | null;
+  canManage?: boolean;
   disabled: boolean;
   onLoad: (snapshot: SubagentResourcesSnapshot) => void;
   onChange: (draft: SubagentDraft) => void;
@@ -114,7 +116,7 @@ export function SubagentResources({
       id="subAgents"
       title={title}
       action={
-        adding ? (
+        !canManage ? undefined : adding ? (
           <Button
             type="button"
             variant="secondary"
@@ -220,19 +222,21 @@ export function SubagentResources({
                     </span>
                   ) : null}
                 </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={disabled}
-                  aria-label={agents("resourceList.remove", {
-                    name: agent.name,
-                  })}
-                  title={agents("resourceList.remove", { name: agent.name })}
-                  onClick={() => remove(agent.id)}
-                >
-                  <X className="size-4" aria-hidden />
-                </Button>
+                {canManage ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={disabled}
+                    aria-label={agents("resourceList.remove", {
+                      name: agent.name,
+                    })}
+                    title={agents("resourceList.remove", { name: agent.name })}
+                    onClick={() => remove(agent.id)}
+                  >
+                    <X className="size-4" aria-hidden />
+                  </Button>
+                ) : null}
               </li>
             ))}
         </ul>

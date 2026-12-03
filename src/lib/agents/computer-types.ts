@@ -39,6 +39,8 @@ export type AgentComputerState = {
   canCreate: boolean;
   /** The viewer may watch and control its screen (workspace owner or admin). */
   canViewScreen: boolean;
+  /** The viewer may wake an already-enabled sleeping or errored computer. */
+  canWake: boolean;
   /** Null until the first enable creates it. */
   computer: AgentComputer | null;
 };

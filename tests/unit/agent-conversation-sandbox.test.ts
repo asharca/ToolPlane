@@ -148,6 +148,11 @@ vi.mock("@/lib/agents/agent-execution-gate", () => {
     },
     withAgentMaintenanceLease: (_id: string, fn: () => Promise<unknown>) =>
       fn(),
+    withAgentSessionMaintenanceLease: (
+      _agentId: string,
+      _sessionId: string,
+      fn: () => Promise<unknown>,
+    ) => fn(),
   };
 });
 import {

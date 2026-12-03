@@ -137,10 +137,12 @@ export function useAgentDesktop({
     [agentId, conversationId, key, slug, t],
   );
 
+  const checked = state ? (state.sessionEnabled ?? state.enabled) : false;
+
   return {
     state,
-    visible: state?.available === true,
-    checked: state ? (state.sessionEnabled ?? state.enabled) : false,
+    visible: Boolean(state?.available && (state.canManage || checked)),
+    checked,
     pending: pendingKey !== null && pendingKey === key,
     setEnabled: (enabled) => void setEnabled(enabled),
   };

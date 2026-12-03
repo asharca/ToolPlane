@@ -269,6 +269,9 @@ export async function getAgentPageData(workspaceId: string, agentId: string) {
       secretObfuscation: true,
       taskTimeoutSeconds: true,
       mcpToolTimeoutSeconds: true,
+      currentRevisionVersion: true,
+      advisor: true,
+      computerSandboxId: true,
       provider: { select: { name: true } },
       servers: {
         select: {
@@ -442,16 +445,11 @@ export async function listConversations(
       prewarmedById: null,
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 200,
     include: {
       agent: { select: { runtimeKind: true, retiredAt: true } },
       agentRevision: { select: { agentId: true } },
       publicApiConversation: { select: { id: true } },
-      messages: {
-        where: { supersededAt: null },
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: { createdAt: true },
-      },
     },
   });
   return conversations.map((conversation) => ({

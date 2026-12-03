@@ -100,9 +100,11 @@ function mergeRecords<T extends { id: string }>(latest: T[], previous: T[]) {
 export function AgentEvolutionPanel({
   agentId,
   currentRevisionId,
+  canManage = true,
 }: {
   agentId: string;
   currentRevisionId: string | null;
+  canManage?: boolean;
 }) {
   const t = useTranslations("console.evolution");
   const router = useRouter();
@@ -231,6 +233,10 @@ export function AgentEvolutionPanel({
     }
   }
   useEffect(() => {
+    if (!canManage) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     load(controller.signal)
@@ -241,7 +247,7 @@ export function AgentEvolutionPanel({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [load]);
+  }, [load, canManage]);
   const queued =
     snapshot?.reflections.some(
       (item) => item.status === "queued" || item.status === "running",
@@ -319,6 +325,13 @@ export function AgentEvolutionPanel({
   const moreResources = STEP_RESOURCES[tab].filter(
     (resource) => cursors[resource],
   );
+  if (!canManage) {
+    return (
+      <div className="min-w-0 px-6 py-5">
+        <p className="text-sm text-muted-foreground">{t("readOnly")}</p>
+      </div>
+    );
+  }
   return (
     <div className="min-w-0 space-y-5 px-6 py-5" aria-busy={busy || loading}>
       <header className="flex justify-end">

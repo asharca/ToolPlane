@@ -21,7 +21,6 @@ export default async function AuthLayout({
       messages={{
         common: messages.common,
         auth: messages.auth,
-        console: messages.console,
       }}
     >
       <div className="flex min-h-dvh flex-col bg-background">

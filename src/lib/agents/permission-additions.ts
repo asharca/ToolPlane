@@ -133,14 +133,25 @@ export function agentPermissionAdditions(
     if (!previous?.knowledgeBaseIds.includes(id)) add("knowledge", id, [id]);
   }
   for (const credential of next.environment.credentialReferences) {
-    if (
-      !previous?.environment.credentialReferences.some(
-        (old) =>
-          old.name === credential.name &&
-          old.credentialId === credential.credentialId,
-      )
-    )
-      add("credential", credential.credentialId, [credential.name]);
+    const old = previous?.environment.credentialReferences.find(
+      (item) =>
+        item.name === credential.name &&
+        item.credentialId === credential.credentialId,
+    );
+    const computerAdded =
+      credential.injectIntoComputer === true &&
+      old?.injectIntoComputer !== true;
+    if (!old) {
+      add("credential", credential.credentialId, [
+        credential.injectIntoComputer === true
+          ? `${credential.name}:computer`
+          : credential.name,
+      ]);
+    } else if (computerAdded) {
+      add("credential", credential.credentialId, [
+        `${credential.name}:computer`,
+      ]);
+    }
   }
   const environmentChanges: string[] = [];
   const oldEnv = previous?.environment;

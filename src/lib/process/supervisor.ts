@@ -516,6 +516,19 @@ export function liveRedactionValues(deploymentId: string): string[] | null {
   return [...entry.redactionValues];
 }
 
+/**
+ * Return the launch-private token used to authenticate internal ToolPlane
+ * per-request headers to a running sandbox server. Never serialize or log it.
+ */
+export function liveSandboxInternalToken(deploymentId: string): string | null {
+  const entry = localLiveEntry(deploymentId);
+  if (entry?.status !== "running" || !entry.runtimeEventToken) return null;
+  const persisted = readRegistry(deploymentId);
+  if (persisted && registryDiffersFromRuntime(persisted, entry.runtime))
+    return null;
+  return entry.runtimeEventToken;
+}
+
 type StartProcessOptions = {
   awaitReady?: boolean;
   workspaceId?: string;

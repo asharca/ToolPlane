@@ -35,7 +35,7 @@ import {
 } from "@/lib/sidebar-preferences";
 import { parseSidebarGroupPreferencesCookie } from "@/lib/sidebar-groups";
 import { getConversationWorkspaceSandbox } from "@/lib/agents/conversation-workspace";
-import { getAgentMcpToolsUpdated } from "@/lib/agents/conversation-revisions";
+import { getWorkspaceAgentsMcpToolsUpdated } from "@/lib/agents/conversation-revisions";
 
 export const dynamic = "force-dynamic";
 
@@ -162,7 +162,7 @@ export default async function WorkspaceWorkPage({
   ] = await Promise.all([
     listAgents(workspace.id),
     listProviders(workspace.id),
-    listWorkSessions(workspace.id),
+    listWorkSessions(workspace.id, undefined, { includeSandbox: false }),
     w && !c && !a2a ? getWorkSession(workspace.id, w) : Promise.resolve(null),
     c && !a2a ? getConversation(c, workspace.id) : Promise.resolve(null),
     cookies(),
@@ -187,34 +187,25 @@ export default async function WorkspaceWorkPage({
     return redirect(
       `/app/${encodeURIComponent(slug)}/work?w=${encodeURIComponent(conversation.workSession.id)}`,
     );
-  const [conversationSandbox, workSandbox] = await Promise.all([
-    Promise.resolve(conversation?.boundSandbox ?? null),
-    selectedSession && !selectedSession.readOnly
-      ? getConversationWorkspaceSandbox({
-          workspaceId: workspace.id,
-          agentId: selectedSession.agentId,
-          conversationId: selectedSession.conversationId,
-        })
-      : Promise.resolve(selectedSession?.sandbox ?? null),
-  ]);
+  const [conversationSandbox, workSandbox, conversations, mcpToolsUpdated] =
+    await Promise.all([
+      Promise.resolve(conversation?.boundSandbox ?? null),
+      selectedSession && !selectedSession.readOnly
+        ? getConversationWorkspaceSandbox({
+            workspaceId: workspace.id,
+            agentId: selectedSession.agentId,
+            conversationId: selectedSession.conversationId,
+          })
+        : Promise.resolve(selectedSession?.sandbox ?? null),
+      listConversations(
+        workspace.id,
+        agents.map((agent) => agent.id),
+      ),
+      getWorkspaceAgentsMcpToolsUpdated(workspace.id, agents),
+    ]);
   const source = parseMessagingSessionTitle(conversation?.title);
   const providersById = new Map(
     providers.map((provider) => [provider.id, provider]),
-  );
-  const conversations = await listConversations(
-    workspace.id,
-    agents.map((agent) => agent.id),
-  );
-  const mcpToolsUpdated = new Map(
-    await Promise.all(
-      agents.map(
-        async (agent) =>
-          [
-            agent.id,
-            await getAgentMcpToolsUpdated(workspace.id, agent.id),
-          ] as const,
-      ),
-    ),
   );
 
   return (
@@ -336,6 +327,9 @@ export default async function WorkspaceWorkPage({
               supportsWork &&
               agent.runtimeKind === "pi-sdk" &&
               agent.currentRevisionVersion > 0,
+            a2aEnabled: Boolean(
+              agent.a2aInboundEnabled || agent.a2aOutboundEnabled,
+            ),
             runtimeKind: agent.runtimeKind,
             currentRevisionVersion: agent.currentRevisionVersion,
             mcpToolsUpdated: mcpToolsUpdated.get(agent.id) ?? null,

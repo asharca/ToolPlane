@@ -1,7 +1,7 @@
 import "server-only";
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -465,9 +465,11 @@ export async function launchProcess(
     managedSpec.kind === "remote" ? await resolvePrivateHostsSettings() : null;
   // The token must not enter the SpawnSpec, registry, or captured log stream.
   const runtimeEventToken =
-    managedSpec.kind === "bridge" || managedSpec.kind === "remote"
-      ? randomUUID()
-      : "";
+    managedSpec.kind === "sandbox"
+      ? randomBytes(24).toString("hex")
+      : managedSpec.kind === "bridge" || managedSpec.kind === "remote"
+        ? randomUUID()
+        : "";
   // Keep app secrets out of the bridge. Deployment-scoped values enter only
   // the bridge process and its stdin bootstrap, never Docker's environment.
   const env =
@@ -560,6 +562,7 @@ export async function launchProcess(
                 managedSpec.connector?.remoteRoot ?? "",
               TOOLPLANE_MAX_ATTACHMENT_BYTES:
                 process.env.TOOLPLANE_MAX_ATTACHMENT_BYTES ?? "",
+              SANDBOX_INTERNAL_TOKEN: runtimeEventToken,
             }
           : { ...process.env, MCP_PORT: "0", MCP_NAME: managedSpec.name };
 

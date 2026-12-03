@@ -138,13 +138,16 @@ export function useAgentComputer(
   }, [panelOpen, agentId, slug, key]);
 
   const request = useCallback(
-    async (on: boolean, { silent = false }: { silent?: boolean } = {}) => {
+    async (
+      payload: { enabled: boolean } | { action: "wake" },
+      { silent = false }: { silent?: boolean } = {},
+    ) => {
       if (!agentId || inFlight.current) return;
       inFlight.current = true;
       setPendingKey(key);
       const result = await apiRequest<AgentComputerState>(
         `/api/v1/agents/${encodeURIComponent(agentId)}/computer`,
-        { method: "PUT", json: { workspace: slug, enabled: on } },
+        { method: "PUT", json: { workspace: slug, ...payload } },
       );
       inFlight.current = false;
       setPendingKey(null);
@@ -153,6 +156,7 @@ export function useAgentComputer(
         setLoaded({ key, state: result.data, at });
         const from = result.data.computer?.status;
         if (from) setPower({ key, until: at + POWER_WAIT_MS, from });
+        const on = "action" in payload ? true : payload.enabled;
         if (!silent) notify(t(on ? "computerStarting" : "computerStopping"));
         return;
       }
@@ -170,24 +174,24 @@ export function useAgentComputer(
       return;
     }
     if (
-      state?.canManage &&
+      state?.canWake &&
       enabled &&
       status === "sleeping" &&
       !inFlight.current &&
       autoWakeAttemptedKey.current !== key
     ) {
       autoWakeAttemptedKey.current = key;
-      void request(true, { silent: true });
+      void request({ action: "wake" }, { silent: true });
     }
-  }, [panelOpen, key, state?.canManage, enabled, status, request]);
+  }, [panelOpen, key, state?.canWake, enabled, status, request]);
 
   return {
     state,
     visible: Boolean(state?.available && (state.canManage || enabled)),
     pending: pendingKey !== null && pendingKey === key,
     transition,
-    setEnabled: (on) => void request(on),
-    wake: () => void request(true, { silent: true }),
+    setEnabled: (on) => void request({ enabled: on }),
+    wake: () => void request({ action: "wake" }, { silent: true }),
   };
 }
 
@@ -286,7 +290,7 @@ export function ComputerPanelBody({
               ? s(VM_FAILURE_MESSAGES[computer.failureCode])
               : t("computerFailed")}
           </p>
-          {state.canManage ? (
+          {state.canWake ? (
             <Button
               type="button"
               size="sm"
@@ -303,7 +307,7 @@ export function ComputerPanelBody({
           <p className="text-xs text-muted-foreground">
             {t("computerSleeping")}
           </p>
-          {state.canManage ? (
+          {state.canWake ? (
             <Button
               type="button"
               size="sm"

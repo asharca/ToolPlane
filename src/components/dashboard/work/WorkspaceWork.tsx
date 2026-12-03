@@ -434,9 +434,10 @@ export function WorkspaceWork({
     agents
       .filter(
         (item) =>
-          item.id === activeAgentId ||
-          (sidebarPreferences.expandedAgents[item.id] ??
-            conversations.some((entry) => entry.agentId === item.id)),
+          (item.a2aEnabled || (viewingA2A && item.id === activeAgentId)) &&
+          (item.id === activeAgentId ||
+            (sidebarPreferences.expandedAgents[item.id] ??
+              conversations.some((entry) => entry.agentId === item.id))),
       )
       .map((item) => item.id),
     viewingA2A ? activeAgentId : undefined,
@@ -796,28 +797,35 @@ export function WorkspaceWork({
       ),
     [conversation?.messages, selected?.messages],
   );
+  const activeUsageMessages = useMemo(
+    () =>
+      activeConversationMessages(
+        conversation?.messages ?? selected?.messages ?? [],
+      ).map((message) => ({
+        parts: Array.isArray(message.parts) ? message.parts : [],
+      })),
+    [conversation?.messages, selected?.messages],
+  );
+  const latestStreamTextRef = useRef(stream.streamText);
+  latestStreamTextRef.current = stream.streamText;
+  const streamContextBucket =
+    stream.streamText.length === 0
+      ? 0
+      : Math.floor(stream.streamText.length / 256) + 1;
   const contextUsage = useMemo(
     () =>
-      resolveContextUsage(
-        activeConversationMessages(
-          conversation?.messages ?? selected?.messages ?? [],
-        ).map((message) => ({
-          parts: Array.isArray(message.parts) ? message.parts : [],
-        })),
-        {
-          maxTokens: sessionContextWindow,
-          modelName: sessionModelName,
-          context: stream.streamText,
-          estimated: sessionContextEstimated,
-        },
-      ),
+      resolveContextUsage(activeUsageMessages, {
+        maxTokens: sessionContextWindow,
+        modelName: sessionModelName,
+        context: streamContextBucket > 0 ? latestStreamTextRef.current : "",
+        estimated: sessionContextEstimated,
+      }),
     [
+      activeUsageMessages,
       sessionContextWindow,
       sessionContextEstimated,
       sessionModelName,
-      selected?.messages,
-      conversation?.messages,
-      stream.streamText,
+      streamContextBucket,
     ],
   );
 
