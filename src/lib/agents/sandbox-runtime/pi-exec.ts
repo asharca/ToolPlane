@@ -26,10 +26,13 @@ import {
   buildPiModelsConfig,
   piModelInput,
   sandboxRuntimeStateRoot,
+  sandboxAgentHomeEnvironment,
   buildSandboxTranscript,
   waitForSandboxRuntimeInstall,
   PI_SDK_RUNTIME,
+  SANDBOX_TURN_PREPARER,
 } from "../sandbox-runtime";
+import { sandboxContainerName } from "@/lib/sandboxes/runtime";
 import {
   redact,
   type DockerExecOptions,
@@ -61,6 +64,77 @@ async function readBrokerSource() {
     mtimeMs,
   };
   return cachedBrokerSource;
+}
+
+const brokerPath = (stateRoot: string) =>
+  `${stateRoot}/host/native-runtime-session.mjs`;
+
+export const piSessionStatePath = (
+  stateRoot: string,
+  runtimeSessionId: string,
+) => `${stateRoot}/sessions/${runtimeSessionId}.json`;
+
+/** Standby and turn launches share it, so a preloaded SDK sees the turn's environment. */
+export function piSessionEnvironment(
+  stateRoot: string,
+): Record<string, string> {
+  return {
+    PI_OFFLINE: "1",
+    PI_TELEMETRY: "0",
+    NO_COLOR: "1",
+    ...sandboxAgentHomeEnvironment(),
+    PI_CODING_AGENT_DIR: stateRoot,
+  };
+}
+
+/**
+ * Starts a new session's resident broker with the pinned SDK already imported,
+ * so the first turn skips the import. The first turn's own job still decides
+ * the host, its configuration and credentials.
+ */
+export async function prewarmNativeSession(input: {
+  agentId: string;
+  sandboxId: string;
+  workspaceRoot: string;
+  workingDirectory: string;
+  runtimeSessionId: string;
+}) {
+  const container = sandboxContainerName(input.sandboxId);
+  const stateRoot = sandboxRuntimeStateRoot(
+    "pi-sdk",
+    input.agentId,
+    input.workspaceRoot,
+  );
+  const broker = await readBrokerSource();
+  // Turn materialization rewrites the same broker file under this step.
+  await serializeSandboxStep(`runtime:${container}`, async () => {
+    await runTrackedDockerExec({
+      container,
+      workdir: "/workspace",
+      executable: "node",
+      args: ["-e", SANDBOX_TURN_PREPARER],
+      stdin: JSON.stringify({
+        directories: [input.workspaceRoot, input.workingDirectory],
+        files: [{ path: brokerPath(stateRoot), content: broker.content }],
+      }),
+      timeoutMs: 30_000,
+    });
+    await runTrackedDockerExec({
+      container,
+      workdir: input.workingDirectory,
+      executable: "node",
+      args: [SANDBOX_NODE_FLAG, brokerPath(stateRoot), "-", "standby"],
+      stdin: JSON.stringify({
+        kind: "pi-sdk",
+        statePath: piSessionStatePath(stateRoot, input.runtimeSessionId),
+        cwd: input.workingDirectory,
+        broker: broker.digest,
+        packageRoot: PI_SDK_RUNTIME.directory,
+      }),
+      env: piSessionEnvironment(stateRoot),
+      timeoutMs: 30_000,
+    });
+  });
 }
 
 export async function reportContextUsage(
@@ -178,7 +252,7 @@ export async function runNativeSessionExec(
     options.agentId,
     workspaceRoot,
   );
-  const driverPath = `${stateRoot}/host/native-runtime-session.mjs`;
+  const driverPath = brokerPath(stateRoot);
   let unregisterQueue: (() => void) | undefined;
   try {
     const broker = await readBrokerSource();
@@ -241,7 +315,9 @@ export async function runNativeSessionExec(
       binary: exec.executable,
       args: exec.args,
       cwd: exec.workdir,
-      statePath: `${stateRoot}/sessions/${options.runtimeSessionId}.json`,
+      statePath: piSessionStatePath(stateRoot, options.runtimeSessionId),
+      // A standby broker adopts only a turn from its own broker source.
+      broker: broker.digest,
       signature: createHash("sha256")
         .update(
           JSON.stringify({

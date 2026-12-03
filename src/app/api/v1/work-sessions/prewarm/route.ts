@@ -4,6 +4,7 @@ import { resolveRequestUser } from "@/lib/auth/request-user";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import { prewarmWorkConversation } from "@/lib/work/sessions";
+import { prewarmNativeSession } from "@/lib/agents/sandbox-runtime/pi-exec";
 
 export const runtime = "nodejs";
 
@@ -42,10 +43,19 @@ export const POST = withRequestLogging(
       return Response.json({ conversationId: null });
     }
     if (!conversationId) return Response.json({ conversationId: null });
-    void ensureAgentConversationSandbox({ ...identity, conversationId }).catch(
-      (error) =>
+    void ensureAgentConversationSandbox({ ...identity, conversationId })
+      .then((sandbox) =>
+        prewarmNativeSession({
+          agentId: agent.id,
+          sandboxId: sandbox.sandboxId,
+          workspaceRoot: sandbox.workspaceRoot,
+          workingDirectory: sandbox.workingDirectory,
+          runtimeSessionId: conversationId,
+        }),
+      )
+      .catch((error) =>
         logSystemEvent("work.prewarm_failed", { domain: "agent", error }),
-    );
+      );
     return Response.json({ conversationId }, { status: 202 });
   },
 );
