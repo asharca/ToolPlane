@@ -175,6 +175,8 @@ export default async function SandboxesPage({
   const timeZone = resolveUserTimeZone(user);
   const ws = await resolveWorkspaceScope({ slug }, user.id);
   if (!ws) redirect("/app");
+  const canCreateVm =
+    ws.role !== "member" && ws.permissions.includes("resources");
 
   const sandboxes = await listSandboxes(ws.id);
   const runtimeSandboxes = sandboxes.filter((s) => s.role === "runtime");
@@ -220,7 +222,13 @@ export default async function SandboxesPage({
       <DashboardPage>
         <DashboardHeader title={t("sandboxes")} />
         <DashboardToolbar
-          actions={<SandboxCreateForm workspace={slug} workspaceId={ws.id} />}
+          actions={
+            <SandboxCreateForm
+              workspace={slug}
+              workspaceId={ws.id}
+              canCreateVm={canCreateVm}
+            />
+          }
         >
           <nav
             aria-label={t("sandboxViews")}
@@ -255,7 +263,11 @@ export default async function SandboxesPage({
               )}
               actions={
                 scope === "external" ? (
-                  <SandboxCreateForm workspace={slug} workspaceId={ws.id} />
+                  <SandboxCreateForm
+                    workspace={slug}
+                    workspaceId={ws.id}
+                    canCreateVm={canCreateVm}
+                  />
                 ) : undefined
               }
             />

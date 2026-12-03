@@ -201,6 +201,7 @@ type Props = {
     config: AgentRevisionConfig;
   } | null;
   canManageCredentials?: boolean;
+  canManageAgents?: boolean;
   canApprovePluginSync?: boolean;
   className?: string;
   activePage?: AgentSettingsPage;
@@ -233,6 +234,7 @@ export function AgentSettingsForm(props: Props) {
     pluginDeployments = [],
     publishedRevision = null,
     canManageCredentials = false,
+    canManageAgents = false,
     canApprovePluginSync = false,
   } = props;
   const t = useTranslations("console.agents");
@@ -1215,7 +1217,8 @@ export function AgentSettingsForm(props: Props) {
                       agentId={agentId}
                       snapshot={subagentSnapshot}
                       draft={subagentDraft}
-                      disabled={pending || !canApprovePluginSync}
+                      canManage={canManageAgents}
+                      disabled={pending || !canManageAgents}
                       onLoad={setSubagentSnapshot}
                       onChange={(draft) => {
                         setSubagentDraft(draft);

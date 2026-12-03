@@ -16,7 +16,10 @@ export async function ResourceEnablePanel({
   const authorized = user
     ? await resolveWorkspaceScope({ slug: workspace }, user.id)
     : null;
-  if (!authorized || authorized.id !== workspaceId) return null;
+  if (!user || !authorized || authorized.id !== workspaceId) return null;
+  const canManageAgents =
+    authorized.permissions.includes("agents") || user.role === "admin";
+  if (!canManageAgents) return null;
   const agents = await db.agent.findMany({
     where: {
       workspaceId,

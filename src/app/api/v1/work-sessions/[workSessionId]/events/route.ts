@@ -191,6 +191,7 @@ function outputData(
   activity?: WorkOutputActivity,
   budgetWarning?: BudgetWarning,
   trigger?: StreamRuleTrigger,
+  refreshTranscript?: boolean,
 ) {
   return {
     ...snapshot,
@@ -200,6 +201,7 @@ function outputData(
       ? { type: BUDGET_WARNING_PART, data: budgetWarning }
       : {}),
     ...(trigger ? { trigger } : {}),
+    ...(refreshTranscript ? { refreshTranscript: true } : {}),
   };
 }
 
@@ -271,20 +273,35 @@ export const GET = withRequestLogging(
         let receivedEvent = false;
         const subscription = subscribeWorkOutput(workSessionId, (event) => {
           receivedEvent = true;
-          enqueue(
-            encodeSseEvent(
-              event.type,
-              outputData(
-                event.snapshot,
-                event.type === "delta" ? event.delta : undefined,
-                event.type === "activity" ? event.activity : undefined,
-                event.type === BUDGET_WARNING_PART ? event.data : undefined,
-                event.type === "stream_rule_triggered"
-                  ? event.trigger
-                  : undefined,
-              ),
-            ),
-          );
+          const data =
+            event.type === "delta"
+              ? {
+                  delta: event.delta,
+                  ...(event.budgetWarning
+                    ? { budgetWarning: event.budgetWarning }
+                    : {}),
+                }
+              : event.type === "activity"
+                ? {
+                    activity: event.activity,
+                    ...(event.todos ? { todos: event.todos } : {}),
+                    ...(event.budgetWarning
+                      ? { budgetWarning: event.budgetWarning }
+                      : {}),
+                  }
+                : outputData(
+                    event.snapshot,
+                    undefined,
+                    undefined,
+                    event.type === BUDGET_WARNING_PART ? event.data : undefined,
+                    event.type === "stream_rule_triggered"
+                      ? event.trigger
+                      : undefined,
+                    event.type === "stage"
+                      ? event.refreshTranscript
+                      : undefined,
+                  );
+          enqueue(encodeSseEvent(event.type, data));
           if (event.type === "done") {
             enqueue(encodeSseDone());
             close();

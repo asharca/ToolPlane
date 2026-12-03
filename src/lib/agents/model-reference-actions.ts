@@ -19,7 +19,7 @@ export async function lookupProviderModelReferencesAction(
   ) {
     return { matches: [], error: "Invalid provider query." };
   }
-  const ctx = await actionScope({ slug, ownerOnly: true });
+  const ctx = await actionScope({ slug });
   if (!ctx) return { matches: [], error: "Not authorized." };
   const { ws: workspace } = ctx;
   const provider = await getProvider(workspace.id, providerId);

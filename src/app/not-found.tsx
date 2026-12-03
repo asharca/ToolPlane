@@ -4,7 +4,6 @@ import { ArrowLeft } from "lucide-react";
 import { getTranslations } from "next-intl/server";
 import { Logo } from "@/components/layout/Logo";
 import { SITE } from "@/lib/site";
-import { ButtonLink } from "@/components/motion/button";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("errors");
@@ -32,10 +31,13 @@ export default async function NotFound() {
           {t("notFoundDesc")}
         </p>
         <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
-          <ButtonLink href="/" size="lg">
+          <Link
+            href="/"
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-primary px-6 text-base font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <ArrowLeft className="size-4" />
             {t("backHome")}
-          </ButtonLink>
+          </Link>
         </div>
       </div>
     </div>

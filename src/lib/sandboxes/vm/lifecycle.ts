@@ -120,6 +120,39 @@ async function waitForCloudInit(
     );
 }
 
+const vmPowerGlobal = globalThis as typeof globalThis & {
+  __toolplaneVmPowerTransitions?: Map<
+    string,
+    { state: "starting" | "stopping"; token: symbol }
+  >;
+};
+
+function vmPowerTransitions() {
+  vmPowerGlobal.__toolplaneVmPowerTransitions ??= new Map();
+  return vmPowerGlobal.__toolplaneVmPowerTransitions;
+}
+
+/** In-flight boot/shutdown intent for a VM sandbox; clears once the lifecycle settles. */
+export function vmPowerTransition(
+  sandboxId: string,
+): "starting" | "stopping" | null {
+  return vmPowerTransitions().get(sandboxId)?.state ?? null;
+}
+
+/** Tracks an in-flight VM power transition until its returned releaser runs. */
+export function beginVmPowerTransition(
+  sandboxId: string,
+  state: "starting" | "stopping",
+): () => void {
+  const map = vmPowerTransitions();
+  const token = Symbol(state);
+  map.set(sandboxId, { state, token });
+  return () => {
+    const current = map.get(sandboxId);
+    if (current?.token === token) map.delete(sandboxId);
+  };
+}
+
 /** Caller owns the sandbox lifecycle queue. */
 export async function runVmLifecycle(
   sandbox: VmSandbox,
@@ -127,6 +160,10 @@ export async function runVmLifecycle(
 ) {
   if (sandbox.kind !== "vm" || sandbox.deployment.status === "deleting")
     throw new VmError();
+  const releaseTransition = beginVmPowerTransition(
+    sandbox.id,
+    operation === "stop" ? "stopping" : "starting",
+  );
   try {
     let config = sandbox.config as { vm: Prisma.InputJsonObject };
     if (config.vm.pendingBoot === "rebuild" && operation !== "stop")
@@ -269,6 +306,8 @@ export async function runVmLifecycle(
       });
     }
     throw failure;
+  } finally {
+    releaseTransition();
   }
 }
 

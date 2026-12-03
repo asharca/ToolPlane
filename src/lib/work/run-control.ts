@@ -74,8 +74,17 @@ export type WorkOutputActivity = {
 
 export type WorkOutputEvent =
   | { type: "start"; snapshot: WorkOutputSnapshot }
-  | { type: "stage"; snapshot: WorkOutputSnapshot }
-  | { type: "delta"; delta: string; snapshot: WorkOutputSnapshot }
+  | {
+      type: "stage";
+      snapshot: WorkOutputSnapshot;
+      refreshTranscript?: boolean;
+    }
+  | {
+      type: "delta";
+      delta: string;
+      budgetWarning?: BudgetWarning;
+      snapshot?: WorkOutputSnapshot;
+    }
   | {
       type: "data-budget-warning";
       data: BudgetWarning;
@@ -89,7 +98,9 @@ export type WorkOutputEvent =
   | {
       type: "activity";
       activity: WorkOutputActivity;
-      snapshot: WorkOutputSnapshot;
+      todos?: TodoBlockItem[];
+      budgetWarning?: BudgetWarning;
+      snapshot?: WorkOutputSnapshot;
     }
   | {
       type: "todos";
@@ -244,7 +255,11 @@ export function resetWorkMessageOutput(workSessionId: string) {
   const channel = outputChannel(workSessionId);
   channel.text = "";
   channel.activities = [];
-  notifyOutput(channel, { type: "stage", snapshot: outputSnapshot(channel) });
+  notifyOutput(channel, {
+    type: "stage",
+    snapshot: outputSnapshot(channel),
+    refreshTranscript: true,
+  });
 }
 
 export function publishWorkBudgetWarning(
@@ -280,7 +295,9 @@ export function publishWorkActivity(
   notifyOutput(channel, {
     type: "activity",
     activity: { ...next },
-    snapshot: outputSnapshot(channel),
+    ...(channel.todos?.length
+      ? { todos: channel.todos.map((todo) => ({ ...todo })) }
+      : {}),
   });
 }
 
@@ -326,7 +343,6 @@ export function publishWorkOutput(workSessionId: string, delta: string) {
   notifyOutput(channel, {
     type: "delta",
     delta,
-    snapshot: outputSnapshot(channel),
   });
 }
 

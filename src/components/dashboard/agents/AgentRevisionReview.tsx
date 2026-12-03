@@ -153,7 +153,20 @@ export function AgentRevisionReview({
                                       }),
                                     ),
                                   ].join("、")
-                                : addition.values.join(", ")}
+                                : addition.kind === "credential"
+                                  ? addition.values
+                                      .map((value) =>
+                                        value.endsWith(":computer")
+                                          ? r("credentialWithComputer", {
+                                              name: value.slice(
+                                                0,
+                                                -":computer".length,
+                                              ),
+                                            })
+                                          : value,
+                                      )
+                                      .join(", ")
+                                  : addition.values.join(", ")}
                     </p>
                   </li>
                 );

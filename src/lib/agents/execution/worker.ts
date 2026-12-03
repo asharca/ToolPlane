@@ -286,7 +286,10 @@ export function executeAgentTask(
             checking = true;
             void (async () => {
               try {
-                const current = await db.a2ATask.findUnique({ where: { id } });
+                const current = await db.a2ATask.findUnique({
+                  where: { id },
+                  select: { leaseToken: true, cancelRequestedAt: true },
+                });
                 if (!current || current.leaseToken !== row.leaseToken)
                   controller.abort(
                     active.native

@@ -880,19 +880,33 @@ export function SandboxConsole({
       }
     >
       <div
-        className={`flex items-center justify-between gap-3 px-4 py-3 ${compact ? "" : "border-b border-border"}`}
+        className={
+          compact
+            ? "flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3"
+            : "flex items-center justify-between gap-3 border-b border-border px-4 py-3"
+        }
       >
-        <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground">
-          <TerminalIcon className="size-4 text-muted-foreground" />
-          {terminalLabel ?? t("terminal")}
-        </div>
-        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        {compact && terminalOnly ? (
           <AnimatedBadge status={terminalBadgeStatus} size="sm">
             {terminalStatus}
           </AnimatedBadge>
-          <span className="hidden max-w-80 truncate font-mono sm:inline">
-            {terminalSubtitle ?? deploymentId}
-          </span>
+        ) : (
+          <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground">
+            <TerminalIcon className="size-4 text-muted-foreground" />
+            {terminalLabel ?? t("terminal")}
+          </div>
+        )}
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          {compact && terminalOnly ? null : (
+            <>
+              <AnimatedBadge status={terminalBadgeStatus} size="sm">
+                {terminalStatus}
+              </AnimatedBadge>
+              <span className="hidden max-w-80 truncate font-mono sm:inline">
+                {terminalSubtitle ?? deploymentId}
+              </span>
+            </>
+          )}
           <Button
             type="button"
             onClick={() => {
@@ -939,13 +953,17 @@ export function SandboxConsole({
       <div
         className={
           compact
-            ? "flex items-center justify-between gap-2 px-3 pb-2 pt-3"
+            ? "flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3"
             : "flex items-center justify-between gap-2 border-b border-border px-3 py-3"
         }
       >
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-foreground">
-          <Folder className="size-4 shrink-0 text-muted-foreground" />
-          <span className="shrink-0">{t("files")}</span>
+          {compact && filesOnly ? null : (
+            <>
+              <Folder className="size-4 shrink-0 text-muted-foreground" />
+              <span className="shrink-0">{t("files")}</span>
+            </>
+          )}
           <code
             className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted-foreground"
             title={t("uploadFilesTo", {

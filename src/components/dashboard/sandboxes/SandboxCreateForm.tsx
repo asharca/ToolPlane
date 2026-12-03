@@ -232,9 +232,11 @@ function CreateSandboxFooter({ mode }: { mode: Mode }) {
 export function SandboxCreateForm({
   workspace,
   workspaceId,
+  canCreateVm = false,
 }: {
   workspace: string;
   workspaceId: string;
+  canCreateVm?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode | "ssh" | "vm">("docker");
@@ -260,7 +262,9 @@ export function SandboxCreateForm({
           description={t("chooseASandboxSource")}
           className="border-b border-border"
         />
-        <div className="grid shrink-0 gap-3 border-b border-border px-6 py-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div
+          className={`grid shrink-0 gap-3 border-b border-border px-6 py-4 sm:grid-cols-2 ${canCreateVm ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}
+        >
           <ModeButton
             active={mode === "docker"}
             icon={Container}
@@ -286,13 +290,15 @@ export function SandboxCreateForm({
             description={t("sshConnectionHint")}
             onClick={() => setMode("ssh")}
           />
-          <ModeButton
-            active={mode === "vm"}
-            icon={Monitor}
-            title={t("vmMode")}
-            description={t("vmModeHint")}
-            onClick={() => setMode("vm")}
-          />
+          {canCreateVm ? (
+            <ModeButton
+              active={mode === "vm"}
+              icon={Monitor}
+              title={t("vmMode")}
+              description={t("vmModeHint")}
+              onClick={() => setMode("vm")}
+            />
+          ) : null}
         </div>
         {mode === "ssh" ? (
           <>
@@ -302,7 +308,9 @@ export function SandboxCreateForm({
             <DialogFooter cancel={<DialogCancel />} />
           </>
         ) : mode === "vm" ? (
-          <VmSandboxCreate workspace={workspace} />
+          canCreateVm ? (
+            <VmSandboxCreate workspace={workspace} />
+          ) : null
         ) : (
           <SandboxCreateFields
             workspace={workspace}

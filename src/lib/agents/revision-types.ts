@@ -79,6 +79,7 @@ const PiEnvironmentSnapshotSchema = sandboxDefinitionSchema
           .object({
             name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
             credentialId: reference,
+            injectIntoComputer: z.boolean().optional(),
           })
           .strict(),
       )

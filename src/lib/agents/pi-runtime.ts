@@ -39,7 +39,10 @@ type Identity = {
   mtimeMs: number;
   ctimeMs: number;
 };
-let prepared: Promise<Artifact & { identity: Identity }> | undefined;
+const piRuntimeGlobal = globalThis as typeof globalThis & {
+  __toolplanePiPrepared?: Promise<Artifact & { identity: Identity }>;
+  __toolplanePiVolumes?: Map<string, Promise<string>>;
+};
 
 function guard() {
   assertRuntimeOwner(true);
@@ -358,14 +361,15 @@ async function prepare() {
 export function preparePiRuntime(): Promise<Artifact> {
   return trackRuntimeOperation(async () => {
     guard();
-    if (!prepared) {
+    if (!piRuntimeGlobal.__toolplanePiPrepared) {
       const pending = prepare();
-      prepared = pending;
+      piRuntimeGlobal.__toolplanePiPrepared = pending;
       void pending.catch(() => {
-        if (prepared === pending) prepared = undefined;
+        if (piRuntimeGlobal.__toolplanePiPrepared === pending)
+          piRuntimeGlobal.__toolplanePiPrepared = undefined;
       });
     }
-    const result = await prepared;
+    const result = await piRuntimeGlobal.__toolplanePiPrepared;
     guard();
     if (
       JSON.stringify(await identity(result.path)) !==
@@ -377,7 +381,10 @@ export function preparePiRuntime(): Promise<Artifact> {
   }, true);
 }
 
-const runtimeVolumes = new Map<string, Promise<string>>();
+function runtimeVolumeMap(): Map<string, Promise<string>> {
+  piRuntimeGlobal.__toolplanePiVolumes ??= new Map();
+  return piRuntimeGlobal.__toolplanePiVolumes;
+}
 async function populateRuntimeVolume({ path, sha256 }: Artifact) {
   const name = `toolplane-pi-sdk-${sha256.slice(0, 32)}`;
   await command([
@@ -463,13 +470,14 @@ await installPiSdkRuntime(input);
 export function preparePiRuntimeVolume(): Promise<string> {
   return trackRuntimeOperation(async () => {
     const artifact = await preparePiRuntime();
-    const current = runtimeVolumes.get(artifact.sha256);
+    const volumes = runtimeVolumeMap();
+    const current = volumes.get(artifact.sha256);
     if (current) return current;
     const pending = populateRuntimeVolume(artifact);
-    runtimeVolumes.set(artifact.sha256, pending);
+    volumes.set(artifact.sha256, pending);
     void pending.catch(() => {
-      if (runtimeVolumes.get(artifact.sha256) === pending)
-        runtimeVolumes.delete(artifact.sha256);
+      if (volumes.get(artifact.sha256) === pending)
+        volumes.delete(artifact.sha256);
     });
     return pending;
   }, true);

@@ -21,6 +21,13 @@ const CAPTURE_VERSION = "1";
 const CAPTURE_ROOT = "/var/tmp/toolplane-mcp";
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/i;
 const CAPTURE_LABEL = "toolplane.mcp-capture";
+const VALIDATED_IMAGE_TTL_MS = 30_000;
+const globalImageCache = globalThis as typeof globalThis & {
+  __validatedSessionMcpImages?: Map<string, number>;
+};
+const validatedImages =
+  globalImageCache.__validatedSessionMcpImages ?? new Map<string, number>();
+globalImageCache.__validatedSessionMcpImages = validatedImages;
 const captures = new Map<string, Promise<string>>();
 
 /** Separate dependency selection from server arguments; neither invokes the server. */
@@ -377,9 +384,15 @@ export async function validateSessionMcpRuntimeImage(
 ): Promise<string> {
   if (!IMAGE_ID.test(pinnedDigest))
     throw new Error("MCP_CAPTURE_IDENTITY_MISMATCH");
+  const cacheKey = `${pinnedDigest}:${checksum}`;
+  const now = Date.now();
+  const cachedUntil = validatedImages.get(cacheKey);
+  if (cachedUntil && cachedUntil > now) return pinnedDigest;
   const existing = await cachedImage(pinnedDigest, checksum);
   if (!existing || existing !== pinnedDigest)
     throw new Error("MCP_PREPARATION_REQUIRED");
+  if (validatedImages.size >= 512) validatedImages.clear();
+  validatedImages.set(cacheKey, now + VALIDATED_IMAGE_TTL_MS);
   return existing;
 }
 

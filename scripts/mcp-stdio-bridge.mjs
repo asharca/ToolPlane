@@ -36,7 +36,7 @@ const PROTOCOL_VERSION = "2025-06-18";
 const CALL_TIMEOUT_MS = 300000;
 const DEFAULT_STARTUP_IDLE_TIMEOUT_MS = 90000;
 const DEFAULT_STARTUP_MAX_TIMEOUT_MS = 300000;
-const CONTAINER_POLL_MS = 1000;
+const CONTAINER_POLL_BACKOFF_MS = [50, 50, 100, 150, 250, 500, 1000];
 const DOCKER_INSPECT_TIMEOUT_MS = 5000;
 const CONTAINER_TERMINAL_STATES = new Set(["dead", "exited", "removing"]);
 
@@ -76,6 +76,7 @@ let runtimeEnv = {};
 let runtimeEnvironmentLine = "";
 let sessionCommand;
 let supportsTrackedExec;
+let trackedExecProbe;
 try {
   childEnv = buildBridgeChildEnv(process.env, "{}");
   runtimeEnv = buildBridgeChildEnv({}, process.env.MCP_CHILD_ENV);
@@ -252,12 +253,19 @@ async function imageStatus(image) {
     "image",
     "inspect",
     "--format",
-    "{{.Id}}",
+    "{{json .}}",
     image,
   ]);
-  if (result.code === 0) return "cached";
-  if (result.code === 1) return "missing";
-  return "unknown";
+  if (result.code === 0) {
+    try {
+      const metadata = JSON.parse(result.stdout);
+      return { status: "cached", metadata };
+    } catch {
+      return { status: "cached", metadata: null };
+    }
+  }
+  if (result.code === 1) return { status: "missing", metadata: null };
+  return { status: "unknown", metadata: null };
 }
 
 async function containerStatus(name) {
@@ -460,6 +468,7 @@ function waitForContainerRunning(watchdog, imageState) {
     let settled = false;
     let timer = null;
     let lastState = null;
+    let pollAttempt = 0;
     let unsubscribe = () => {};
 
     const finish = (error = null) => {
@@ -510,11 +519,36 @@ function waitForContainerRunning(watchdog, imageState) {
         );
       }
 
-      timer = setTimeout(poll, CONTAINER_POLL_MS);
+      const delayMs =
+        CONTAINER_POLL_BACKOFF_MS[
+          Math.min(pollAttempt, CONTAINER_POLL_BACKOFF_MS.length - 1)
+        ];
+      pollAttempt += 1;
+      timer = setTimeout(poll, delayMs);
     };
 
     void poll();
   });
+}
+
+function probeTrackedExec() {
+  if (supportsTrackedExec !== undefined)
+    return Promise.resolve(supportsTrackedExec);
+  if (!trackedExecProbe) {
+    trackedExecProbe = runDockerCli([
+      "exec",
+      CONTAINER_NAME,
+      "sh",
+      "-c",
+      "command -v setsid && command -v mkfifo && command -v mktemp && command -v cat",
+    ])
+      .then((probe) => {
+        supportsTrackedExec = probe.code === 0;
+        return supportsTrackedExec;
+      })
+      .catch(() => false);
+  }
+  return trackedExecProbe;
 }
 
 async function openStdioSession({ onmessage, onclose }) {
@@ -527,14 +561,7 @@ async function openStdioSession({ onmessage, onclose }) {
     (IS_MANAGED_DOCKER_BRIDGE && { kind: "docker", container: CONTAINER_NAME });
   if (target) {
     if (!workspaceTransport && supportsTrackedExec === undefined) {
-      const probe = await runDockerCli([
-        "exec",
-        CONTAINER_NAME,
-        "sh",
-        "-c",
-        "command -v setsid && command -v mkfifo && command -v mktemp && command -v cat",
-      ]);
-      supportsTrackedExec = probe.code === 0;
+      supportsTrackedExec = await probeTrackedExec();
     }
     if (!workspaceTransport && !supportsTrackedExec) {
       // Shell-free Docker images cannot use our exec supervisor. Create a
@@ -653,7 +680,7 @@ async function openStdioSession({ onmessage, onclose }) {
     close,
     send: (msg) =>
       new Promise((resolve, reject) =>
-        proc.stdin.write(JSON.stringify(msg) + "\n", (error) =>
+        proc.stdin.write(`${JSON.stringify(msg)}\n`, (error) =>
           error ? reject(error) : resolve(),
         ),
       ),
@@ -774,6 +801,7 @@ async function startBridge() {
     STARTUP_MAX_TIMEOUT_MS,
   );
   let imageState = null;
+  let cachedMetadata = null;
 
   try {
     if (IS_DOCKER_BRIDGE && MCP_IMAGE) {
@@ -782,8 +810,10 @@ async function startBridge() {
         message: "Checking Docker image availability.",
       });
       startupWatchdog.progress();
-      const availability = await startupWatchdog.race(imageStatus(MCP_IMAGE));
+      const imageCheck = await startupWatchdog.race(imageStatus(MCP_IMAGE));
       if (shuttingDown) return;
+      const availability = imageCheck.status;
+      cachedMetadata = imageCheck.metadata;
       if (availability === "cached") {
         imageState = "cached";
         runtimePhase("preparing-image", {
@@ -818,7 +848,8 @@ async function startBridge() {
           arg === "--pull=always" ||
           (arg === "--pull" && dockerOptions[index + 1] === "always"),
       );
-      if (imageState === "pulling" || forcePull) {
+      const pulledImage = imageState === "pulling" || forcePull;
+      if (pulledImage) {
         const pulled = await startupWatchdog.race(
           runDockerCli(["pull", MCP_IMAGE], {
             timeoutMs: STARTUP_MAX_TIMEOUT_MS,
@@ -828,16 +859,24 @@ async function startBridge() {
         if (pulled.code !== 0)
           throw startupFailure("MCP runtime image pull failed.");
       }
-      const inspected = await startupWatchdog.race(
-        runDockerCli(["image", "inspect", "--format", "{{json .}}", MCP_IMAGE]),
-      );
-      if (inspected.code !== 0)
-        throw startupFailure("MCP runtime image inspection failed.");
-      let metadata;
-      try {
-        metadata = JSON.parse(inspected.stdout);
-      } catch {
-        throw startupFailure("MCP runtime image metadata is invalid.");
+      let metadata = !pulledImage ? cachedMetadata : null;
+      if (!metadata) {
+        const inspected = await startupWatchdog.race(
+          runDockerCli([
+            "image",
+            "inspect",
+            "--format",
+            "{{json .}}",
+            MCP_IMAGE,
+          ]),
+        );
+        if (inspected.code !== 0)
+          throw startupFailure("MCP runtime image inspection failed.");
+        try {
+          metadata = JSON.parse(inspected.stdout);
+        } catch {
+          throw startupFailure("MCP runtime image metadata is invalid.");
+        }
       }
       if (!/^sha256:[a-f0-9]{64}$/i.test(metadata?.Id) || !metadata.Config) {
         throw startupFailure("MCP runtime image metadata is invalid.");
@@ -883,6 +922,7 @@ async function startBridge() {
     await startupWatchdog.race(handshake());
     if (shuttingDown) return;
     bridgeReady = true;
+    if (IS_MANAGED_DOCKER_BRIDGE) void probeTrackedExec();
     startupWatchdog.complete();
     runtimePhase("ready", {
       ...(IS_MANAGED_DOCKER_BRIDGE ? { containerState: "running" } : {}),

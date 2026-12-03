@@ -44,20 +44,31 @@ unlock() {
 
 # One "<manager> <name> [version]" line per explicitly installed package.
 installed() {
+  apt_tmp="$DIR/apt.$$"
+  py_tmp="$DIR/py.$$"
+  : >"$apt_tmp"
+  : >"$py_tmp"
   if command -v apt-mark >/dev/null 2>&1; then
-    apt-mark showmanual 2>/dev/null | awk 'NF == 1 { print "apt " $1 }'
-  fi
-  if command -v npm >/dev/null 2>&1; then
-    npm ls -g --depth=0 --parseable --long 2>/dev/null | awk -F: 'NF >= 2 {
-      spec = $2; at = 0
-      for (i = length(spec); i > 1; i--) if (substr(spec, i, 1) == "@") { at = i; break }
-      if (at > 1 && at < length(spec)) print "npm " substr(spec, 1, at - 1) " " substr(spec, at + 1)
-    }'
+    (apt-mark showmanual 2>/dev/null | awk 'NF == 1 { print "apt " $1 }' >"$apt_tmp") &
+    apt_pid=$!
+  else
+    apt_pid=''
   fi
   if command -v python3 >/dev/null 2>&1; then
-    # Only pip/uv installs; Debian-packaged Python modules come from apt.
-    python3 - 2>/dev/null <<'PY'
+    npm_dir=''
+    if command -v npm >/dev/null 2>&1; then
+      if [ -n "${npm_config_prefix:-}" ] && [ -d "$npm_config_prefix/lib/node_modules" ]; then
+        npm_dir="$npm_config_prefix/lib/node_modules"
+      else
+        npm_bin=$(command -v npm)
+        npm_prefix=$(CDPATH= cd -- "$(dirname -- "$npm_bin")/.." 2>/dev/null && pwd || :)
+        [ -n "$npm_prefix" ] && [ -d "$npm_prefix/lib/node_modules" ] && npm_dir="$npm_prefix/lib/node_modules"
+      fi
+    fi
+    (TOOLPLANE_NPM_GLOBAL_MODULES="$npm_dir" python3 - 2>/dev/null <<'PY' >"$py_tmp"
 import importlib.metadata as metadata
+import json
+import os
 import re
 
 for dist in metadata.distributions():
@@ -68,8 +79,52 @@ for dist in metadata.distributions():
     name = dist.metadata["Name"]
     if installer in ("pip", "uv") and name:
         print("pip", re.sub(r"[-_.]+", "-", name).lower(), dist.version)
+
+npm_dir = os.environ.get("TOOLPLANE_NPM_GLOBAL_MODULES", "")
+if npm_dir and os.path.isdir(npm_dir):
+    def emit_pkg(pkg_dir):
+        pkg_json = os.path.join(pkg_dir, "package.json")
+        if not os.path.isfile(pkg_json):
+            return
+        try:
+            with open(pkg_json, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            name = data.get("name")
+            version = data.get("version")
+            if isinstance(name, str) and isinstance(version, str) and name and version:
+                print("npm", name, version)
+        except Exception:
+            pass
+
+    for entry in os.listdir(npm_dir):
+        if entry.startswith("."):
+            continue
+        full = os.path.join(npm_dir, entry)
+        if not os.path.isdir(full):
+            continue
+        if entry.startswith("@"):
+            for sub in os.listdir(full):
+                if not sub.startswith("."):
+                    emit_pkg(os.path.join(full, sub))
+        else:
+            emit_pkg(full)
 PY
+    ) &
+    py_pid=$!
+  else
+    py_pid=''
+    if command -v npm >/dev/null 2>&1; then
+      npm ls -g --depth=0 --parseable --long 2>/dev/null | awk -F: 'NF >= 2 {
+        spec = $2; at = 0
+        for (i = length(spec); i > 1; i--) if (substr(spec, i, 1) == "@") { at = i; break }
+        if (at > 1 && at < length(spec)) print "npm " substr(spec, 1, at - 1) " " substr(spec, at + 1)
+      }' >"$py_tmp"
+    fi
   fi
+  [ -n "$apt_pid" ] && wait "$apt_pid" || :
+  [ -n "$py_pid" ] && wait "$py_pid" || :
+  cat "$apt_tmp" "$py_tmp"
+  rm -f "$apt_tmp" "$py_tmp"
 }
 
 # packages.list = installed packages the container did not start with (or that

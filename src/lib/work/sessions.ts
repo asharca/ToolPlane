@@ -10,11 +10,15 @@ import { TERMINAL } from "@/lib/a2a/model";
 import { db } from "@/lib/db";
 import { defaultConversationRuntimeSession } from "@/lib/agents/conversation-mutations";
 import { conversationTitleFromParts } from "@/lib/agents/conversation-title";
+import {
+  acquireConversationOperation,
+  conversationOperationKey,
+} from "@/lib/agents/conversation-operations";
 import { deleteAgentConversationSandboxes } from "@/lib/agents/conversation-sandbox";
 import {
   AgentExecutionBusyError,
-  withAgentDraftLease,
-  withAgentMaintenanceLease,
+  withAgentSessionDraftLease,
+  withAgentSessionMaintenanceLease,
 } from "@/lib/agents/agent-execution-gate";
 import { deleteWorkspaceAttachmentFile } from "@/lib/attachments/storage";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
@@ -355,6 +359,18 @@ export type WorkSessionTransitionResult =
   | { ok: false; reason: "invalid_input" }
   | { ok: false; reason: "invalid_transition"; status: WorkSessionStatus };
 
+export type WorkSessionDeleteErrorCode = "work_active";
+
+export class WorkSessionDeleteError extends Error {
+  constructor(
+    readonly code: WorkSessionDeleteErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "WorkSessionDeleteError";
+  }
+}
+
 const workSessionClientInclude = {
   a2aActor: { select: { name: true } },
   agent: {
@@ -388,13 +404,16 @@ const workSessionClientInclude = {
   },
 } satisfies Prisma.WorkSessionInclude;
 
-const workSessionSummaryInclude = {
+const workSessionSummaryBaseInclude = {
   agent: {
     select: { id: true, name: true, runtimeKind: true, retiredAt: true },
   },
   agentRevision: {
     select: { id: true, agentId: true, version: true, config: true },
   },
+} as const satisfies Prisma.WorkSessionInclude;
+const workSessionSummaryInclude = {
+  ...workSessionSummaryBaseInclude,
   sandbox: {
     select: {
       id: true,
@@ -404,7 +423,7 @@ const workSessionSummaryInclude = {
       deployment: { select: { status: true } },
     },
   },
-} as const;
+} as const satisfies Prisma.WorkSessionInclude;
 const workSessionExecutionSelect = {
   agentId: true,
   agentRevisionId: true,
@@ -446,32 +465,46 @@ export function workSessionWorkingDirectory(
     ) ?? "."
   );
 }
-export function workSessionRevisionMetadata(session: {
-  status: WorkSessionStatus;
-  agentId: string;
-  agentRevisionId: string | null;
-  legacyRevisionUnresolved: boolean;
-  runtimeKind: string;
-  runtimeSnapshot: unknown;
-  agent: { runtimeKind: string; retiredAt: Date | null };
-  agentRevision: {
-    id: string;
+export function workSessionRevisionMetadata(
+  session: {
+    status: WorkSessionStatus;
     agentId: string;
-    version?: number;
-    config: unknown;
-  } | null;
-  conversation?: {
     agentRevisionId: string | null;
     legacyRevisionUnresolved: boolean;
-  };
-}) {
+    runtimeKind: string;
+    runtimeSnapshot: unknown;
+    agent: { runtimeKind: string; retiredAt: Date | null };
+    agentRevision: {
+      id: string;
+      agentId: string;
+      version?: number;
+      config: unknown;
+    } | null;
+    conversation?: {
+      agentRevisionId: string | null;
+      legacyRevisionUnresolved: boolean;
+    };
+  },
+  parsedRevisionCache?: Map<
+    string,
+    ReturnType<typeof AgentRevisionConfigSchema.safeParse>
+  >,
+) {
   const revision = session.agentRevision;
-  const parsed =
+  const validRevision =
     revision &&
     revision.id === session.agentRevisionId &&
-    revision.agentId === session.agentId
-      ? AgentRevisionConfigSchema.safeParse(revision.config)
-      : null;
+    revision.agentId === session.agentId;
+  let parsed = null;
+  if (validRevision) {
+    const cached = parsedRevisionCache?.get(revision.id);
+    if (cached) {
+      parsed = cached;
+    } else {
+      parsed = AgentRevisionConfigSchema.safeParse(revision.config);
+      parsedRevisionCache?.set(revision.id, parsed);
+    }
+  }
   const config = parsed?.success ? parsed.data : null;
   const saved =
     session.runtimeSnapshot && typeof session.runtimeSnapshot === "object"
@@ -762,8 +795,8 @@ export async function finalizeWorkSessionCancellation(
   });
 }
 
-// Admission must commit before deletion can take the Agent maintenance lease;
-// otherwise a concurrent input could requeue a workspace being removed.
+// Admission must commit before deletion can take the session maintenance lease;
+// otherwise a concurrent input could requeue a session being removed.
 async function withWorkSessionInputLease(
   workspaceId: string,
   workSessionId: string,
@@ -773,12 +806,14 @@ async function withWorkSessionInputLease(
 ): Promise<WorkSessionTransitionResult> {
   const work = await db.workSession.findFirst({
     where: { id: workSessionId, workspaceId },
-    select: { agentId: true, status: true },
+    select: { agentId: true, conversationId: true, status: true },
   });
   if (!work) return { ok: false, reason: "not_found" };
   try {
-    return await withAgentDraftLease(work.agentId, () =>
-      db.$transaction(update),
+    return await withAgentSessionDraftLease(
+      work.agentId,
+      work.conversationId,
+      () => db.$transaction(update),
     );
   } catch (error) {
     if (!(error instanceof AgentExecutionBusyError)) throw error;
@@ -956,21 +991,52 @@ export async function appendWorkSessionInput(
   });
 }
 
-export async function listWorkSessions(workspaceId: string, agentId?: string) {
-  const sessions = await db.workSession.findMany({
-    omit: { uiProjection: true, uiLease: true },
-    where: {
-      workspaceId,
-      status: { notIn: READ_ONLY_WORK_SESSION_STATUSES },
-      ...(agentId ? { agentId } : {}),
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    include: workSessionSummaryInclude,
-  });
+export async function listWorkSessions(
+  workspaceId: string,
+  agentId?: string,
+  options?: { includeSandbox?: boolean; limit?: number },
+) {
+  const includeSandbox = options?.includeSandbox ?? true;
+  const where: Prisma.WorkSessionWhereInput = {
+    workspaceId,
+    status: { notIn: READ_ONLY_WORK_SESSION_STATUSES },
+    ...(agentId ? { agentId } : {}),
+  };
+  const orderBy: Prisma.WorkSessionOrderByWithRelationInput[] = [
+    { createdAt: "desc" },
+    { id: "desc" },
+  ];
+  const take = options?.limit ?? 200;
+  const sessions = includeSandbox
+    ? await db.workSession.findMany({
+        omit: { uiProjection: true, uiLease: true },
+        where,
+        orderBy,
+        take,
+        include: workSessionSummaryInclude,
+      })
+    : (
+        await db.workSession.findMany({
+          omit: { uiProjection: true, uiLease: true },
+          where,
+          orderBy,
+          take,
+          include: workSessionSummaryBaseInclude,
+        })
+      ).map((session) => ({
+        ...session,
+        sandbox: null as Prisma.WorkSessionGetPayload<{
+          include: typeof workSessionSummaryInclude;
+        }>["sandbox"],
+      }));
+  const parsedRevisionCache = new Map<
+    string,
+    ReturnType<typeof AgentRevisionConfigSchema.safeParse>
+  >();
   return sessions.map((session) => ({
     ...session,
     error: workFailureText(session.error),
-    ...workSessionRevisionMetadata(session),
+    ...workSessionRevisionMetadata(session, parsedRevisionCache),
   }));
 }
 
@@ -1033,52 +1099,78 @@ export async function deleteWorkSession(
       agent: { workspaceId },
       conversation: { agent: { workspaceId } },
     },
-    select: { agentId: true, conversation: { select: { agentId: true } } },
+    select: {
+      agentId: true,
+      conversationId: true,
+      conversation: { select: { agentId: true, runtimeSessionKey: true } },
+    },
   });
   if (!target || target.agentId !== target.conversation.agentId) return false;
-  return withAgentMaintenanceLease(target.agentId, async () => {
-    const work = await db.workSession.findFirst({
-      where: {
-        id: workSessionId,
-        workspaceId,
-        agentId: target.agentId,
-        agent: { workspaceId },
-        conversation: { agentId: target.agentId, agent: { workspaceId } },
-      },
-      select: { conversationId: true, status: true },
-    });
-    if (!work) return false;
-    if (
-      !["idle", "completed", "failed", "cancelled", "archived"].includes(
-        work.status,
-      )
-    )
-      throw new Error(
-        "Work is queued or running. Stop it before deleting the conversation.",
-      );
-    await deleteAgentConversationSandboxes(
-      {
-        workspaceId,
-        agentId: target.agentId,
-        conversationId: work.conversationId,
-      },
+  const releaseOperation = acquireConversationOperation(
+    conversationOperationKey({
+      id: target.conversationId,
+      runtimeSessionKey: target.conversation.runtimeSessionKey,
+    }),
+    "delete",
+  );
+  if (!releaseOperation) throw new AgentExecutionBusyError();
+  try {
+    return await withAgentSessionMaintenanceLease(
+      target.agentId,
+      target.conversationId,
       async () => {
-        const attachments = await db.workspaceAttachment.findMany({
+        const work = await db.workSession.findFirst({
           where: {
+            id: workSessionId,
             workspaceId,
-            conversationId: work.conversationId,
-            status: "ready",
+            agentId: target.agentId,
+            agent: { workspaceId },
+            conversation: {
+              agentId: target.agentId,
+              agent: { workspaceId },
+            },
           },
-          select: { storagePath: true },
+          select: { conversationId: true, status: true },
         });
-        for (const attachment of attachments)
-          await deleteWorkspaceAttachmentFile(
-            workspaceId,
-            attachment.storagePath,
+        if (!work) return false;
+        if (
+          !["idle", "completed", "failed", "cancelled", "archived"].includes(
+            work.status,
+          )
+        )
+          throw new WorkSessionDeleteError(
+            "work_active",
+            "Work is queued or running. Stop it before deleting the conversation.",
           );
-        await db.conversation.delete({ where: { id: work.conversationId } });
+        await deleteAgentConversationSandboxes(
+          {
+            workspaceId,
+            agentId: target.agentId,
+            conversationId: work.conversationId,
+          },
+          async () => {
+            const attachments = await db.workspaceAttachment.findMany({
+              where: {
+                workspaceId,
+                conversationId: work.conversationId,
+                status: "ready",
+              },
+              select: { storagePath: true },
+            });
+            for (const attachment of attachments)
+              await deleteWorkspaceAttachmentFile(
+                workspaceId,
+                attachment.storagePath,
+              );
+            await db.conversation.delete({
+              where: { id: work.conversationId },
+            });
+          },
+        );
+        return true;
       },
     );
-    return true;
-  });
+  } finally {
+    releaseOperation();
+  }
 }

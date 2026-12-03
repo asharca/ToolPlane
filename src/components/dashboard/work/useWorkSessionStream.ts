@@ -264,6 +264,7 @@ export function useWorkSessionStream({
         todos?: unknown;
         executionStage?: AgentExecutionStage;
         messageQueue?: AgentMessageQueue;
+        refreshTranscript?: boolean;
       }>(event);
       if (!next) return;
       observeMessageQueue(
@@ -284,7 +285,7 @@ export function useWorkSessionStream({
         executionStage: next.executionStage,
       }));
       // Stage snapshots also carry consumption boundaries, not just stage labels.
-      void refreshSelected();
+      if (next.refreshTranscript) void refreshSelected();
     });
     source.addEventListener("todos", (event) => {
       const next = payload<{ todos?: unknown; startedAt?: number }>(event);
@@ -351,45 +352,54 @@ export function useWorkSessionStream({
     });
     source.addEventListener("activity", (event) => {
       receiveBudgetWarning(event);
-      const next = payload<{ activities?: WorkActivity[]; todos?: unknown }>(
-        event,
-      );
-      if (!Array.isArray(next?.activities)) return;
+      const next = payload<{
+        activity?: WorkActivity;
+        activities?: WorkActivity[];
+        todos?: unknown;
+      }>(event);
+      if (!next?.activity && !Array.isArray(next?.activities)) return;
       const incomingTodos = parseTodoBlockItems(next?.todos);
-      setStreamOutput((current) => ({
-        workSessionId: selectedWorkSessionId,
-        text:
-          current.workSessionId === selectedWorkSessionId ? current.text : "",
-        activities: next.activities ?? [],
-        ...(incomingTodos?.length
-          ? { todos: incomingTodos }
-          : current.workSessionId === selectedWorkSessionId && current.todos
-            ? { todos: current.todos }
+      setStreamOutput((current) => {
+        const sameSession = current.workSessionId === selectedWorkSessionId;
+        let activities: WorkActivity[];
+        if (Array.isArray(next.activities)) {
+          activities = next.activities;
+        } else if (next.activity) {
+          const base = sameSession ? current.activities : [];
+          const incoming = next.activity;
+          const idx = base.findIndex((item) => item.id === incoming.id);
+          if (idx < 0) {
+            activities = [...base, incoming];
+          } else {
+            activities = base.slice();
+            activities[idx] = { ...activities[idx], ...incoming };
+          }
+        } else {
+          activities = sameSession ? current.activities : [];
+        }
+        return {
+          workSessionId: selectedWorkSessionId,
+          text: sameSession ? current.text : "",
+          activities,
+          ...(incomingTodos?.length
+            ? { todos: incomingTodos }
+            : sameSession && current.todos
+              ? { todos: current.todos }
+              : {}),
+          budgetWarning: sameSession ? current.budgetWarning : undefined,
+          streamRuleTriggers: sameSession ? current.streamRuleTriggers : [],
+          executionStage: sameSession ? current.executionStage : undefined,
+          ...(sameSession && current.startedAt !== undefined
+            ? { startedAt: current.startedAt }
             : {}),
-        budgetWarning:
-          current.workSessionId === selectedWorkSessionId
-            ? current.budgetWarning
-            : undefined,
-        streamRuleTriggers:
-          current.workSessionId === selectedWorkSessionId
-            ? current.streamRuleTriggers
-            : [],
-        executionStage:
-          current.workSessionId === selectedWorkSessionId
-            ? current.executionStage
-            : undefined,
-        ...(current.workSessionId === selectedWorkSessionId &&
-        current.startedAt !== undefined
-          ? { startedAt: current.startedAt }
-          : {}),
-        ...(current.workSessionId === selectedWorkSessionId &&
-        current.runtimeKind
-          ? { runtimeKind: current.runtimeKind }
-          : {}),
-        ...(current.workSessionId === selectedWorkSessionId && current.modelName
-          ? { modelName: current.modelName }
-          : {}),
-      }));
+          ...(sameSession && current.runtimeKind
+            ? { runtimeKind: current.runtimeKind }
+            : {}),
+          ...(sameSession && current.modelName
+            ? { modelName: current.modelName }
+            : {}),
+        };
+      });
     });
     const receiveBudgetWarning = (event: Event) => {
       const next = payload<{ budgetWarning?: unknown; data?: unknown }>(event);

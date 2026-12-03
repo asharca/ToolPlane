@@ -2,7 +2,7 @@ import "server-only";
 import type { A2ATask } from "@prisma/client";
 import { Task, Role, TaskState } from "@a2a-js/sdk";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -214,23 +214,42 @@ type FileOperation =
   | { action: "write"; maxBytes: number; expectedHash?: string }
   | ({ action: "list" } & SandboxListOptions);
 
+const sandboxFilesHelperPath = `${process.cwd()}/scripts/a2a-sandbox-files.mjs`;
+let cachedSandboxFilesHelper: { content: string; mtimeMs?: number } | undefined;
+
+async function readSandboxFilesHelper() {
+  const mtimeMs =
+    process.env.NODE_ENV === "development"
+      ? (await stat(sandboxFilesHelperPath)).mtimeMs
+      : undefined;
+  if (cachedSandboxFilesHelper && cachedSandboxFilesHelper.mtimeMs === mtimeMs)
+    return cachedSandboxFilesHelper.content;
+  const content = await readFile(sandboxFilesHelperPath, "utf8");
+  cachedSandboxFilesHelper = { content, mtimeMs };
+  return content;
+}
+
 async function fileProcess(
   row: A2ATask,
   operation: FileOperation,
   path: string,
   signal?: AbortSignal,
+  lease?: LocalTaskSandboxLease,
 ) {
-  const mapping = await localTaskSandbox(row, "access", signal);
+  const mapping = lease
+    ? await claimedTaskSandbox(
+        row,
+        signal ?? new AbortController().signal,
+        lease,
+      )
+    : await localTaskSandbox(row, "access", signal);
   const owner = runtimeAbortSignal();
   const combined = AbortSignal.any([
     AbortSignal.timeout(60_000),
     ...[signal, owner].filter((value): value is AbortSignal => !!value),
   ]);
   combined.throwIfAborted();
-  const source = await readFile(
-    `${process.cwd()}/scripts/a2a-sandbox-files.mjs`,
-    "utf8",
-  );
+  const source = await readSandboxFilesHelper();
   const root = JSON.stringify(mapping.workspaceRoot);
   const { action, ...options } = operation;
   const helper = {
@@ -340,6 +359,7 @@ export async function listSandboxFiles(
   path: string,
   { maxEntries, newerThanMs }: SandboxListOptions,
   signal?: AbortSignal,
+  lease?: LocalTaskSandboxLease,
 ): Promise<SandboxFileList> {
   if (
     !Number.isSafeInteger(maxEntries) ||
@@ -354,6 +374,7 @@ export async function listSandboxFiles(
       { action: "list", ...options },
       path,
       signal,
+      lease,
     );
     transfer.child.stdin.end();
     // Each path has at most four 255-byte names, doubled at worst by JSON

@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import {
   agentRuntimeTokenFromRequest,
   bindRuntimeLogContext,
@@ -23,7 +22,10 @@ import {
   AgentSecretObfuscator,
   restoreModelResponse,
 } from "@/lib/agents/secret-obfuscation";
-import { parseJson } from "@/lib/agents/public-api/body";
+import {
+  readRequestText,
+  requestBodyMayFit,
+} from "@/lib/agents/public-api/body";
 import { ANTHROPIC_GATEWAY_MAX_BODY_BYTES } from "@/lib/agents/anthropic-gateway";
 import { db } from "@/lib/db";
 import { recordAgentModelUsage } from "@/lib/agents/usage";
@@ -99,21 +101,41 @@ async function proxyProviderRequest(
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
   let model: string | undefined;
   let stream = false;
+  let rawBodyText: string | null = null;
+  let parsedBody: unknown;
+  let bodyFailure: "too_large" | "invalid_json" | null = null;
   if (hasBody && req.body) {
-    try {
-      // Read only routing metadata; never retain or emit model input/output.
-      const input: unknown = await req.clone().json();
-      if (input && typeof input === "object" && !Array.isArray(input)) {
-        const metadata = input as Record<string, unknown>;
-        if (
-          typeof metadata.model === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(metadata.model)
-        )
-          model = metadata.model;
-        stream = metadata.stream === true;
+    if (!requestBodyMayFit(req, ANTHROPIC_GATEWAY_MAX_BODY_BYTES)) {
+      bodyFailure = "too_large";
+    } else {
+      try {
+        const read = await readRequestText(
+          req,
+          ANTHROPIC_GATEWAY_MAX_BODY_BYTES,
+        );
+        if (!read.ok) {
+          bodyFailure = "too_large";
+        } else {
+          rawBodyText = read.text;
+          parsedBody = JSON.parse(read.text);
+          if (
+            parsedBody &&
+            typeof parsedBody === "object" &&
+            !Array.isArray(parsedBody)
+          ) {
+            const metadata = parsedBody as Record<string, unknown>;
+            if (
+              typeof metadata.model === "string" &&
+              /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(metadata.model)
+            )
+              model = metadata.model;
+            stream = metadata.stream === true;
+          }
+        }
+      } catch {
+        // Malformed model requests are denied below without reaching the upstream.
+        bodyFailure = "invalid_json";
       }
-    } catch {
-      // Malformed model requests are denied below without reaching the upstream.
     }
   }
   const grant = await resolveAgentRuntimeGrant(
@@ -180,20 +202,15 @@ async function proxyProviderRequest(
       );
     }
     if (hasBody && req.body) {
-      const parsed = await parseJson(
-        req,
-        z.unknown(),
-        ANTHROPIC_GATEWAY_MAX_BODY_BYTES,
-      );
-      if (!parsed.ok) {
+      if (bodyFailure !== null) {
         return NextResponse.json(
           {
             error:
-              parsed.reason === "too_large"
+              bodyFailure === "too_large"
                 ? "request body is too large"
                 : "invalid JSON request body",
           },
-          { status: parsed.reason === "too_large" ? 413 : 400 },
+          { status: bodyFailure === "too_large" ? 413 : 400 },
         );
       }
       const headers = new Headers(req.headers);
@@ -203,7 +220,7 @@ async function proxyProviderRequest(
         headers,
         body: JSON.stringify(
           secrets.redactRequest(
-            parsed.value,
+            parsedBody,
             provider.format === "anthropic" ||
               /^v1\/messages(?:\/count_tokens)?$/.test(routePath)
               ? "anthropic"
@@ -217,6 +234,20 @@ async function proxyProviderRequest(
       });
     }
     if (model) model = secrets.redact(model);
+  } else if (hasBody && bodyFailure === "too_large") {
+    return NextResponse.json(
+      { error: "request body is too large" },
+      { status: 413 },
+    );
+  } else if (hasBody && rawBodyText !== null) {
+    const headers = new Headers(req.headers);
+    headers.delete("content-length");
+    req = new Request(req.url, {
+      method: req.method,
+      headers,
+      body: rawBodyText,
+      signal: req.signal,
+    });
   }
   const started = performance.now();
   const context = { ...getLogContext() };

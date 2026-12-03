@@ -91,6 +91,7 @@ export const executeLocalTask: TaskExecutor = async (row, signal, lease) => {
   const contextMaintenance: ContextMaintenance[] = [];
   let text: string;
   let queuedReplyText = "";
+  let hadToolActivity = false;
   try {
     text = await runSandboxAgentTurn({
       ...options,
@@ -219,6 +220,7 @@ export const executeLocalTask: TaskExecutor = async (row, signal, lease) => {
         await observer?.onTextDelta?.(delta);
       },
       onActivity: async (activity) => {
+        if (activity.type === "tool") hadToolActivity = true;
         publishTaskActivity(row.id, activity);
         if (isLocalGrant(grant)) {
           await recordTaskToolActivity(db, grant, row.id, activity);
@@ -262,17 +264,19 @@ export const executeLocalTask: TaskExecutor = async (row, signal, lease) => {
       });
     throw error;
   }
-  await publishTurnOutputs(row, signal).catch((error) =>
-    recordEvent({
-      domain: "agent",
-      eventName: "agent.outputs.publish_failed",
-      level: "warn",
-      workspaceId: grant.workspaceId,
-      agentId: options.agentId,
-      taskId: row.id,
-      error,
-    }),
-  );
+  if (hadToolActivity || row.resumeCount > 0) {
+    await publishTurnOutputs(row, signal, lease).catch((error) =>
+      recordEvent({
+        domain: "agent",
+        eventName: "agent.outputs.publish_failed",
+        level: "warn",
+        workspaceId: grant.workspaceId,
+        agentId: options.agentId,
+        taskId: row.id,
+        error,
+      }),
+    );
+  }
   const artifact = textArtifact(text);
   artifact.metadata = {
     toolplanePiSdk: {

@@ -6,7 +6,6 @@ import {
   useSyncExternalStore,
   type SetStateAction,
 } from "react";
-import { serializeBooleanRecordCookie } from "@/lib/sidebar-preferences";
 
 const values = new Map<string, boolean>();
 const recordValues = new Map<string, Record<string, boolean>>();
@@ -48,12 +47,11 @@ function persistCookie(cookieName: string, value: boolean) {
   document.cookie = `${cookieName}=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
 }
 
-function persistRecordCookie(
-  cookieName: string,
-  value: Record<string, boolean>,
-) {
-  // biome-ignore lint/suspicious/noDocumentCookie: Synchronous SSR preference persistence must support HTTP and browsers without Cookie Store.
-  document.cookie = `${cookieName}=${serializeBooleanRecordCookie(value)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+function clearLegacyCookie(cookieName: string) {
+  if (typeof document === "undefined") return;
+  if (!document.cookie.includes(`${cookieName}=`)) return;
+  // biome-ignore lint/suspicious/noDocumentCookie: Expire legacy oversized UI-state cookies once migrated to localStorage.
+  document.cookie = `${cookieName}=; Path=/; Max-Age=0; SameSite=Lax`;
 }
 
 function subscribe(storageKey: string, listener: () => void) {
@@ -185,8 +183,19 @@ export function usePersistentBooleanRecord(
   );
 
   useEffect(() => {
-    if (cookieName) persistRecordCookie(cookieName, value);
-  }, [cookieName, value]);
+    if (!cookieName) return;
+    try {
+      if (
+        window.localStorage.getItem(storageKey) === null &&
+        Object.keys(fallback).length > 0
+      ) {
+        window.localStorage.setItem(storageKey, JSON.stringify(fallback));
+      }
+    } catch {
+      // Ignore storage errors and still drop any oversized legacy cookie.
+    }
+    clearLegacyCookie(cookieName);
+  }, [cookieName, fallback, storageKey]);
 
   const setPersistentValue = useCallback(
     (nextValue: SetStateAction<Record<string, boolean>>) => {
@@ -206,10 +215,9 @@ export function usePersistentBooleanRecord(
         // Keep the current page interactive when persistence is unavailable.
         recordValues.set(storageKey, next);
       }
-      if (cookieName) persistRecordCookie(cookieName, next);
       notify(storageKey);
     },
-    [cookieName, fallback, storageKey],
+    [fallback, storageKey],
   );
 
   return [value, setPersistentValue] as const;

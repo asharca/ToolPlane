@@ -1,7 +1,7 @@
 import "server-only";
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -37,6 +37,7 @@ import { resolveMcpRuntimeSandbox } from "../mcp-runtime-target";
 import { deploymentWorkspaceMount } from "../deployment-workspace-volume";
 import { dockerCliEnv } from "./docker-env";
 import { preparePiRuntimeVolume } from "@/lib/agents/pi-runtime";
+import { prepareLspRuntimeVolume } from "@/lib/agents/lsp-runtime";
 import { PI_SDK_RUNTIME_DIRECTORY } from "@/lib/agents/pi-version";
 import {
   type Entry,
@@ -275,6 +276,7 @@ export async function launchProcess(
   let workspaceTransport: Record<string, unknown> | undefined;
   let sandboxOciRuntime: "runsc" | undefined;
   let piRuntimeVolume: string | undefined;
+  let lspRuntimeVolume: { volume: string; directory: string } | undefined;
   let sandboxLimits: SandboxResourceLimits | undefined;
   try {
     if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
@@ -292,17 +294,50 @@ export async function launchProcess(
             throw new Error(
               "Agent session sandboxes require the registered Docker runtime 'runsc'.",
             );
-          // Without the shared tree the session installs its own copy on its first turn.
-          piRuntimeVolume = await preparePiRuntimeVolume().catch((error) => {
-            void recordEvent({
-              domain: "runtime",
-              eventName: "runtime.pi_volume_unavailable",
-              deploymentId,
-              outcome: "error",
-              error,
-            });
-            return undefined;
-          });
+          const revision =
+            typeof config.agentRevisionId === "string" &&
+            typeof db.agentRevision?.findFirst === "function"
+              ? await db.agentRevision.findFirst({
+                  where: { id: config.agentRevisionId },
+                  select: { config: true },
+                })
+              : null;
+          const revisionConfig =
+            revision?.config &&
+            typeof revision.config === "object" &&
+            !Array.isArray(revision.config)
+              ? (revision.config as { optionalBuiltinTools?: unknown })
+              : null;
+          const needsLsp =
+            Array.isArray(revisionConfig?.optionalBuiltinTools) &&
+            revisionConfig.optionalBuiltinTools.includes("lsp");
+          // Without the shared trees the session installs its own copy on its first turn.
+          const [piVol, lspVol] = await Promise.all([
+            preparePiRuntimeVolume().catch((error) => {
+              void recordEvent({
+                domain: "runtime",
+                eventName: "runtime.pi_volume_unavailable",
+                deploymentId,
+                outcome: "error",
+                error,
+              });
+              return undefined;
+            }),
+            needsLsp
+              ? prepareLspRuntimeVolume().catch((error) => {
+                  void recordEvent({
+                    domain: "runtime",
+                    eventName: "runtime.lsp_volume_unavailable",
+                    deploymentId,
+                    outcome: "error",
+                    error,
+                  });
+                  return undefined;
+                })
+              : Promise.resolve(undefined),
+          ]);
+          piRuntimeVolume = piVol;
+          lspRuntimeVolume = lspVol;
         }
       }
       sandboxLimits = sandboxResourceLimits(await getSandboxResourceSettings());
@@ -430,9 +465,11 @@ export async function launchProcess(
     managedSpec.kind === "remote" ? await resolvePrivateHostsSettings() : null;
   // The token must not enter the SpawnSpec, registry, or captured log stream.
   const runtimeEventToken =
-    managedSpec.kind === "bridge" || managedSpec.kind === "remote"
-      ? randomUUID()
-      : "";
+    managedSpec.kind === "sandbox"
+      ? randomBytes(24).toString("hex")
+      : managedSpec.kind === "bridge" || managedSpec.kind === "remote"
+        ? randomUUID()
+        : "";
   // Keep app secrets out of the bridge. Deployment-scoped values enter only
   // the bridge process and its stdin bootstrap, never Docker's environment.
   const env =
@@ -508,6 +545,12 @@ export async function launchProcess(
                     SANDBOX_PI_RUNTIME_DIRECTORY: PI_SDK_RUNTIME_DIRECTORY,
                   }
                 : {}),
+              ...(lspRuntimeVolume
+                ? {
+                    SANDBOX_LSP_RUNTIME_VOLUME: lspRuntimeVolume.volume,
+                    SANDBOX_LSP_RUNTIME_DIRECTORY: lspRuntimeVolume.directory,
+                  }
+                : {}),
               SANDBOX_ENV_JSON: JSON.stringify(managedSpec.env ?? {}),
               SANDBOX_RESOURCE_LIMITS_JSON: sandboxLimits
                 ? JSON.stringify(sandboxLimits)
@@ -519,6 +562,7 @@ export async function launchProcess(
                 managedSpec.connector?.remoteRoot ?? "",
               TOOLPLANE_MAX_ATTACHMENT_BYTES:
                 process.env.TOOLPLANE_MAX_ATTACHMENT_BYTES ?? "",
+              SANDBOX_INTERNAL_TOKEN: runtimeEventToken,
             }
           : { ...process.env, MCP_PORT: "0", MCP_NAME: managedSpec.name };
 

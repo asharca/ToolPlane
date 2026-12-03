@@ -3,7 +3,6 @@ import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
 import { getLocale, getTranslations } from "next-intl/server";
 import "./globals.css";
-import "streamdown/styles.css";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { siteOrigin } from "./(site)/_lib/metadata";
 

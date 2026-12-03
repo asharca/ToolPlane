@@ -63,7 +63,10 @@ import { resolveAgentRuntimeGrant } from "@/lib/agents/runtime-grant";
 import { captureAgentRevisionConfig } from "@/lib/agents/revisions";
 import { updateTaskUi } from "@/lib/agents/execution/task-ui";
 import { mapTaskSandbox } from "./task-sandbox-fixture";
-import { withAgentMaintenanceLease } from "@/lib/agents/agent-execution-gate";
+import {
+  withAgentMaintenanceLease,
+  withAgentSessionMaintenanceLease,
+} from "@/lib/agents/agent-execution-gate";
 import type * as SandboxRuntimeModule from "@/lib/agents/sandbox-runtime";
 import { mutateWorkConversationTree } from "@/lib/agents/conversation-tree";
 import * as workCoordinator from "@/lib/work/coordinator";
@@ -941,9 +944,14 @@ describe.sequential("Work and local A2A owner revisions", () => {
       agentId: agent.id,
       task: "Deletion admission race",
     });
-    if (!work) throw new Error("Missing Work fixture");
-    await db.workSession.update({
-      where: { id: work.id },
+    const sibling = await createWorkSession({
+      workspaceId,
+      agentId: agent.id,
+      task: "Sibling admission allowed",
+    });
+    if (!work || !sibling) throw new Error("Missing Work fixture");
+    await db.workSession.updateMany({
+      where: { id: { in: [work.id, sibling.id] } },
       data: { status: "failed" },
     });
     const requester = new AsyncResource("concurrent-work-input");
@@ -968,6 +976,40 @@ describe.sequential("Work and local A2A owner revisions", () => {
           });
         }),
       );
+      await withAgentSessionMaintenanceLease(
+        agent.id,
+        work.conversationId,
+        () =>
+          requester.runInAsyncScope(async () => {
+            await expect(
+              testWorkspaceScope(workspaceId, userId, "read").then((scope) =>
+                resumeWorkSession(scope, work.id),
+              ),
+            ).resolves.toMatchObject({
+              ok: false,
+              reason: "invalid_transition",
+              status: "failed",
+            });
+            await expect(
+              appendWorkSessionInput(workspaceId, work.id, "Concurrent input"),
+            ).resolves.toMatchObject({
+              ok: false,
+              reason: "invalid_transition",
+              status: "failed",
+            });
+            await expect(
+              appendWorkSessionInput(
+                workspaceId,
+                sibling.id,
+                "Sibling concurrent input",
+              ),
+            ).resolves.toMatchObject({
+              ok: true,
+              changed: true,
+              status: "queued",
+            });
+          }),
+      );
     } finally {
       requester.emitDestroy();
     }
@@ -979,6 +1021,9 @@ describe.sequential("Work and local A2A owner revisions", () => {
         where: { conversationId: work.conversationId },
       }),
     ).toBe(1);
+    expect(
+      await db.workSession.findUnique({ where: { id: sibling.id } }),
+    ).toMatchObject({ status: "queued" });
   });
   it("persists native Work todos and scopes dialogs to the live turn and initiating browser actor", async () => {
     const { agent, config, revision } = await fixture();

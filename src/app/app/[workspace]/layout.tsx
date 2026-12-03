@@ -1,4 +1,5 @@
 import { resolveWorkspaceScope } from "@/lib/workspace/scope";
+import "streamdown/styles.css";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { getCurrentUser } from "@/lib/auth/current-user";

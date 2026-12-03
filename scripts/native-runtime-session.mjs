@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 
@@ -150,7 +151,11 @@ function projectResponse(event) {
 if (import.meta.main) {
   // Native Pi SDK stays alive between turns; console output is never a protocol channel.
   const inputPath = process.argv[2];
-  const input = JSON.parse(await readFile(inputPath, "utf8"));
+  const rawInput =
+    inputPath === "-"
+      ? readFileSync(0, "utf8")
+      : await readFile(inputPath, "utf8");
+  const input = JSON.parse(rawInput);
   if (input.kind !== "pi-sdk") throw new Error("AGENT_RUNTIME_RETIRED");
   const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(input.statePath).digest("hex").slice(0, 32)}.sock`;
   if (process.argv[3] === "serve") await serve(input, socketPath);
@@ -159,7 +164,8 @@ if (import.meta.main) {
 
 async function request(input, socketPath, inputPath) {
   let launched = false;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  const retryDelays = [25, 25, 50, 50, 100];
+  for (let attempt = 0; attempt < 120; attempt++) {
     const result = await new Promise((resolve, reject) => {
       const socket = createConnection(socketPath);
       let connected = false;
@@ -198,21 +204,39 @@ async function request(input, socketPath, inputPath) {
       socket.once("close", () => process.removeListener("SIGTERM", abort));
     });
     if (result === "done") return;
+    const waitMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
     if (result === "restart") {
       launched = false;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     if (!launched) {
+      const stdinBootstrap = inputPath === "-";
       const child = spawn(
         process.execPath,
         // Keep the driver's sandbox node flags (V8 pool) for the resident broker.
         [...process.execArgv, process.argv[1], inputPath, "serve"],
-        { detached: true, stdio: "ignore" },
+        stdinBootstrap
+          ? { detached: true, stdio: ["pipe", "ignore", "ignore"] }
+          : { detached: true, stdio: "ignore" },
       );
+      if (stdinBootstrap) {
+        child.stdin.on("error", () => {});
+        // Pass only non-secret session metadata; turn credentials arrive over the socket.
+        child.stdin.end(
+          `${JSON.stringify({
+            kind: input.kind,
+            binary: input.binary,
+            args: input.args,
+            cwd: input.cwd,
+            statePath: input.statePath,
+            signature: input.signature,
+          })}\n`,
+        );
+      }
       child.unref();
       launched = true;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   throw new Error("Native runtime session did not start.");
 }
@@ -409,7 +433,7 @@ async function serve(input, socketPath) {
         sdkRequestId = undefined;
         activeRunId = undefined;
         socket.end();
-        idle = setTimeout(stop, 120000);
+        idle = setTimeout(stop, 900000);
       }
       if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) {
         fail("PI_SDK_PROTOCOL_INVALID");
@@ -429,14 +453,20 @@ async function serve(input, socketPath) {
     if (stopping) return;
     stopping = true;
     clearTimeout(idle);
-    if (child?.pid) {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => {
+        child.once("exit", resolve);
+      });
       child.stdin.write(
         `${JSON.stringify({ id: randomUUID(), type: "abort" })}\n`,
       );
       try {
         process.kill(-child.pid, "SIGTERM");
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await Promise.race([
+        exited,
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}

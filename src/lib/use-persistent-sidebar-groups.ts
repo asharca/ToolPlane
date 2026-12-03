@@ -9,7 +9,6 @@ import {
 import {
   parseSidebarGroupPreferences,
   serializeSidebarGroupPreferences,
-  serializeSidebarGroupPreferencesCookie,
   type SidebarGroupPreferences,
 } from "@/lib/sidebar-groups";
 
@@ -76,9 +75,21 @@ function readPreferences(
   }
 }
 
-function persistCookie(cookieName: string, value: SidebarGroupPreferences) {
-  // biome-ignore lint/suspicious/noDocumentCookie: Synchronous SSR preference persistence must support HTTP and browsers without Cookie Store.
-  document.cookie = `${cookieName}=${serializeSidebarGroupPreferencesCookie(value)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+function clearLegacyCookie(cookieName: string) {
+  if (typeof document === "undefined") return;
+  if (!document.cookie.includes(`${cookieName}=`)) return;
+  // biome-ignore lint/suspicious/noDocumentCookie: Expire legacy oversized UI-state cookies once migrated to localStorage.
+  document.cookie = `${cookieName}=; Path=/; Max-Age=0; SameSite=Lax`;
+}
+
+function hasSidebarGroupData(value: SidebarGroupPreferences) {
+  return (
+    value.groups.length > 0 ||
+    Object.keys(value.assignments).length > 0 ||
+    Object.keys(value.collapsed).length > 0 ||
+    (value.entityOrder?.length ?? 0) > 0 ||
+    Object.keys(value.conversationOrder ?? {}).length > 0
+  );
 }
 
 export function usePersistentSidebarGroups(
@@ -102,8 +113,21 @@ export function usePersistentSidebarGroups(
   );
 
   useEffect(() => {
-    persistCookie(cookieName, value);
-  }, [cookieName, value]);
+    try {
+      if (
+        window.localStorage.getItem(storageKey) === null &&
+        hasSidebarGroupData(fallback)
+      ) {
+        window.localStorage.setItem(
+          storageKey,
+          serializeSidebarGroupPreferences(fallback),
+        );
+      }
+    } catch {
+      // Ignore storage errors and still drop any oversized legacy cookie.
+    }
+    clearLegacyCookie(cookieName);
+  }, [cookieName, fallback, storageKey]);
 
   const setPersistentValue = useCallback(
     (nextValue: SetStateAction<SidebarGroupPreferences>) => {
@@ -119,10 +143,9 @@ export function usePersistentSidebarGroups(
         // Keep the current page interactive when persistence is unavailable.
         values.set(storageKey, next);
       }
-      persistCookie(cookieName, next);
       notify(storageKey);
     },
-    [cookieName, fallback, storageKey],
+    [fallback, storageKey],
   );
 
   return [value, setPersistentValue] as const;

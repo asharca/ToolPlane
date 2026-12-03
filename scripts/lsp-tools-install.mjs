@@ -1,24 +1,37 @@
 // Trusted independent LSP dependency artifact. No package manager runs in a sandbox.
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream } from "node:fs";
 import {
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+  chmodSync,
+  closeSync,
+  constants,
+  createReadStream,
+  createWriteStream,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 const PREFIX = "/workspace/.toolplane-tools/lsp";
 const MAX_BYTES = 256 * 1024 * 1024;
 const MAX_HEADER = 8 * 1024 * 1024;
+const LSP_ENTRYPOINTS = [
+  "node_modules/typescript-language-server/lib/cli.mjs",
+  "node_modules/pyright/langserver.index.js",
+];
+const fileBuffer = Buffer.allocUnsafe(256 * 1024);
 const fail = () => {
   throw new Error("LSP_ARTIFACT_INVALID");
 };
@@ -26,28 +39,30 @@ const inside = (root, path) => {
   const rel = relative(root, path);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
 };
-async function safeDirectory(path) {
+function safeDirectory(path) {
   if (path === "/") return;
-  await safeDirectory(dirname(path));
-  await mkdir(path, { mode: 0o700 }).catch((error) => {
+  safeDirectory(dirname(path));
+  try {
+    mkdirSync(path, { mode: 0o700 });
+  } catch (error) {
     if (error.code !== "EEXIST") throw error;
-  });
-  if (!(await lstat(path)).isDirectory() || (await realpath(path)) !== path)
-    fail();
+  }
+  if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) fail();
 }
-async function inventory(root) {
+// Sync calls: this walk runs in a dedicated process, and each async filesystem
+// round trip costs far more under the gVisor workspace gofer.
+function inventory(root) {
   const entries = [];
   let total = 0;
-  async function visit(path) {
+  function visit(path) {
     if (entries.length >= 20000) fail();
     const absolute = join(root, path);
-    const info = await lstat(absolute);
+    const info = lstatSync(absolute);
     if (info.isDirectory()) {
       entries.push({ path, type: "directory" });
-      for (const name of (await readdir(absolute)).sort())
-        await visit(`${path}/${name}`);
+      for (const name of readdirSync(absolute).sort()) visit(`${path}/${name}`);
     } else if (info.isSymbolicLink()) {
-      const actual = await realpath(absolute);
+      const actual = realpathSync(absolute);
       if (!inside(join(root, "node_modules"), actual)) fail();
       entries.push({
         path,
@@ -60,7 +75,7 @@ async function inventory(root) {
       entries.push({ path, type: "file", size: info.size });
     } else fail();
   }
-  await visit("node_modules");
+  visit("node_modules");
   return entries;
 }
 function headerFor(entries) {
@@ -112,7 +127,7 @@ function validate(entries) {
 }
 export async function exportLspArtifact(destination = process.stdout) {
   const root = "/opt/toolplane-lsp";
-  if ((await realpath(root)) !== root) fail();
+  if (realpathSync(root) !== root) fail();
   for (const [name, version] of Object.entries({
     "typescript-language-server": "5.0.1",
     typescript: "5.9.3",
@@ -120,15 +135,12 @@ export async function exportLspArtifact(destination = process.stdout) {
   })) {
     if (
       JSON.parse(
-        await readFile(
-          join(root, "node_modules", name, "package.json"),
-          "utf8",
-        ),
+        readFileSync(join(root, "node_modules", name, "package.json"), "utf8"),
       ).version !== version
     )
       fail();
   }
-  const entries = await inventory(root);
+  const entries = inventory(root);
   validate(entries);
   const header = headerFor(entries);
   if (header.length > MAX_HEADER) fail();
@@ -140,40 +152,40 @@ export async function exportLspArtifact(destination = process.stdout) {
   }
   await pipeline(bytes(), destination);
 }
-async function verify(directory, sha256) {
+function verify(directory, sha256) {
   if (
-    (await realpath(directory)) !== directory ||
-    !(await lstat(directory)).isDirectory()
+    realpathSync(directory) !== directory ||
+    !lstatSync(directory).isDirectory()
   )
     fail();
   const metadata = join(directory, ".artifact.json");
-  const info = await lstat(metadata);
+  const info = lstatSync(metadata);
   if (!info.isFile() || info.size > MAX_HEADER || info.nlink !== 1) fail();
-  const header = await readFile(metadata);
+  const header = readFileSync(metadata);
   const manifest = JSON.parse(header);
   if (manifest.format !== "toolplane-lsp-1") fail();
   validate(manifest.entries);
-  if (
-    JSON.stringify(await inventory(directory)) !==
-    JSON.stringify(manifest.entries)
-  )
+  if (JSON.stringify(inventory(directory)) !== JSON.stringify(manifest.entries))
     fail();
   const hash = createHash("sha256").update(header);
   for (const entry of manifest.entries)
     if (entry.type === "file") {
       const path = join(directory, entry.path);
-      const file = await open(
+      const fd = openSync(
         path,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
       try {
-        const stat = await file.stat();
+        const stat = fstatSync(fd);
         if (!stat.isFile() || stat.nlink !== 1 || stat.size !== entry.size)
           fail();
-        for await (const bytes of file.createReadStream({ autoClose: false }))
-          hash.update(bytes);
+        for (;;) {
+          const count = readSync(fd, fileBuffer, 0, fileBuffer.length, null);
+          if (!count) break;
+          hash.update(fileBuffer.subarray(0, count));
+        }
       } finally {
-        await file.close();
+        closeSync(fd);
       }
     }
   if (hash.digest("hex") !== sha256) fail();
@@ -182,21 +194,75 @@ export async function verifyLspArtifact(sha256) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) fail();
   const directory = `${PREFIX}/${sha256}`;
   try {
-    await lstat(directory);
+    lstatSync(directory);
   } catch (error) {
     if (error.code === "ENOENT") return false;
     throw error;
   }
-  await verify(directory, sha256);
+  verify(directory, sha256);
   return true;
+}
+/** Constant-size check for host-verified read-only mounts; full integrity is checked at volume creation. */
+export function verifyLspRuntimeMount(sha256) {
+  if (!/^[a-f0-9]{64}$/.test(sha256)) fail();
+  const directory = `${PREFIX}/${sha256}`;
+  let info;
+  try {
+    info = lstatSync(directory);
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+  if (!info.isDirectory() || realpathSync(directory) !== directory) fail();
+  const metadata = join(directory, ".artifact.json");
+  let metaInfo;
+  try {
+    metaInfo = lstatSync(metadata);
+  } catch {
+    fail();
+  }
+  if (!metaInfo.isFile() || metaInfo.size > MAX_HEADER || metaInfo.nlink !== 1)
+    fail();
+  const nodeModules = join(directory, "node_modules");
+  for (const entrypoint of LSP_ENTRYPOINTS) {
+    const target = join(directory, entrypoint);
+    let entryStat;
+    let resolved;
+    try {
+      entryStat = lstatSync(target);
+      resolved = realpathSync(target);
+    } catch {
+      fail();
+    }
+    if (!entryStat.isFile() || !inside(nodeModules, resolved)) fail();
+  }
+  return true;
+}
+export function chmodLspTreeReadable(directory) {
+  for (const dir of ["/workspace/.toolplane-tools", PREFIX]) {
+    try {
+      chmodSync(dir, 0o755);
+    } catch {}
+  }
+  function walk(target) {
+    const info = lstatSync(target);
+    if (info.isSymbolicLink()) return;
+    if (info.isDirectory()) {
+      chmodSync(target, 0o755);
+      for (const name of readdirSync(target)) walk(join(target, name));
+    } else if (info.isFile()) {
+      chmodSync(target, info.mode & 0o111 ? 0o755 : 0o644);
+    }
+  }
+  walk(directory);
 }
 export async function installLspArtifact(sha256, source = process.stdin) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) fail();
-  await safeDirectory(PREFIX);
+  safeDirectory(PREFIX);
   const directory = `${PREFIX}/${sha256}`;
   const stage = `${PREFIX}/.install-${randomUUID()}`;
   const archive = `${stage}/archive`;
-  await mkdir(stage, { mode: 0o700 });
+  mkdirSync(stage, { mode: 0o700 });
   try {
     // Always drain and authenticate transport, even if another session installed it.
     let size = 0;
@@ -214,13 +280,14 @@ export async function installLspArtifact(sha256, source = process.stdin) {
       createWriteStream(archive, { flags: "wx", mode: 0o600 }),
     );
     if (hash.digest("hex") !== sha256) fail();
-    const file = await open(archive, "r");
+    const archiveFd = openSync(archive, "r");
     try {
       const headerBytes = Buffer.alloc(Math.min(size, MAX_HEADER));
       let readBytes = 0;
       let end = -1;
       while (readBytes < headerBytes.length && end < 0) {
-        const { bytesRead } = await file.read(
+        const bytesRead = readSync(
+          archiveFd,
           headerBytes,
           readBytes,
           Math.min(64 * 1024, headerBytes.length - readBytes),
@@ -239,41 +306,63 @@ export async function installLspArtifact(sha256, source = process.stdin) {
       )
         fail();
       const root = `${stage}/snapshot`;
-      await mkdir(root);
+      mkdirSync(root, { mode: 0o700 });
       let position = header.length;
       for (const entry of manifest.entries) {
         const path = join(root, entry.path);
-        if (entry.type === "directory") await mkdir(path);
-        else if (entry.type === "symlink") await symlink(entry.target, path);
+        if (entry.type === "directory") mkdirSync(path, { mode: 0o755 });
+        else if (entry.type === "symlink") symlinkSync(entry.target, path);
         else {
-          if (entry.size)
-            await pipeline(
-              createReadStream(archive, {
-                start: position,
-                end: position + entry.size - 1,
-              }),
-              createWriteStream(path, { flags: "wx", mode: 0o600 }),
-            );
-          else await writeFile(path, "", { flag: "wx", mode: 0o600 });
+          const output = openSync(path, "wx", 0o600);
+          try {
+            let remaining = entry.size;
+            let offset = position;
+            while (remaining) {
+              const count = readSync(
+                archiveFd,
+                fileBuffer,
+                0,
+                Math.min(remaining, fileBuffer.length),
+                offset,
+              );
+              if (!count) fail();
+              let done = 0;
+              while (done < count) {
+                const written = writeSync(
+                  output,
+                  fileBuffer,
+                  done,
+                  count - done,
+                );
+                if (!written) fail();
+                done += written;
+              }
+              remaining -= count;
+              offset += count;
+            }
+            fchmodSync(output, 0o600);
+          } finally {
+            closeSync(output);
+          }
           position += entry.size;
         }
       }
-      await writeFile(join(root, ".artifact.json"), header, {
+      writeFileSync(join(root, ".artifact.json"), header, {
         flag: "wx",
         mode: 0o600,
       });
-      await verify(root, sha256);
+      verify(root, sha256);
       try {
-        await rename(root, directory);
+        renameSync(root, directory);
       } catch (error) {
         if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
-        await verify(directory, sha256);
+        verify(directory, sha256);
       }
       return directory;
     } finally {
-      await file.close();
+      closeSync(archiveFd);
     }
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    rmSync(stage, { recursive: true, force: true });
   }
 }

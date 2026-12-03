@@ -93,6 +93,7 @@ export async function callSandboxTool(
   name: string,
   args: Record<string, unknown>,
   authorizeWake?: () => Promise<boolean>,
+  resolveExtraEnv?: () => Promise<Record<string, string> | undefined>,
 ): Promise<CallToolResult> {
   if (!permitted(sandbox, allowed, name))
     return sandboxToolError("Tool not authorized.");
@@ -167,6 +168,9 @@ export async function callSandboxTool(
           `The computer is running its setup scripts${progress}. Retry in a minute. No command was submitted.`,
         );
       }
+      const extraSandboxEnv = resolveExtraEnv
+        ? await resolveExtraEnv()
+        : undefined;
       const endAccess =
         sandbox.kind === "vm"
           ? beginAgentConversationSandboxAccess(sandbox.id)
@@ -179,7 +183,13 @@ export async function callSandboxTool(
           "tools/call",
           { name, arguments: args },
           180_000,
-          { maxRequestBytes: 4_000_000, maxResponseBytes: 8_000_000 },
+          {
+            maxRequestBytes: 4_000_000,
+            maxResponseBytes: 8_000_000,
+            ...(extraSandboxEnv && Object.keys(extraSandboxEnv).length
+              ? { extraSandboxEnv }
+              : {}),
+          },
         );
         const parsed = CallToolResultSchema.safeParse(result);
         return parsed.success ? parsed.data : unconfirmedReply();
