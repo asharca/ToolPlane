@@ -73,6 +73,8 @@ import {
 } from "@/lib/agents/usage";
 import { settleAgentTriggerTask } from "@/lib/agents/triggers";
 import { startTaskOutput } from "./live-output";
+import { warmRevisionSessionMcps } from "@/lib/process/session-mcp";
+import { sessionMcpContextFromIdentity } from "@/lib/process/session-mcp-context";
 
 type ActiveExecution = {
   controller: AbortController;
@@ -577,11 +579,27 @@ export function executeAgentTask(
             await recordTaskExecutionStage(id, queued.leaseToken, "preparing");
           await observer?.onExecutionStage?.("preparing");
           const cleanup = Boolean(active.native && queued.nativeOperationId);
+          const sessionMcp =
+            !cleanup && queued.executionBackend === "pi-sdk"
+              ? sessionMcpContextFromIdentity({
+                  workspaceId: grant.workspaceId,
+                  agentId: grant.agentId,
+                  agentRevisionId: grant.agentRevisionId,
+                  a2aContextId: queued.contextId,
+                })
+              : undefined;
+          // MCP servers start beside admission instead of after the host is up.
+          if (sessionMcp)
+            void warmRevisionSessionMcps(sessionMcp, true).catch(
+              () => undefined,
+            );
           const mapping = await localTaskSandbox(
             queued,
             cleanup ? "cleanup" : "admit",
             controller.signal,
           );
+          if (sessionMcp)
+            void warmRevisionSessionMcps(sessionMcp).catch(() => undefined);
           const { sandboxId } = mapping;
           if (sandboxExecutionBusy(sandboxId))
             throw new SandboxExecutionBusyError();

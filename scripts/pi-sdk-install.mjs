@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -379,6 +380,47 @@ export async function verifyPiSdkRuntime(directory) {
   // A present but partial SDK must fail, not trigger silent replacement.
   await packageVersions(directory);
   return true;
+}
+// Read by the session broker's preload in native-runtime-session.mjs.
+const RESOLVE_MAP = ".toolplane-pi-sdk-resolve.json";
+const RESOLVE_RECORDER = String.raw`
+import { findPackageJSON, registerHooks } from "node:module";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+const [root, output] = process.argv.slice(1);
+const base = pathToFileURL(realpathSync(root)).href + "/";
+const entries = {};
+registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    if (context.parentURL?.startsWith(base) && result.url.startsWith(base))
+      entries[[context.parentURL.slice(base.length), specifier, (context.conditions ?? []).join(",")].join("\0")] = result.url.slice(base.length);
+    return result;
+  },
+});
+const sdk = realpathSync(join(root, "node_modules/@earendil-works/pi-coding-agent/dist/index.js"));
+const ai = join(dirname(findPackageJSON("@earendil-works/pi-ai", pathToFileURL(sdk))), "dist");
+// The modules the session host imports before it creates a session.
+for (const path of [sdk, join(ai, "index.js"), join(ai, "compat.js"), join(dirname(sdk), "core/prompt-templates.js"), join(dirname(sdk), "modes/interactive/theme/theme.js")])
+  await import(pathToFileURL(path).href);
+const temporary = output + ".tmp-" + process.pid;
+writeFileSync(temporary, JSON.stringify({ node: process.versions.node.split(".")[0], entries }), { mode: 0o644 });
+renameSync(temporary, output);
+`;
+/**
+ * Records how the installed SDK resolves its imports. Under gVisor each
+ * resolution costs many syscalls; session hosts replay this instead.
+ */
+export async function writePiSdkResolveMap(directory) {
+  const output = join(directory, RESOLVE_MAP);
+  if (await exists(output)) return;
+  const { status } = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", RESOLVE_RECORDER, directory, output],
+    { stdio: "ignore", timeout: 120_000 },
+  );
+  if (status !== 0) throw new Error("PI_SDK_RESOLVE_MAP_FAILED");
 }
 async function readHeader(file) {
   const chunks = [];

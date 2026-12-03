@@ -14,12 +14,16 @@ import {
 } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
-import { stopNativeSessionHosts } from "../../scripts/native-runtime-stop.mjs";
+import {
+  stopNativeSessionHost,
+  stopNativeSessionHosts,
+} from "../../scripts/native-runtime-stop.mjs";
 import { RESULT_FIELDS } from "../../scripts/native-runtime-session.mjs";
+import { writePiSdkResolveMap } from "../../scripts/pi-sdk-install.mjs";
 import {
   createAdvisor,
   ADVISOR_REVIEW_TIMEOUT_MS,
@@ -748,6 +752,7 @@ async function startCounterSession(
       cwd,
       statePath,
       signature: name,
+      packageRoot: process.cwd(),
       ...(standbyBroker ? { broker: standbyBroker } : {}),
       command: "/Ping",
       context: {
@@ -807,17 +812,17 @@ async function startCounterSession(
 it("hands a standby broker's first turn to the host that preloaded its SDK", async () => {
   const root = await mkdtemp(join(tmpdir(), "toolplane-session-standby-"));
   const session = await startCounterSession(root, "standby", [], "fixture");
-  const servedByPreload = async () => {
+  const preloadPid = async () => {
     for (const pid of await readdir("/proc")) {
       const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(
         () => "",
       );
-      if (cmdline.includes(`\0preload\0${process.cwd()}`)) return true;
+      if (cmdline.includes(`\0preload\0${process.cwd()}`)) return pid;
     }
-    return false;
   };
   try {
-    await expect.poll(servedByPreload, { timeout: 10000 }).toBe(true);
+    await expect.poll(preloadPid, { timeout: 10000 }).toBeDefined();
+    const preloaded = await preloadPid();
     expect(await session.request()).toMatchObject({
       success: true,
       result: { text: expect.stringContaining("count=1") },
@@ -826,13 +831,105 @@ it("hands a standby broker's first turn to the host that preloaded its SDK", asy
       success: true,
       result: { text: expect.stringContaining("count=2") },
     });
-    // The preloaded process, not a fresh spawn, became the resident host.
-    expect(await servedByPreload()).toBe(true);
+    // The standby process, not a fresh spawn, became the resident host.
+    expect(await preloadPid()).toBe(preloaded);
   } finally {
     await stopNativeSessionHosts(session.stateRoot);
     await rm(root, { recursive: true, force: true });
   }
-  await expect.poll(servedByPreload, { timeout: 10000 }).toBe(false);
+  await expect.poll(preloadPid, { timeout: 10000 }).toBeUndefined();
+}, 60000);
+
+it("starts the host through the SDK's recorded import resolutions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "toolplane-resolve-map-"));
+  const driver = join(process.cwd(), "scripts/native-runtime-session.mjs");
+  const modules = join(root, "sdk", "node_modules");
+  const sdk = join(modules, "@earendil-works/pi-coding-agent");
+  const files: Record<string, string> = {
+    [join(sdk, "package.json")]: '{"type":"module"}',
+    [join(sdk, "dist/index.js")]:
+      'export { value } from "fixture-dep"; import "@earendil-works/pi-ai";',
+    [join(sdk, "dist/core/prompt-templates.js")]: "export {};",
+    [join(sdk, "dist/modes/interactive/theme/theme.js")]: "export {};",
+    [join(sdk, "node_modules/@earendil-works/pi-ai/package.json")]:
+      '{"name":"@earendil-works/pi-ai","type":"module","exports":{".":"./dist/index.js","./package.json":"./package.json"}}',
+    [join(sdk, "node_modules/@earendil-works/pi-ai/dist/index.js")]:
+      "export {};",
+    [join(sdk, "node_modules/@earendil-works/pi-ai/dist/compat.js")]:
+      "export {};",
+    [join(modules, "fixture-dep/package.json")]:
+      '{"type":"module","exports":"./index.js"}',
+    [join(modules, "fixture-dep/index.js")]: 'export const value = "mapped";',
+    [join(root, "host.mjs")]: `
+      import { realpathSync, writeSync } from "node:fs";
+      import { createInterface } from "node:readline";
+      import { pathToFileURL } from "node:url";
+      const { value } = await import(pathToFileURL(realpathSync(${JSON.stringify(join(sdk, "dist/index.js"))})).href);
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id } = JSON.parse(line);
+        writeSync(3, JSON.stringify({ type: "toolplane_sdk_response", id, success: true, result: { text: value } }) + "\\n");
+      }
+    `,
+  };
+  const statePath = join(root, "state.json");
+  const socketPath = `/tmp/toolplane-runtime-${createHash("sha256").update(statePath).digest("hex").slice(0, 32)}.sock`;
+  try {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, content);
+    }
+    await writePiSdkResolveMap(join(root, "sdk"));
+    // Ordinary resolution of the dependency now fails; only the map finds it.
+    await writeFile(
+      join(modules, "fixture-dep/package.json"),
+      '{"type":"module","exports":{"./other":"./index.js"}}',
+    );
+    const launcher = spawn(process.execPath, [driver, "-", "standby"], {
+      stdio: ["pipe", "ignore", "ignore"],
+      env: {
+        ...process.env,
+        NODE_CHANNEL_FD: undefined,
+        NODE_CHANNEL_SERIALIZATION_MODE: undefined,
+      },
+    });
+    launcher.stdin.end(
+      JSON.stringify({
+        kind: "pi-sdk",
+        statePath,
+        cwd: root,
+        broker: "fixture",
+        packageRoot: join(root, "sdk"),
+      }),
+    );
+    await once(launcher, "exit");
+    await expect
+      .poll(() => existsSync(socketPath), { timeout: 10000 })
+      .toBe(true);
+    const socket = createConnection(socketPath);
+    await once(socket, "connect");
+    socket.write(
+      `${JSON.stringify({
+        kind: "pi-sdk",
+        runId: "mapped",
+        binary: process.execPath,
+        args: [join(root, "host.mjs")],
+        cwd: root,
+        statePath,
+        signature: "mapped",
+        broker: "fixture",
+        message: "hi",
+      })}\n`,
+    );
+    let data = "";
+    for await (const chunk of socket) data += chunk;
+    expect(JSON.parse(data)).toMatchObject({
+      success: true,
+      result: { text: "mapped" },
+    });
+  } finally {
+    await stopNativeSessionHost(statePath);
+    await rm(root, { recursive: true, force: true });
+  }
 }, 60000);
 
 it("stops only one conversation's resident SDK host while preserving its sibling and saved native state", async () => {

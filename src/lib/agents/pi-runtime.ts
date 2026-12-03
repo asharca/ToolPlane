@@ -407,10 +407,12 @@ async function populateRuntimeVolume({ path, sha256 }: Artifact) {
   );
   // The installer is idempotent: an existing tree is fully re-verified and a
   // partial one is rejected. Session sandboxes only read it through a mount.
+  // The resolution map is optional: hosts resolve normally without it.
   const script = `${installer}
 const input = JSON.parse(process.argv[1]);
 await installPiSdkRuntime(input);
 (await import("node:fs")).chmodSync(input.directory, 0o755);
+await writePiSdkResolveMap(input.directory).catch(() => {});
 `;
   guard();
   const child = spawn(

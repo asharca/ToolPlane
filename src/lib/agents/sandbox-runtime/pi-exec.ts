@@ -318,6 +318,7 @@ export async function runNativeSessionExec(
       statePath: piSessionStatePath(stateRoot, options.runtimeSessionId),
       // A standby broker adopts only a turn from its own broker source.
       broker: broker.digest,
+      packageRoot: PI_SDK_RUNTIME.directory,
       signature: createHash("sha256")
         .update(
           JSON.stringify({

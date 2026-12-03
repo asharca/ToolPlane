@@ -56,8 +56,6 @@ import {
   redact,
   SANDBOX_NODE_FLAG,
 } from "./docker-exec";
-import { sessionMcpContextFromIdentity } from "@/lib/process/session-mcp-context";
-import { warmSessionMcp } from "@/lib/process/session-mcp";
 import { liveMcpRuntimeSnapshot } from "@/lib/process/supervisor";
 import {
   piOptionalBuiltinExtensionSources,
@@ -185,25 +183,6 @@ export async function runPiSdk(
       packages.length
   )
     throw new Error("PI_PACKAGE_UNAVAILABLE");
-  if (
-    options.agentRevisionId &&
-    (options.a2aContextId || options.conversationId)
-  ) {
-    const sessionMcpContext = sessionMcpContextFromIdentity({
-      workspaceId: options.workspaceId,
-      agentId: options.agentId,
-      agentRevisionId: options.agentRevisionId,
-      conversationId: options.conversationId,
-      a2aContextId: options.a2aContextId,
-    });
-    for (const server of mcpServers) {
-      if (server.sandboxId || server.deploymentId === "toolplane-runtime")
-        continue;
-      void warmSessionMcp(sessionMcpContext, server.deploymentId).catch(
-        () => undefined,
-      );
-    }
-  }
   const [
     pluginEnv,
     lspRuntime,
