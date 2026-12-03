@@ -61,6 +61,10 @@ export function AdminChrome({
         onOpenChange={(expanded) => setCollapsed(!expanded)}
         openMobile={openMobile}
         onOpenMobileChange={setOpenMobile}
+        contentProps={{
+          className:
+            "relative overflow-y-auto overflow-x-hidden scrollbar-hide",
+        }}
         sidebar={<AdminSidebar userLabel={userLabel} />}
         mobileHeader={
           <>

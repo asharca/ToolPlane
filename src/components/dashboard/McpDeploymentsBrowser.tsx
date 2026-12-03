@@ -5,15 +5,18 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
+  FileCode2,
   LogIn,
   MoreHorizontal,
   Pause,
   Play,
   Plug,
   RotateCcw,
+  ScrollText,
   Search,
   Store,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
@@ -53,6 +56,8 @@ export type McpDeploymentListItem = {
   iconUrl: string | null;
   /** Present for OAuth deployments; setup means signing in, not variables. */
   signInUrl: string | null;
+  toolCount: number | null;
+  exposedToolCount: number | null;
 };
 
 type FilterStatus =
@@ -136,7 +141,7 @@ function McpDeploymentActions({
         </form>
       ) : needsSetup ? (
         <ButtonLink
-          href={deployment.signInUrl ?? `${base}?tab=variables`}
+          href={deployment.signInUrl ?? `${base}?tab=configuration#variables`}
           variant={deployment.signInUrl ? "primary" : "secondary"}
           size="sm"
         >
@@ -146,19 +151,33 @@ function McpDeploymentActions({
           {deployment.signInUrl ? t("oauth.signIn") : t("variables")}
         </ButtonLink>
       ) : (
-        <form action={startDeploymentAction}>
-          <input type="hidden" name="workspace" value={slug} />
-          <input type="hidden" name="deploymentId" value={deployment.id} />
-          <SubmitButton
-            flash={false}
-            pendingLabel={t("starting")}
-            variant="secondary"
-            size="sm"
-          >
-            <Play className="size-3.5" />
-            {t("start")}
-          </SubmitButton>
-        </form>
+        <>
+          {deployment.status === "error" ? (
+            <ButtonLink
+              href={`${base}?tab=runtime`}
+              variant="secondary"
+              size="sm"
+              aria-label={`${t("logs")}: ${deployment.name}`}
+              title={t("viewRuntimeLogs")}
+            >
+              <ScrollText className="size-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">{t("logs")}</span>
+            </ButtonLink>
+          ) : null}
+          <form action={startDeploymentAction}>
+            <input type="hidden" name="workspace" value={slug} />
+            <input type="hidden" name="deploymentId" value={deployment.id} />
+            <SubmitButton
+              flash={false}
+              pendingLabel={t("starting")}
+              variant="secondary"
+              size="sm"
+            >
+              <Play className="size-3.5" />
+              {t("start")}
+            </SubmitButton>
+          </form>
+        </>
       )}
       <Popover align="end" side={actionSide}>
         <PopoverTrigger>
@@ -181,8 +200,38 @@ function McpDeploymentActions({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-56 max-w-[calc(100vw-2rem)] space-y-1 p-2">
+          <ButtonLink
+            href={`${base}?tab=tools`}
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+          >
+            <Wrench className="size-3.5" aria-hidden="true" />
+            {t("tools")}
+          </ButtonLink>
+          <ButtonLink
+            href={`${base}?tab=configuration`}
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+          >
+            <FileCode2 className="size-3.5" aria-hidden="true" />
+            {t("configuration")}
+          </ButtonLink>
+          <ButtonLink
+            href={`${base}?tab=runtime`}
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+          >
+            <ScrollText className="size-3.5" aria-hidden="true" />
+            {t("logs")}
+          </ButtonLink>
           {isRunning ? (
-            <form action={restartDeploymentAction}>
+            <form
+              action={restartDeploymentAction}
+              className="border-t border-border pt-1"
+            >
               <input type="hidden" name="workspace" value={slug} />
               <input type="hidden" name="deploymentId" value={deployment.id} />
               <SubmitButton
@@ -199,7 +248,7 @@ function McpDeploymentActions({
           ) : null}
           <form
             action={removeDeploymentAction}
-            className={isRunning ? "border-t border-border pt-1" : undefined}
+            className="border-t border-border pt-1"
           >
             <input type="hidden" name="workspace" value={slug} />
             <input type="hidden" name="deploymentId" value={deployment.id} />
@@ -323,6 +372,33 @@ function McpBulkDeploymentActions({
         </form>
       </div>
     </fieldset>
+  );
+}
+
+function DeploymentToolsLink({
+  href,
+  toolCount,
+  exposedToolCount,
+}: {
+  href: string;
+  toolCount: number | null;
+  exposedToolCount: number | null;
+}) {
+  if (toolCount === null) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const label =
+    exposedToolCount !== null && exposedToolCount !== toolCount
+      ? `${exposedToolCount}/${toolCount}`
+      : String(toolCount);
+  return (
+    <Link
+      href={`${href}?tab=tools`}
+      className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+    >
+      <Wrench className="size-3 shrink-0" aria-hidden="true" />
+      <span>{label}</span>
+    </Link>
   );
 }
 
@@ -466,6 +542,15 @@ export function McpDeploymentsBrowser({
         ),
       ),
     [availableDeploymentIds, selectedDeploymentIds],
+  );
+  const selectedPageDeploymentIds = useMemo(
+    () =>
+      new Set(
+        pageDeployments
+          .map((deployment) => deployment.id)
+          .filter((id) => activeSelectedDeploymentIds.has(id)),
+      ),
+    [activeSelectedDeploymentIds, pageDeployments],
   );
 
   const visibleFilters = useMemo(() => {
@@ -649,40 +734,40 @@ export function McpDeploymentsBrowser({
         />
       ) : (
         <>
+          {selectedPageDeploymentIds.size > 0 ? (
+            <div
+              role="toolbar"
+              aria-label={selection("selectedResources", {
+                count: selectedPageDeploymentIds.size,
+              })}
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium tabular-nums">
+                  {selection("selectedResources", {
+                    count: selectedPageDeploymentIds.size,
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={selection("clearSelection")}
+                  onClick={() => setSelectedDeploymentIds(new Set())}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+              <McpBulkDeploymentActions
+                slug={slug}
+                deploymentIds={selectedPageDeploymentIds}
+                className="flex flex-wrap items-center gap-1.5"
+              />
+            </div>
+          ) : null}
+
           {/* Mobile card list: zero horizontal scroll at 390px */}
           <div className="space-y-3 md:hidden">
-            {activeSelectedDeploymentIds.size > 0 ? (
-              <div
-                role="toolbar"
-                aria-label={selection("selectedResources", {
-                  count: activeSelectedDeploymentIds.size,
-                })}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2"
-              >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium tabular-nums">
-                    {selection("selectedResources", {
-                      count: activeSelectedDeploymentIds.size,
-                    })}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={selection("clearSelection")}
-                    onClick={() => setSelectedDeploymentIds(new Set())}
-                  >
-                    <X className="size-3.5" />
-                  </Button>
-                </div>
-                <McpBulkDeploymentActions
-                  slug={slug}
-                  deploymentIds={activeSelectedDeploymentIds}
-                  className="flex flex-wrap items-center gap-1.5"
-                />
-              </div>
-            ) : null}
-
             <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
               {pageDeployments.map((deployment) => {
                 const href = `/app/${encodeURIComponent(slug)}/mcp/${deployment.id}`;
@@ -711,8 +796,15 @@ export function McpDeploymentsBrowser({
                         />
                       </Link>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pl-7">
-                      <StatusBadge status={deployment.status} />
+                    <div className="flex flex-wrap items-center justify-between gap-2 pl-7">
+                      <div className="flex items-center gap-2">
+                        <StatusBadge status={deployment.status} />
+                        <DeploymentToolsLink
+                          href={href}
+                          toolCount={deployment.toolCount}
+                          exposedToolCount={deployment.exposedToolCount}
+                        />
+                      </div>
                       <McpDeploymentActions
                         slug={slug}
                         deployment={deployment}
@@ -724,33 +816,28 @@ export function McpDeploymentsBrowser({
             </ul>
           </div>
 
-          {/* Desktop table: clean fixed columns, no drag/resize grip clutter */}
+          {/* Desktop table: clean fixed columns, no nested scrollbars */}
           <div
             ref={tableAreaRef}
-            className="hidden min-h-0 flex-1 overflow-auto md:block"
+            className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
           >
             <DashboardTable
-              minWidth="40rem"
+              minWidth="48rem"
               ariaLabel={t("allMcps")}
               adjustableColumns={false}
               selectionPlacement="above"
+              hideSelectionToolbar
               height={tableHeight || undefined}
               selectedRowIds={[...activeSelectedDeploymentIds]}
               onSelectionChange={(ids) =>
                 setSelectedDeploymentIds(new Set(ids))
               }
-              selectionActions={({ selectedRowIds }) => (
-                <McpBulkDeploymentActions
-                  slug={slug}
-                  deploymentIds={new Set(selectedRowIds)}
-                  className="flex flex-wrap items-center gap-1.5"
-                />
-              )}
               headers={[
                 { label: t("serverColumn") },
                 { label: t("sourceColumn"), width: "7.5rem" },
+                { label: t("tools"), width: "6.5rem" },
                 { label: t("status"), width: "8.5rem" },
-                { label: t("actions"), align: "right", width: "10rem" },
+                { label: t("actions"), align: "right", width: "14.5rem" },
               ]}
               rows={pageDeployments.map((deployment) => {
                 const href = `/app/${encodeURIComponent(slug)}/mcp/${deployment.id}`;
@@ -765,6 +852,12 @@ export function McpDeploymentsBrowser({
                       <DeploymentIdentity deployment={deployment} />
                     </Link>,
                     <McpSourceBadge key="source" source={deployment.source} />,
+                    <DeploymentToolsLink
+                      key="tools"
+                      href={href}
+                      toolCount={deployment.toolCount}
+                      exposedToolCount={deployment.exposedToolCount}
+                    />,
                     <StatusBadge key="status" status={deployment.status} />,
                     <McpDeploymentActions
                       key="actions"

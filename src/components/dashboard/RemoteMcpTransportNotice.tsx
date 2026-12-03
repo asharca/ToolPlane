@@ -1,7 +1,13 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { AnimatedBadge } from "@/components/motion/animated-badge";
+import {
+  Alert,
+  AlertContent,
+  AlertDescription,
+  AlertIcon,
+  AlertTitle,
+} from "@/components/motion/alert";
 import { isInsecureRemoteMcpUrl } from "@/lib/remote-mcp/url";
 
 export function RemoteMcpTransportNotice({
@@ -24,12 +30,17 @@ export function RemoteMcpTransportNotice({
         </p>
       ) : null}
       {insecure ? (
-        <div role="alert" className="space-y-1.5 text-sm leading-6">
-          <AnimatedBadge status="warning">
-            {t("remoteTransportHttpTitle")}
-          </AnimatedBadge>
-          <p>{t("remoteTransportHttpRisk")}</p>
-        </div>
+        <Alert variant="warning">
+          <AlertIcon />
+          <AlertContent>
+            <AlertTitle className="text-sm">
+              {t("remoteTransportHttpTitle")}
+            </AlertTitle>
+            <AlertDescription className="text-xs leading-5 text-foreground/90">
+              {t("remoteTransportHttpRisk")}
+            </AlertDescription>
+          </AlertContent>
+        </Alert>
       ) : null}
     </div>
   );

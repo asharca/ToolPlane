@@ -58,7 +58,11 @@ export function FormCheckbox({
 
   return (
     <span
-      className={cn(customLabel && "inline-flex items-start gap-3", className)}
+      className={cn(
+        "relative",
+        customLabel && "inline-flex items-start gap-3",
+        className,
+      )}
     >
       <input
         ref={native}

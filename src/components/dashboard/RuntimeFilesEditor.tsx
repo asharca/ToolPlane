@@ -337,7 +337,7 @@ export function RuntimeFilesEditor({
     <section
       ref={sectionRef}
       id="runtime-files"
-      className="max-w-4xl scroll-mt-6 overflow-hidden rounded-xl border border-border bg-card"
+      className="scroll-mt-6 overflow-hidden rounded-xl border border-border bg-card"
       aria-labelledby="runtime-files-heading"
     >
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border px-5 py-4">
@@ -361,7 +361,7 @@ export function RuntimeFilesEditor({
               : t("runtimeFilesAbsolutePathHint")}
           </p>
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
+        <div className="relative flex shrink-0 flex-wrap gap-2">
           <Button
             type="button"
             onClick={pickUpload}
@@ -477,7 +477,7 @@ export function RuntimeFilesEditor({
       {draft ? (
         <form
           onSubmit={saveFile}
-          className="border-t border-border bg-muted/20 px-4 py-4"
+          className="border-t border-border bg-muted/20 px-5 py-4"
         >
           <input type="hidden" name="workspace" value={workspace} />
           <input type="hidden" name="deploymentId" value={deploymentId} />

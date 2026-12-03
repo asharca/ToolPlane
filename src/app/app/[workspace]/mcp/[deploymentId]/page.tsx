@@ -19,6 +19,7 @@ import Link from "next/link";
 import {
   Activity,
   ArrowLeft,
+  ArrowUpRight,
   CopyPlus,
   KeyRound,
   LogIn,
@@ -28,7 +29,6 @@ import {
   Plug,
   RefreshCw,
   RotateCcw,
-  Wrench,
 } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
@@ -47,7 +47,6 @@ import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { ConnectDialog } from "@/components/dashboard/ConnectDialog";
 import { TabBar } from "@/components/dashboard/TabBar";
-import { ToolPlayground } from "@/components/dashboard/ToolPlayground";
 import {
   startDeploymentAction,
   stopDeploymentAction,
@@ -76,7 +75,7 @@ import {
 import { McpConfigRevisions } from "@/components/dashboard/McpConfigRevisions";
 import { McpRuntimeTargetControl } from "@/components/dashboard/McpRuntimeTargetControl";
 import { McpSamplingToggle } from "@/components/dashboard/McpSamplingToggle";
-import { McpToolExposureEditor } from "@/components/dashboard/McpToolExposureEditor";
+import { McpToolsWorkbench } from "@/components/dashboard/McpToolsWorkbench";
 import { McpSandboxPlacementEditor } from "@/components/dashboard/McpSandboxPlacementEditor";
 import {
   mcpRunsInAgentSandbox,
@@ -96,7 +95,6 @@ import {
 } from "@/lib/workspace/server-recipe";
 import { mcpEnvironmentState } from "@/lib/workspace/mcp-environment";
 import {
-  DashboardEmptyState,
   DashboardPage,
   DashboardPanel,
 } from "@/components/dashboard/DashboardUI";
@@ -306,7 +304,16 @@ export default async function DeploymentInspectorPage({
       label: t("tools"),
       count: typeof knownToolCount === "number" ? knownToolCount : undefined,
     },
-    { key: "configuration", label: t("configuration") },
+    {
+      key: "configuration",
+      label: t("configuration"),
+      badge:
+        missingRequiredVariables.length > 0 ? (
+          <AnimatedBadge status="warning" size="sm" showIcon={false}>
+            {missingRequiredVariables.length}
+          </AnimatedBadge>
+        ) : undefined,
+    },
     { key: "runtime", label: t("logs") },
     { key: "settings", label: t("settings") },
   ];
@@ -325,7 +332,6 @@ export default async function DeploymentInspectorPage({
     current === "runtime"
       ? getDeploymentRuntimeLogChunk(deploymentId, { limit: 64 * 1024 })
       : null;
-  const playgroundAvailable = running;
 
   const endpoint = `${originFromHeaders(await headers())}/api/v1/mcp/${deploymentId}/rpc`;
   const listHref = `/app/${encodeURIComponent(slug)}/mcp`;
@@ -362,7 +368,7 @@ export default async function DeploymentInspectorPage({
         deploymentId={deploymentId}
         initialStatus={status}
       />
-      <DashboardPage className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
+      <DashboardPage className="max-w-6xl min-w-0 space-y-5 [overflow-wrap:anywhere]">
         {canManage &&
         dep.source === "remote" &&
         dep.sourceRef?.startsWith("http:") &&
@@ -406,12 +412,15 @@ export default async function DeploymentInspectorPage({
                   </AnimatedBadge>
                 </div>
                 {targetSummary ? (
-                  <p
-                    title={targetSummary}
-                    className="mt-1 max-w-2xl truncate font-mono text-xs text-muted-foreground"
-                  >
-                    {targetSummary}
-                  </p>
+                  <div className="mt-1 flex max-w-2xl min-w-0 items-center gap-1">
+                    <p
+                      title={targetSummary}
+                      className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+                    >
+                      {targetSummary}
+                    </p>
+                    <CopyButton text={targetSummary} />
+                  </div>
                 ) : null}
               </div>
             </div>
@@ -423,6 +432,7 @@ export default async function DeploymentInspectorPage({
                   name={label.name}
                   label={t("connect")}
                   variant="banner"
+                  size="sm"
                 />
               ) : null}
               {transitioning ? (
@@ -595,7 +605,7 @@ export default async function DeploymentInspectorPage({
         </div>
 
         {current === "overview" ? (
-          <div className="max-w-4xl space-y-5">
+          <div className="space-y-5">
             {oauthSummary ? (
               <McpOAuthConnectionPanel
                 workspace={slug}
@@ -604,77 +614,12 @@ export default async function DeploymentInspectorPage({
               />
             ) : null}
 
-            <section
-              aria-label={t("connectionDetails")}
-              className="overflow-hidden rounded-xl border border-border bg-card"
-            >
-              <dl className="grid grid-cols-2 divide-y divide-border sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-                <div className="min-w-0 px-5 py-4">
-                  <dt className="text-xs text-muted-foreground">
-                    {pinnedVersion
-                      ? t("pinnedVersion")
-                      : commandSummary && dep.source !== "remote"
-                        ? t("startCommand")
-                        : t("sourceLabel")}
-                  </dt>
-                  <dd
-                    title={pinnedPackage ?? commandSummary ?? sourceLabel}
-                    className={`mt-1 truncate text-sm font-medium text-foreground ${
-                      pinnedVersion ||
-                      (commandSummary && dep.source !== "remote")
-                        ? "font-mono text-xs leading-5"
-                        : ""
-                    }`}
-                  >
-                    {pinnedVersion ??
-                      (dep.source !== "remote" && commandSummary
-                        ? commandSummary
-                        : sourceLabel)}
-                  </dd>
-                </div>
-
-                <div className="min-w-0 px-5 py-4">
-                  <dt className="text-xs text-muted-foreground">
-                    {t("tools")}
-                  </dt>
-                  <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">
-                    {typeof knownToolCount === "number" ? (
-                      <Link
-                        href={`${base}?tab=tools`}
-                        className="hover:underline"
-                      >
-                        {knownToolCount.toLocaleString(locale)}
-                      </Link>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
-                  </dd>
-                </div>
-
-                <div className="min-w-0 px-5 py-4">
-                  <dt className="text-xs text-muted-foreground">
-                    {t("network")}
-                  </dt>
-                  <dd className="mt-1 truncate text-sm font-medium text-foreground">
-                    {networkLabel}
-                  </dd>
-                </div>
-
-                <div className="min-w-0 px-5 py-4">
-                  <dt className="text-xs text-muted-foreground">
-                    {t("created")}
-                  </dt>
-                  <dd
-                    title={`${t("updated")}: ${fmtDate(dep.updatedAt, timeZone, locale)}`}
-                    className="mt-1 truncate text-sm font-medium text-foreground"
-                  >
-                    {fmtDate(dep.createdAt, timeZone, locale)}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="space-y-4 border-t border-border px-5 py-4">
-                <div>
+            <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]">
+              <div className="min-w-0 space-y-5">
+                <section
+                  aria-label={t("endpoint")}
+                  className="overflow-hidden rounded-xl border border-border bg-card px-5 py-4"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-muted-foreground">
                       {t("endpoint")}
@@ -687,7 +632,7 @@ export default async function DeploymentInspectorPage({
                       {t("manageTokens")}
                     </Link>
                   </div>
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/30 py-1 pr-1 pl-3">
+                  <div className="mt-2 flex min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/30 py-1 pr-1 pl-3">
                     <code
                       title={endpoint}
                       className="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
@@ -696,48 +641,139 @@ export default async function DeploymentInspectorPage({
                     </code>
                     <CopyButton text={endpoint} />
                   </div>
-                </div>
+                </section>
 
-                {dep.server?.author ? (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <span>{t("author")}:</span>
-                    <span className="font-medium text-foreground">
-                      {dep.server.author}
-                    </span>
-                  </div>
-                ) : null}
-
-                {connected.length ? (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-4">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {t("connectedTo")}
-                    </span>
-                    <McpConnectedChips objects={connected} />
-                  </div>
+                {aboutMarkdown || aboutDescription ? (
+                  <DashboardPanel
+                    title={t("aboutThisMcp")}
+                    bodyClassName="px-5 py-5 sm:px-6"
+                  >
+                    {aboutMarkdown ? (
+                      <SafeStreamdown
+                        mode="static"
+                        linkSafety={{ enabled: true }}
+                        className="max-w-3xl text-sm leading-7 text-foreground [&_[data-streamdown=heading-1]]:mt-0 [&_[data-streamdown=heading-1]]:text-xl [&_[data-streamdown=heading-2]]:text-lg [&_[data-streamdown=heading-3]]:text-base"
+                      >
+                        {aboutMarkdown}
+                      </SafeStreamdown>
+                    ) : (
+                      <p className="max-w-3xl text-sm leading-7 text-muted-foreground">
+                        {aboutDescription}
+                      </p>
+                    )}
+                  </DashboardPanel>
                 ) : null}
               </div>
-            </section>
 
-            {aboutMarkdown || aboutDescription ? (
-              <DashboardPanel
-                title={t("aboutThisMcp")}
-                bodyClassName="px-5 py-5 sm:px-6"
-              >
-                {aboutMarkdown ? (
-                  <SafeStreamdown
-                    mode="static"
-                    linkSafety={{ enabled: true }}
-                    className="max-w-3xl text-sm leading-7 text-foreground [&_[data-streamdown=heading-1]]:mt-0 [&_[data-streamdown=heading-1]]:text-xl [&_[data-streamdown=heading-2]]:text-lg [&_[data-streamdown=heading-3]]:text-base"
-                  >
-                    {aboutMarkdown}
-                  </SafeStreamdown>
-                ) : (
-                  <p className="max-w-3xl text-sm leading-7 text-muted-foreground">
-                    {aboutDescription}
-                  </p>
-                )}
-              </DashboardPanel>
-            ) : null}
+              <aside className="min-w-0 space-y-5">
+                <section
+                  aria-label={t("connectionDetails")}
+                  className="overflow-hidden rounded-xl border border-border bg-card"
+                >
+                  <dl className="divide-y divide-border">
+                    <div className="min-w-0 px-5 py-3.5">
+                      <dt className="text-xs text-muted-foreground">
+                        {pinnedVersion
+                          ? t("pinnedVersion")
+                          : commandSummary && dep.source !== "remote"
+                            ? t("startCommand")
+                            : t("sourceLabel")}
+                      </dt>
+                      <dd
+                        title={pinnedPackage ?? commandSummary ?? sourceLabel}
+                        className={`mt-1 truncate text-sm font-medium text-foreground ${
+                          pinnedVersion ||
+                          (commandSummary && dep.source !== "remote")
+                            ? "font-mono text-xs leading-5"
+                            : ""
+                        }`}
+                      >
+                        {pinnedVersion ??
+                          (dep.source !== "remote" && commandSummary
+                            ? commandSummary
+                            : sourceLabel)}
+                      </dd>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-border">
+                      <div className="min-w-0 px-5 py-3.5">
+                        <dt className="text-xs text-muted-foreground">
+                          {t("tools")}
+                        </dt>
+                        <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">
+                          {typeof knownToolCount === "number" ? (
+                            <Link
+                              href={`${base}?tab=tools`}
+                              className="hover:underline"
+                            >
+                              {knownToolCount.toLocaleString(locale)}
+                            </Link>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </dd>
+                      </div>
+
+                      <div className="min-w-0 px-5 py-3.5">
+                        <dt className="text-xs text-muted-foreground">
+                          {t("network")}
+                        </dt>
+                        <dd className="mt-1 truncate text-sm font-medium text-foreground">
+                          {networkLabel}
+                        </dd>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-border">
+                      <div className="min-w-0 px-5 py-3.5">
+                        <dt className="text-xs text-muted-foreground">
+                          {t("created")}
+                        </dt>
+                        <dd
+                          title={`${t("updated")}: ${fmtDate(dep.updatedAt, timeZone, locale)}`}
+                          className="mt-1 truncate text-sm font-medium text-foreground"
+                        >
+                          {fmtDate(dep.createdAt, timeZone, locale)}
+                        </dd>
+                      </div>
+
+                      <div className="min-w-0 px-5 py-3.5">
+                        <dt className="text-xs text-muted-foreground">
+                          {t("author")}
+                        </dt>
+                        <dd className="mt-1 truncate text-sm font-medium text-foreground">
+                          {dep.server?.author ?? "—"}
+                        </dd>
+                      </div>
+                    </div>
+
+                    {connected.length ? (
+                      <div className="space-y-2 px-5 py-3.5">
+                        <dt className="text-xs text-muted-foreground">
+                          {t("connectedTo")}
+                        </dt>
+                        <dd>
+                          <McpConnectedChips objects={connected} />
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
+
+                  <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/20 px-5 py-3">
+                    <span className="text-xs text-muted-foreground">
+                      {t("requestActivity")}
+                    </span>
+                    <Link
+                      href={`/app/${encodeURIComponent(slug)}/observability?tab=mcp`}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      {t("openObservability")}
+                      <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                </section>
+              </aside>
+            </div>
           </div>
         ) : null}
 
@@ -827,7 +863,7 @@ export default async function DeploymentInspectorPage({
         ) : null}
 
         {current === "tools" ? (
-          <div className="max-w-4xl space-y-5">
+          <div className="space-y-5">
             {discoveryFailed ? (
               <p
                 role="alert"
@@ -836,7 +872,7 @@ export default async function DeploymentInspectorPage({
                 {t("toolDiscoveryFailed")}
               </p>
             ) : null}
-            <McpToolExposureEditor
+            <McpToolsWorkbench
               workspace={slug}
               deploymentId={deploymentId}
               tools={tools}
@@ -844,209 +880,204 @@ export default async function DeploymentInspectorPage({
               initialAllowedTools={dep.mcpAllowedTools}
               initialPublicInvocable={dep.publicInvocable}
               editable={running}
+              status={status}
               connected={connected}
               toolBasePath={`${base}/tools`}
+              runtimeLogsHref={`${base}?tab=runtime`}
             />
-
-            {playgroundAvailable ? (
-              <DashboardPanel title={t("manualToolTesting")}>
-                <ToolPlayground
-                  key={`runtime:${tools.map((tool) => tool.name).join("|")}`}
-                  workspace={slug}
-                  deploymentId={deploymentId}
-                  tools={tools}
-                  defaultRuntime
-                />
-              </DashboardPanel>
-            ) : (
-              <DashboardEmptyState
-                icon={Wrench}
-                title={
-                  tools.length
-                    ? t("toolTestingUnavailable")
-                    : t("toolsUnavailable")
-                }
-                description={
-                  tools.length
-                    ? t("deploymentNotRunningTesting", { status })
-                    : t("deploymentNotRunningTools", { status })
-                }
-                actions={
-                  <ButtonLink
-                    href={`${base}?tab=runtime`}
-                    variant="secondary"
-                    size="sm"
-                  >
-                    {t("viewRuntimeLogs")}
-                  </ButtonLink>
-                }
-                className="min-h-40 rounded-xl border border-dashed border-border"
-              />
-            )}
           </div>
         ) : null}
 
         {current === "settings" ? (
-          <div className="max-w-4xl space-y-5">
-            <McpRuntimeTargetControl
-              workspace={slug}
-              deploymentId={deploymentId}
-              kind={
-                configView?.kind ??
-                (dep.source === "remote" ? "remote" : "stdio")
-              }
-              initialTarget={
-                configView?.runtime.target ??
-                (dep as { runtimeTarget?: McpRuntimeTarget }).runtimeTarget ??
-                "managed"
-              }
-              initialSandboxId={
-                configView?.runtime.sandboxId ??
-                (dep as { runtimeSandboxId?: string | null })
-                  .runtimeSandboxId ??
-                null
-              }
-              sandboxes={configView?.runtime.sandboxes ?? []}
-              canManage={configView?.canManage ?? canManage}
-            />
-
-            <McpSamplingToggle
-              workspace={slug}
-              deploymentId={deploymentId}
-              initialEnabled={
-                configView?.samplingEnabled ??
-                Boolean((dep as { samplingEnabled?: boolean }).samplingEnabled)
-              }
-              canManage={configView?.canManage ?? canManage}
-            />
-
-            <DashboardPanel
-              title={t("generalSettings")}
-              description={t("renameMcpDescription")}
-            >
-              <form
-                action={renameDeploymentAction}
-                className="flex max-w-xl flex-col items-stretch gap-3 sm:flex-row sm:items-end"
+          <div className="grid items-start gap-5 lg:grid-cols-2">
+            <div className="min-w-0 space-y-5">
+              <DashboardPanel
+                title={t("generalSettings")}
+                description={t("renameMcpDescription")}
               >
-                <input type="hidden" name="workspace" value={slug} />
-                <input type="hidden" name="deploymentId" value={deploymentId} />
-                <label
-                  htmlFor="deployment-name"
-                  className="min-w-0 flex-1 space-y-1.5 text-xs font-medium text-muted-foreground"
+                <form
+                  action={renameDeploymentAction}
+                  className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-end"
                 >
-                  {t("mcpName")}
-                  <Input
-                    id="deployment-name"
-                    name="name"
-                    defaultValue={label.name}
-                    required
-                    maxLength={80}
-                    pattern=".*\S.*"
-                    title={t("nameCannotBeBlank")}
-                    className="min-w-0"
+                  <input type="hidden" name="workspace" value={slug} />
+                  <input
+                    type="hidden"
+                    name="deploymentId"
+                    value={deploymentId}
                   />
-                </label>
-                <SubmitButton
-                  pendingLabel={t("renaming")}
-                  savedLabel={t("renamed")}
-                  variant="secondary"
-                  size="sm"
-                >
-                  <Pencil className="size-3.5" />
-                  {t("rename")}
-                </SubmitButton>
-              </form>
-            </DashboardPanel>
+                  <label
+                    htmlFor="deployment-name"
+                    className="min-w-0 flex-1 space-y-1.5 text-xs font-medium text-muted-foreground"
+                  >
+                    {t("mcpName")}
+                    <Input
+                      id="deployment-name"
+                      name="name"
+                      defaultValue={label.name}
+                      required
+                      maxLength={80}
+                      pattern=".*\S.*"
+                      title={t("nameCannotBeBlank")}
+                      className="min-w-0"
+                    />
+                  </label>
+                  <SubmitButton
+                    pendingLabel={t("renaming")}
+                    savedLabel={t("renamed")}
+                    variant="secondary"
+                    size="sm"
+                  >
+                    <Pencil className="size-3.5" />
+                    {t("rename")}
+                  </SubmitButton>
+                </form>
+              </DashboardPanel>
 
-            <DashboardPanel
-              title={t("cloneMcp")}
-              description={t("cloneMcpDescription")}
-            >
-              {queryError === "mcpVersionResolutionFailed" ? (
-                <p role="alert" className="mb-4 text-sm text-destructive">
-                  {t("mcpVersionResolutionFailed")}
-                </p>
-              ) : null}
-              <form
-                action={cloneDeploymentAction}
-                className="max-w-xl space-y-4"
-              >
-                <input type="hidden" name="workspace" value={slug} />
-                <input type="hidden" name="deploymentId" value={deploymentId} />
-                <input
-                  type="hidden"
-                  name="copyEnvironmentVariables"
-                  value="false"
+              {(configView?.kind ??
+                (dep.source === "remote" ? "remote" : "stdio")) === "stdio" ? (
+                <McpRuntimeTargetControl
+                  workspace={slug}
+                  deploymentId={deploymentId}
+                  kind="stdio"
+                  initialTarget={
+                    configView?.runtime.target ??
+                    (dep as { runtimeTarget?: McpRuntimeTarget })
+                      .runtimeTarget ??
+                    "managed"
+                  }
+                  initialSandboxId={
+                    configView?.runtime.sandboxId ??
+                    (dep as { runtimeSandboxId?: string | null })
+                      .runtimeSandboxId ??
+                    null
+                  }
+                  sandboxes={configView?.runtime.sandboxes ?? []}
+                  canManage={configView?.canManage ?? canManage}
                 />
-                <input type="hidden" name="copyRuntimeFiles" value="false" />
-                <label
-                  htmlFor="deployment-copy-name"
-                  className="block space-y-1.5 text-xs font-medium text-muted-foreground"
-                >
-                  {t("copyName")}
-                  <Input
-                    id="deployment-copy-name"
-                    name="name"
-                    defaultValue={defaultCloneName}
-                    required
-                    maxLength={80}
-                    pattern=".*\S.*"
-                    title={t("nameCannotBeBlank")}
-                  />
-                </label>
-                <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                  {t("cloneSensitiveDataHint")}
-                </p>
-                <div className="space-y-2.5">
-                  <div className="space-y-1 rounded-lg border border-border p-3">
-                    <FormCheckbox
-                      name="copyEnvironmentVariables"
-                      value="true"
-                      defaultChecked
-                      label={t("copyEnvironmentVariables")}
-                    />
-                    <span className="block pl-7 text-xs leading-5 text-muted-foreground">
-                      {t("copyEnvironmentVariablesDescription")}
-                    </span>
-                  </div>
-                  <div className="space-y-1 rounded-lg border border-border p-3">
-                    <FormCheckbox
-                      name="copyRuntimeFiles"
-                      value="true"
-                      defaultChecked
-                      label={t("copyRuntimeFiles")}
-                    />
-                    <span className="block pl-7 text-xs leading-5 text-muted-foreground">
-                      {t("copyRuntimeFilesDescription")}
-                    </span>
-                  </div>
-                </div>
-                <SubmitButton
-                  flash={false}
-                  pendingLabel={t("cloning")}
-                  variant="secondary"
-                  size="sm"
-                >
-                  <CopyPlus className="size-3.5" />
-                  {t("clone")}
-                </SubmitButton>
-              </form>
-            </DashboardPanel>
+              ) : null}
 
-            <DashboardPanel
-              title={t("maintenance")}
-              description={t("maintenanceDescription")}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <Activity className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  <p className="max-w-xl text-sm leading-6 text-muted-foreground">
-                    {t("rebuildDescription")}
+              <McpSamplingToggle
+                workspace={slug}
+                deploymentId={deploymentId}
+                initialEnabled={
+                  configView?.samplingEnabled ??
+                  Boolean(
+                    (dep as { samplingEnabled?: boolean }).samplingEnabled,
+                  )
+                }
+                canManage={configView?.canManage ?? canManage}
+              />
+            </div>
+
+            <div className="min-w-0 space-y-5">
+              <DashboardPanel
+                title={t("cloneMcp")}
+                description={t("cloneMcpDescription")}
+              >
+                {queryError === "mcpVersionResolutionFailed" ? (
+                  <p role="alert" className="mb-4 text-sm text-destructive">
+                    {t("mcpVersionResolutionFailed")}
                   </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {running ? (
-                    <form action={restartDeploymentAction}>
+                ) : null}
+                <form action={cloneDeploymentAction} className="space-y-4">
+                  <input type="hidden" name="workspace" value={slug} />
+                  <input
+                    type="hidden"
+                    name="deploymentId"
+                    value={deploymentId}
+                  />
+                  <input
+                    type="hidden"
+                    name="copyEnvironmentVariables"
+                    value="false"
+                  />
+                  <input type="hidden" name="copyRuntimeFiles" value="false" />
+                  <label
+                    htmlFor="deployment-copy-name"
+                    className="block space-y-1.5 text-xs font-medium text-muted-foreground"
+                  >
+                    {t("copyName")}
+                    <Input
+                      id="deployment-copy-name"
+                      name="name"
+                      defaultValue={defaultCloneName}
+                      required
+                      maxLength={80}
+                      pattern=".*\S.*"
+                      title={t("nameCannotBeBlank")}
+                    />
+                  </label>
+                  <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                    {t("cloneSensitiveDataHint")}
+                  </p>
+                  <div className="space-y-2.5">
+                    <div className="space-y-1 rounded-lg border border-border p-3">
+                      <FormCheckbox
+                        name="copyEnvironmentVariables"
+                        value="true"
+                        defaultChecked
+                        label={t("copyEnvironmentVariables")}
+                      />
+                      <span className="block pl-7 text-xs leading-5 text-muted-foreground">
+                        {t("copyEnvironmentVariablesDescription")}
+                      </span>
+                    </div>
+                    <div className="space-y-1 rounded-lg border border-border p-3">
+                      <FormCheckbox
+                        name="copyRuntimeFiles"
+                        value="true"
+                        defaultChecked
+                        label={t("copyRuntimeFiles")}
+                      />
+                      <span className="block pl-7 text-xs leading-5 text-muted-foreground">
+                        {t("copyRuntimeFilesDescription")}
+                      </span>
+                    </div>
+                  </div>
+                  <SubmitButton
+                    flash={false}
+                    pendingLabel={t("cloning")}
+                    variant="secondary"
+                    size="sm"
+                  >
+                    <CopyPlus className="size-3.5" />
+                    {t("clone")}
+                  </SubmitButton>
+                </form>
+              </DashboardPanel>
+
+              <DashboardPanel
+                title={t("maintenance")}
+                description={t("maintenanceDescription")}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Activity className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <p className="text-sm leading-6 text-muted-foreground">
+                      {t("rebuildDescription")}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {running ? (
+                      <form action={restartDeploymentAction}>
+                        <input type="hidden" name="workspace" value={slug} />
+                        <input
+                          type="hidden"
+                          name="deploymentId"
+                          value={deploymentId}
+                        />
+                        <SubmitButton
+                          flash={false}
+                          pendingLabel={t("restarting")}
+                          variant="secondary"
+                          size="sm"
+                        >
+                          <RefreshCw className="size-3.5" />
+                          {t("restart")}
+                        </SubmitButton>
+                      </form>
+                    ) : null}
+                    <form action={rebuildDeploymentAction}>
                       <input type="hidden" name="workspace" value={slug} />
                       <input
                         type="hidden"
@@ -1055,76 +1086,63 @@ export default async function DeploymentInspectorPage({
                       />
                       <SubmitButton
                         flash={false}
-                        pendingLabel={t("restarting")}
+                        pendingLabel={t("rebuilding")}
                         variant="secondary"
                         size="sm"
                       >
                         <RefreshCw className="size-3.5" />
-                        {t("restart")}
+                        {t("rebuild")}
                       </SubmitButton>
                     </form>
-                  ) : null}
-                  <form action={rebuildDeploymentAction}>
-                    <input type="hidden" name="workspace" value={slug} />
-                    <input
-                      type="hidden"
-                      name="deploymentId"
-                      value={deploymentId}
-                    />
-                    <SubmitButton
-                      flash={false}
-                      pendingLabel={t("rebuilding")}
-                      variant="secondary"
-                      size="sm"
-                    >
-                      <RefreshCw className="size-3.5" />
-                      {t("rebuild")}
-                    </SubmitButton>
-                  </form>
+                  </div>
                 </div>
-              </div>
-            </DashboardPanel>
+              </DashboardPanel>
 
-            <DashboardPanel
-              title={t("dangerZone")}
-              description={t("removeMcpDescription")}
-              tone="danger"
-              bodyClassName="py-4"
-            >
-              <form
-                action={removeDeploymentAction}
-                className="flex flex-wrap items-center justify-between gap-4"
+              <DashboardPanel
+                title={t("dangerZone")}
+                description={t("removeMcpDescription")}
+                tone="danger"
+                bodyClassName="py-4"
               >
-                <input type="hidden" name="workspace" value={slug} />
-                <input type="hidden" name="deploymentId" value={deploymentId} />
-                <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-                  {t("removeMcpWarning")}
-                </p>
-                <ConfirmSubmitButton
-                  triggerLabel={t("remove")}
-                  confirmLabel={common("confirm")}
-                  cancelLabel={common("cancel")}
-                  prompt={t("removeMcpPrompt", { name: label.name })}
-                  pendingLabel={t("removing")}
-                  className="items-center"
-                  triggerVariant="secondary"
-                  triggerSize="sm"
-                  triggerClassName="inline-flex items-center"
-                  confirmVariant="secondary"
-                  confirmSize="sm"
-                  confirmClassName="inline-flex items-center"
-                  cancelVariant="secondary"
-                  cancelSize="sm"
-                />
-              </form>
-            </DashboardPanel>
+                <form
+                  action={removeDeploymentAction}
+                  className="flex flex-wrap items-center justify-between gap-4"
+                >
+                  <input type="hidden" name="workspace" value={slug} />
+                  <input
+                    type="hidden"
+                    name="deploymentId"
+                    value={deploymentId}
+                  />
+                  <p className="text-sm leading-6 text-muted-foreground">
+                    {t("removeMcpWarning")}
+                  </p>
+                  <ConfirmSubmitButton
+                    triggerLabel={t("remove")}
+                    confirmLabel={common("confirm")}
+                    cancelLabel={common("cancel")}
+                    prompt={t("removeMcpPrompt", { name: label.name })}
+                    pendingLabel={t("removing")}
+                    tone="danger"
+                    className="items-center"
+                    triggerVariant="secondary"
+                    triggerSize="sm"
+                    triggerClassName="inline-flex items-center border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    confirmSize="sm"
+                    confirmClassName="inline-flex items-center"
+                    cancelVariant="secondary"
+                    cancelSize="sm"
+                  />
+                </form>
+              </DashboardPanel>
+            </div>
           </div>
         ) : null}
 
         {current === "runtime" ? (
           <section
             id="runtime-logs"
-            className="max-w-4xl scroll-mt-6 rounded-xl border border-border bg-card p-5"
+            className="scroll-mt-6 rounded-xl border border-border bg-card p-5"
           >
             <ContainerLogs
               key={`${deploymentId}:${runtimeSnapshot?.generation ?? status}`}

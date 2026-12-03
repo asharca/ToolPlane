@@ -2916,6 +2916,18 @@
       "sandboxUnavailable": "The selected workspace sandbox does not exist or is currently unavailable.",
       "kindChangeNotAllowed": "An existing deployment cannot switch between remote and local (stdio) modes.",
       "saveFailed": "Could not save the MCP configuration. Try again.",
+      "formMode": "Form",
+      "jsonMode": "JSON",
+      "formatJson": "Format",
+      "resetArguments": "Reset",
+      "openToolPage": "Open page",
+      "selectToolHint": "Select a tool to inspect its schema or run a test.",
+      "runningTool": "Running…",
+      "schemaTab": "Schema",
+      "testTab": "Test",
+      "booleanTrue": "True",
+      "booleanFalse": "False",
+      "unset": "Unset",
       "config": {
         "format": {
           "mcp-json": "MCP JSON",

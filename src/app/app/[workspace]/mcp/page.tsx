@@ -54,6 +54,17 @@ export default async function McpServersPage({
   ]);
   const deploymentItems = deployments.map((deployment) => {
     const label = deploymentLabel(deployment);
+    const catalog = Array.isArray(deployment.installCfg?.toolCatalog)
+      ? deployment.installCfg.toolCatalog
+      : null;
+    const toolCount = catalog ? catalog.length : null;
+    const exposedToolCount = catalog
+      ? deployment.mcpToolExposure === "allowlist"
+        ? catalog.filter((tool) =>
+            deployment.mcpAllowedTools.includes(tool.name),
+          ).length
+        : catalog.length
+      : null;
     return {
       id: deployment.id,
       name: label.name,
@@ -64,6 +75,8 @@ export default async function McpServersPage({
       createdAt: formatDate(deployment.createdAt, timeZone, locale),
       iconUrl: deployment.server?.iconUrl ?? null,
       signInUrl: deployment.oauth ? startUrl(slug, deployment.id) : null,
+      toolCount,
+      exposedToolCount,
     };
   });
   const anyProvisioning = deploymentItems.some(

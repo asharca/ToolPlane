@@ -31,6 +31,7 @@ export type DashboardTableProps = {
   selectionActions?: TableProps<DashboardTableRow>["selectionActions"];
   /** "above" keeps the selection toolbar out of the sticky header; it requires controlled selection. */
   selectionPlacement?: "header" | "above";
+  hideSelectionToolbar?: boolean;
   loading?: boolean;
   skeletonRows?: number;
 };
@@ -49,6 +50,7 @@ export function DashboardTable({
   onSelectionChange,
   selectionActions,
   selectionPlacement = "header",
+  hideSelectionToolbar = false,
   loading,
   skeletonRows,
 }: DashboardTableProps) {
@@ -98,12 +100,16 @@ export function DashboardTable({
   );
   const loadedIds = new Set(rows.map((row) => row.id));
   const selectedLoadedIds =
-    selectable && selectionPlacement === "above"
+    selectable && selectionPlacement === "above" && !hideSelectionToolbar
       ? (selectedRowIds ?? []).filter((id) => loadedIds.has(id))
       : [];
   return (
     <section
-      className={cn("min-w-0 overflow-x-auto", className, "rounded-xl")}
+      className={cn(
+        "min-w-0 overflow-x-auto scrollbar-hide",
+        className,
+        "rounded-xl",
+      )}
       aria-label={ariaLabel}
       style={{ containerType: "inline-size" }}
     >
