@@ -3126,8 +3126,7 @@
       "descriptionColumn": "Description",
       "curated": "Curated",
       "github": "GitHub",
-      "installed": "Installed",
-      "skills": "skills"
+      "installed": "Installed"
     },
     "toolkits": {
       "historyTitle": "Toolkit history",

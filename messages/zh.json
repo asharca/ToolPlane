@@ -3126,8 +3126,7 @@
       "descriptionColumn": "描述",
       "curated": "精选",
       "github": "GitHub",
-      "installed": "已安装",
-      "skills": "技能"
+      "installed": "已安装"
     },
     "toolkits": {
       "historyTitle": "Toolkit 历史记录",
