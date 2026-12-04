@@ -578,6 +578,9 @@ describe("getObservability", () => {
             toolName: traceId,
             outcome,
             durationMs,
+            ...(outcome === "error"
+              ? { errorCode: "MCP_UPSTREAM_REJECTED" }
+              : {}),
           });
         },
       );
@@ -616,7 +619,10 @@ describe("getObservability", () => {
       tool: traceId,
     });
     expect(failed.items).toHaveLength(1);
-    expect(failed.items[0].callId).toBe(`${traceId}-second`);
+    expect(failed.items[0]).toMatchObject({
+      callId: `${traceId}-second`,
+      error: "MCP_UPSTREAM_REJECTED",
+    });
     expect(
       (
         await listMcpCalls(scope, {
