@@ -28,6 +28,43 @@ const EMPTY_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
+/** Fixed model-failure reasons, matching the Pi host's `PI_SDK_MODEL_FAILED` vocabulary. */
+export type ModelFailureReason =
+  | `HTTP_${number}`
+  | "TIMEOUT"
+  | "UNREACHABLE"
+  | "PROVIDER_ERROR";
+
+// Same rules as `modelFailureReason` in scripts/pi-sdk-session.mjs: pi-ai formats
+// provider HTTP errors as `<status> ...` or `<prefix> (<status>): ...`.
+function modelFailureReason(errorMessage: string): ModelFailureReason {
+  const status =
+    /^([1-5]\d\d)\b/.exec(errorMessage)?.[1] ??
+    /\(([1-5]\d\d)\):/.exec(errorMessage)?.[1];
+  if (status) return `HTTP_${Number(status)}`;
+  if (/timed? ?out|ETIMEDOUT/i.test(errorMessage)) return "TIMEOUT";
+  if (
+    /connection error|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up/i.test(
+      errorMessage,
+    )
+  )
+    return "UNREACHABLE";
+  return "PROVIDER_ERROR";
+}
+
+/**
+ * A provider request that ended with `stopReason: "error"`. `message` is the raw
+ * provider text for server logs only; callers surface `reason`.
+ */
+export class ModelRequestError extends Error {
+  readonly reason: ModelFailureReason;
+  constructor(errorMessage: string) {
+    super(errorMessage);
+    this.name = "ModelRequestError";
+    this.reason = modelFailureReason(errorMessage);
+  }
+}
+
 type UiMessageLike = {
   role: string;
   parts: Array<{
@@ -294,14 +331,15 @@ async function runNativeSteps(options: NativeRunOptions): Promise<string> {
         throw error;
       }
     });
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw message.stopReason === "aborted"
-        ? new DOMException(
-            message.errorMessage || "Model request aborted.",
-            "AbortError",
-          )
-        : new Error(message.errorMessage || "Model request failed.");
-    }
+    if (message.stopReason === "aborted")
+      throw new DOMException(
+        message.errorMessage || "Model request aborted.",
+        "AbortError",
+      );
+    if (message.stopReason === "error")
+      throw new ModelRequestError(
+        message.errorMessage || "Model request failed.",
+      );
     if (
       Number.isFinite(message.usage.totalTokens) &&
       message.usage.totalTokens > 0

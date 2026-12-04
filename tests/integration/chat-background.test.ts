@@ -1196,6 +1196,61 @@ describe("assistant background execution with real persistence", () => {
     ).toMatchObject({ errorCode: "CHAT_RUN_MCP_UNAVAILABLE" });
   });
 
+  it("persists the fixed model reason, not provider text, when the provider returns HTTP 404", async () => {
+    const chat = await thread();
+    const missingEndpoint = await db.modelProvider.create({
+      data: {
+        workspaceId,
+        name: `Missing endpoint ${randomUUID()}`,
+        format: "openai",
+        baseUrl: `${provider.baseUrl}/missing`,
+        apiKey: "local-fixture-only",
+        models: ["missing-endpoint-fixture"],
+      },
+    });
+    const response = await POST(
+      request(chat.id, "POST", {
+        idempotencyKey: randomUUID(),
+        messages: [
+          {
+            id: randomUUID(),
+            role: "user",
+            parts: [{ type: "text", text: "Reach a missing endpoint" }],
+          },
+        ],
+        modelOverride: {
+          providerId: missingEndpoint.id,
+          model: "missing-endpoint-fixture",
+        },
+      }),
+      params(chat.id),
+    );
+    expect(response.status).toBe(200);
+    const runId = assertDefined(response.headers.get("X-Chat-Run-Id"));
+    const notFound = chatRunFailures.text("CHAT_RUN_MODEL_NOT_FOUND");
+    expect(await response.text()).not.toContain("status code");
+    await until(
+      async () =>
+        (await db.chatTurn.findUniqueOrThrow({ where: { id: runId } }))
+          .status === "failed",
+    );
+    expect(
+      await db.chatTurn.findUniqueOrThrow({ where: { id: runId } }),
+    ).toMatchObject({ status: "failed", error: notFound });
+    await until(async () =>
+      Boolean(
+        await db.logEvent.findFirst({
+          where: { runId, eventName: "chat.run.execution_failed" },
+        }),
+      ),
+    );
+    expect(
+      await db.logEvent.findFirst({
+        where: { runId, eventName: "chat.run.execution_failed" },
+      }),
+    ).toMatchObject({ errorCode: "CHAT_RUN_MODEL_NOT_FOUND" });
+  });
+
   it("commits an automatic claim before dispatch, rejects duplicates, and settles after cancellation", async () => {
     const { scope, fence } = await leasedRun();
     const controller = new AbortController();
