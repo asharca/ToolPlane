@@ -1891,6 +1891,12 @@
       "cloneName": "副本名称",
       "cloneScope": "复制范围",
       "deleteAgent": "删除智能体",
+      "agentDeleted": "智能体已删除。",
+      "deleteAgentErrors": {
+        "not_authorized": "你没有删除此智能体的权限。",
+        "agent_not_found": "智能体不存在或无法删除。",
+        "delete_failed": "删除智能体失败，请稍后重试。"
+      },
       "deleteThisAgentAndAllItsConversations": "删除此智能体及其所有对话？",
       "deleteThisAgentAndItsSandboxesAndAllItsConversations": "删除此智能体、其沙箱及所有对话？",
       "cancel": "取消",

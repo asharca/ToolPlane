@@ -9,7 +9,7 @@ import {
   AlertIcon,
 } from "@/components/motion/alert";
 import { Button } from "@/components/motion/button";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -119,6 +119,8 @@ import {
   type SidebarGroupPreferences,
 } from "@/lib/sidebar-groups";
 import { apiRequest } from "@/lib/client/api";
+import { deleteAgentAction } from "@/lib/agents/config-actions";
+import { notify } from "@/components/dashboard/Toaster";
 import {
   ConversationErrorCard,
   conversationErrorActionClassName,
@@ -152,6 +154,13 @@ import {
 } from "./work-types";
 
 const EMPTY_EXPANDED_AGENTS: Record<string, boolean> = {};
+const NO_DELETED_AGENTS: ReadonlySet<string> = new Set();
+
+/** The new-Work draft of an Agent; reloading it keeps that Agent selected. */
+function agentDraftHref(slug: string, agentId: string) {
+  const base = `/app/${encodeURIComponent(slug)}/work`;
+  return agentId ? `${base}?agent=${encodeURIComponent(agentId)}` : base;
+}
 const EMPTY_STREAM_RULE_TRIGGERS: StreamRuleTrigger[] = [];
 const NO_LIVE_OUTPUT = createLiveStore<LiveTaskOutputView>({
   scope: null,
@@ -294,7 +303,7 @@ function WorkContextUsage({
 export function WorkspaceWork({
   slug,
   workspaceId,
-  agents,
+  agents: serverAgents,
   providers,
   sessions,
   selectedWorkSessionId,
@@ -332,6 +341,17 @@ export function WorkspaceWork({
   const composerT = useTranslations("console.workComposer");
   const tChannels = useTranslations("console.agentMessaging");
   const router = useRouter();
+  const urlAgentId = useSearchParams().get("agent");
+  // Agents being deleted leave the page at once; a failed delete restores them.
+  const [deletedAgentIds, setDeletedAgentIds] =
+    useState<ReadonlySet<string>>(NO_DELETED_AGENTS);
+  const agents = useMemo(
+    () =>
+      deletedAgentIds.size
+        ? serverAgents.filter((item) => !deletedAgentIds.has(item.id))
+        : serverAgents,
+    [serverAgents, deletedAgentIds],
+  );
   const { control: completionNotificationControl, notifyCompletion } =
     useWorkCompletionNotification(workspaceId, slug);
   const sidebarPreferences = useWorkSidebarPreferences(
@@ -423,6 +443,20 @@ export function WorkspaceWork({
     "";
   const [agentId, setAgentId] = useState(initialAgentId);
   const [sandboxId, setSandboxId] = useState("");
+  // The page stays mounted across Work navigations, so a later `?agent=`
+  // (e.g. after creating an Agent) must select that Agent here too.
+  const [syncedUrlAgentId, setSyncedUrlAgentId] = useState(urlAgentId);
+  if (syncedUrlAgentId !== urlAgentId) {
+    setSyncedUrlAgentId(urlAgentId);
+    if (
+      urlAgentId &&
+      urlAgentId !== agentId &&
+      workAgents.some((item) => item.id === urlAgentId)
+    ) {
+      setAgentId(urlAgentId);
+      setSandboxId("");
+    }
+  }
   const [workingDirectory, setWorkingDirectory] = useState(
     initialSelected?.workingDirectory ?? ".",
   );
@@ -1022,11 +1056,8 @@ export function WorkspaceWork({
     setMobilePane("work");
     composer.clearDraft();
     setWorkingDirectory(".");
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `/app/${encodeURIComponent(slug)}/work`,
-    );
+    // `null` state lets Next adopt the URL, so `useSearchParams` sees it too.
+    window.history.replaceState(null, "", agentDraftHref(slug, nextAgentId));
     requestAnimationFrame(() =>
       document
         .querySelector<HTMLTextAreaElement>(
@@ -1059,10 +1090,9 @@ export function WorkspaceWork({
       ) {
         if (!switcherAgent && !workAgents.length) return;
         event.preventDefault();
-        sidebarPreferences.revealAgent(
-          switcherAgent?.id ?? workAgents[0]?.id ?? "",
-        );
-        setAgentId(switcherAgent?.id ?? workAgents[0]?.id ?? "");
+        const nextAgentId = switcherAgent?.id ?? workAgents[0]?.id ?? "";
+        sidebarPreferences.revealAgent(nextAgentId);
+        setAgentId(nextAgentId);
         setSandboxId("");
         setOptimisticWorkSessionId(null);
         setDraftSelectionKey(serverSelectionKey);
@@ -1070,9 +1100,9 @@ export function WorkspaceWork({
         composer.clearDraft();
         setWorkingDirectory(".");
         window.history.replaceState(
-          window.history.state,
+          null,
           "",
-          `/app/${encodeURIComponent(slug)}/work`,
+          agentDraftHref(slug, nextAgentId),
         );
         requestAnimationFrame(() =>
           document
@@ -1153,6 +1183,31 @@ export function WorkspaceWork({
     router.replace(href, { scroll: false });
   }
 
+  /** Removes the Agent from the page first, then deletes it on the server. */
+  async function deleteAgent(target: WorkAgent) {
+    setDeletedAgentIds((current) => new Set(current).add(target.id));
+    const nextAgentId =
+      sortedWorkAgents.find((item) => item.id !== target.id)?.id ?? "";
+    if (activeAgentId === target.id) startNewWork(nextAgentId);
+    else if (agentId === target.id) setAgentId(nextAgentId);
+    const formData = new FormData();
+    formData.set("workspace", slug);
+    formData.set("agentId", target.id);
+    const result = await deleteAgentAction(formData).catch(
+      () => ({ error: "delete_failed" }) as const,
+    );
+    if ("ok" in result) {
+      notify(tAgents("agentDeleted"));
+      return;
+    }
+    setDeletedAgentIds((current) => {
+      const next = new Set(current);
+      next.delete(target.id);
+      return next;
+    });
+    notify(tAgents(`deleteAgentErrors.${result.error}`), { severity: "error" });
+  }
+
   const activeFolderKey = channelConversation
     ? `channel:${activeAgentId}`
     : conversation?.triggerId
@@ -1226,6 +1281,7 @@ export function WorkspaceWork({
                 setMobilePane("work");
               }}
               onWorkSessionDeleted={removeWorkSession}
+              onDeleteAgent={(target) => void deleteAgent(target)}
             />
 
             <AnimatedSidebarInset className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">

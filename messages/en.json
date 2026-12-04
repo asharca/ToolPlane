@@ -1891,6 +1891,12 @@
       "cloneName": "Clone name",
       "cloneScope": "Copy scope",
       "deleteAgent": "Delete agent",
+      "agentDeleted": "Agent deleted.",
+      "deleteAgentErrors": {
+        "not_authorized": "You don't have permission to delete this agent.",
+        "agent_not_found": "This agent doesn't exist or can't be deleted.",
+        "delete_failed": "Couldn't delete the agent. Try again later."
+      },
       "deleteThisAgentAndAllItsConversations": "Delete this agent and all its conversations?",
       "deleteThisAgentAndItsSandboxesAndAllItsConversations": "Delete this agent, its sandboxes, and all its conversations?",
       "cancel": "Cancel",
