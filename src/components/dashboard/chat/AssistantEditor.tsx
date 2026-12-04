@@ -93,6 +93,7 @@ export function AssistantEditor({
   providers,
   slug,
   workspaceId,
+  workspaceDefaultModel = null,
 }: {
   assistant: ChatAssistantItem | null;
   deployments: McpOption[];
@@ -103,6 +104,8 @@ export function AssistantEditor({
   providers: ProviderOption[];
   slug: string;
   workspaceId: string;
+  /** Starting model for a new Assistant; existing Assistants keep their own. */
+  workspaceDefaultModel?: { providerId: string; model: string } | null;
 }) {
   const t = useTranslations("console.chatAssistants");
   const agentsT = useTranslations("console.agents");
@@ -112,14 +115,22 @@ export function AssistantEditor({
   const [createStep, setCreateStep] = useState<AssistantCreateStep>("basic");
   const [name, setName] = useState(assistant?.name ?? "");
   const [description, setDescription] = useState(assistant?.description ?? "");
+  const newAssistantModel = assistant ? null : workspaceDefaultModel;
   const initialProviderId =
-    assistant?.modelProviderId ?? providers[0]?.id ?? "";
+    assistant?.modelProviderId ??
+    newAssistantModel?.providerId ??
+    providers[0]?.id ??
+    "";
+  const initialModel =
+    assistant?.model ??
+    newAssistantModel?.model ??
+    providers.find((provider) => provider.id === initialProviderId)
+      ?.models[0] ??
+    "";
   const [providerId, setProviderId] = useState(initialProviderId);
   const selectedProvider =
     providers.find((provider) => provider.id === providerId) ?? null;
-  const [model, setModel] = useState(
-    assistant?.model ?? selectedProvider?.models[0] ?? "",
-  );
+  const [model, setModel] = useState(initialModel);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     assistant?.reasoningEffort ?? DEFAULT_REASONING_LEVEL,
   );
@@ -165,11 +176,6 @@ export function AssistantEditor({
   const nativeDirty = [...dirtyNames].some(
     (fieldName) => fieldName === "maxSteps",
   );
-  const initialModel =
-    assistant?.model ??
-    providers.find((provider) => provider.id === initialProviderId)
-      ?.models[0] ??
-    "";
   const nameDirty = name !== (assistant?.name ?? "");
   const descriptionDirty = description !== (assistant?.description ?? "");
   const modelDirty = providerId !== initialProviderId || model !== initialModel;
