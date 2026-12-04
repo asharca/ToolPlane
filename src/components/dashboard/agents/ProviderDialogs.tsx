@@ -54,7 +54,10 @@ import {
   updateProviderAction,
 } from "@/lib/agents/provider-actions";
 import type { ActionState } from "@/lib/agents/action-state";
-import type { ProviderOAuthSessionSnapshot } from "@/lib/agents/provider-oauth-types";
+import {
+  providerOAuthFailures,
+  type ProviderOAuthSessionSnapshot,
+} from "@/lib/agents/provider-oauth-types";
 import { apiRequest } from "@/lib/client/api";
 import type { ProviderRow } from "./ProvidersPanel";
 
@@ -213,12 +216,12 @@ function useProviderOAuth({
   selectedPreset?: ProviderPreset;
   onCompleted: (providerId?: string) => void;
 }) {
-  const common = useTranslations("common");
+  const t = useTranslations("console.agents");
   const [oauthSession, setOAuthSession] =
     useState<ProviderOAuthSessionSnapshot | null>(null);
   const [oauthStarting, setOAuthStarting] = useState(false);
   const [oauthSubmitting, setOAuthSubmitting] = useState(false);
-  const [oauthError, setOAuthError] = useState<string | null>(null);
+  const [oauthErrorCode, setOAuthErrorCode] = useState<string | null>(null);
   const [loginMethod, setLoginMethod] = useState<string>(
     () => selectedPreset?.oauthMethods?.[0]?.id ?? "",
   );
@@ -235,12 +238,12 @@ function useProviderOAuth({
     (snapshot: ProviderOAuthSessionSnapshot) => {
       setOAuthSession(snapshot);
       if (snapshot.status === "completed") {
-        setOAuthError(null);
+        setOAuthErrorCode(null);
         onCompletedRef.current(snapshot.providerId);
         return;
       }
       if (snapshot.status === "failed") {
-        setOAuthError(snapshot.error ?? null);
+        setOAuthErrorCode(snapshot.errorCode ?? "oauth_failed");
         return;
       }
       const interactiveUrl =
@@ -263,7 +266,7 @@ function useProviderOAuth({
     setOAuthSession(null);
     setOAuthStarting(false);
     setOAuthSubmitting(false);
-    setOAuthError(null);
+    setOAuthErrorCode(null);
     setManualInput("");
     openedInteractiveUrlRef.current = null;
     if (idToCancel) {
@@ -295,7 +298,7 @@ function useProviderOAuth({
       if (!result.ok) {
         if (result.status === 404) {
           setOAuthSession(null);
-          setOAuthError(result.message ?? null);
+          setOAuthErrorCode(result.code);
         }
         return;
       }
@@ -311,7 +314,7 @@ function useProviderOAuth({
     const trimmedName = name.trim();
     if (!trimmedName || oauthStarting) return;
     setOAuthStarting(true);
-    setOAuthError(null);
+    setOAuthErrorCode(null);
     setManualInput("");
     openedInteractiveUrlRef.current = null;
     const effectiveMethod =
@@ -337,7 +340,7 @@ function useProviderOAuth({
     );
     setOAuthStarting(false);
     if (!result.ok) {
-      setOAuthError(result.message ?? common("operationFailed"));
+      setOAuthErrorCode(result.code);
       return;
     }
     handleSnapshot(result.data);
@@ -348,7 +351,7 @@ function useProviderOAuth({
     const trimmed = value.trim();
     if (!trimmed) return;
     setOAuthSubmitting(true);
-    setOAuthError(null);
+    setOAuthErrorCode(null);
     const result = await apiRequest<ProviderOAuthSessionSnapshot>(
       `/api/v1/workspaces/${encodeURIComponent(slug)}/providers/oauth`,
       {
@@ -362,7 +365,7 @@ function useProviderOAuth({
     );
     setOAuthSubmitting(false);
     if (!result.ok) {
-      setOAuthError(result.message ?? common("operationFailed"));
+      setOAuthErrorCode(result.code);
       return;
     }
     setManualInput("");
@@ -373,8 +376,16 @@ function useProviderOAuth({
     oauthSession,
     oauthStarting,
     oauthSubmitting,
-    oauthError,
-    setOAuthError,
+    oauthError:
+      oauthErrorCode === null
+        ? null
+        : t(
+            `oauthErrors.${
+              providerOAuthFailures.is(oauthErrorCode)
+                ? oauthErrorCode
+                : "oauth_failed"
+            }`,
+          ),
     loginMethod,
     setLoginMethod,
     enterpriseDomain,
@@ -1052,7 +1063,7 @@ export function AddProviderDialog({
                     onEnterpriseDomainChange={setEnterpriseDomain}
                     baseUrl={baseUrl}
                     onBaseUrlChange={setBaseUrl}
-                    oauthError={oauthError ?? oauthSession?.error ?? null}
+                    oauthError={oauthError}
                   />
                 </>
               )}
@@ -1495,7 +1506,7 @@ export function EditProviderDialog({
                   onEnterpriseDomainChange={setEnterpriseDomain}
                   baseUrl={baseUrl}
                   onBaseUrlChange={setBaseUrl}
-                  oauthError={oauthError ?? oauthSession?.error ?? null}
+                  oauthError={oauthError}
                 />
                 <ActionMessage state={updateState} />
               </>

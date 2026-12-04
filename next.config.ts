@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
 import { securityHeaders } from "./src/lib/http/security-headers";
@@ -11,6 +13,17 @@ try {
 } catch {
   // Keep loopback development access when the public URL is not configured.
 }
+
+// pi-ai loads its OAuth flows through variable import specifiers resolved from
+// the real (pnpm store) location of `dist/auth/oauth/load.js`, which output
+// tracing cannot follow. Ship the whole dist of the instance the app resolves.
+const piAiDist = path.join(
+  path.relative(
+    process.cwd(),
+    realpathSync(path.resolve("node_modules/@earendil-works/pi-ai")),
+  ),
+  "dist",
+);
 
 const nextConfig: NextConfig = {
   allowedDevOrigins,
@@ -178,7 +191,11 @@ const nextConfig: NextConfig = {
     ];
   },
   outputFileTracingIncludes: {
-    "/*": ["node_modules/node-pty/**/*", "node_modules/ws/**/*"],
+    "/*": [
+      "node_modules/node-pty/**/*",
+      "node_modules/ws/**/*",
+      `${piAiDist}/**/*.{js,json}`,
+    ],
   },
   outputFileTracingExcludes: {
     "/*": [

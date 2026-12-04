@@ -1266,6 +1266,15 @@
       "oauthSubmitting": "正在验证…",
       "oauthWaitingBrowser": "正在等待浏览器完成授权…",
       "oauthCancel": "取消登录",
+      "oauthErrors": {
+        "provider_oauth_unsupported": "该供应商不支持浏览器登录。",
+        "provider_name_required": "请先填写供应商名称。",
+        "provider_name_taken": "已存在同名供应商，请换一个名称。",
+        "provider_not_found": "该供应商已不存在，请刷新页面后重试。",
+        "session_not_found": "登录会话已过期，请重新开始登录。",
+        "prompt_not_active": "当前登录步骤已不再等待输入，请重新开始登录。",
+        "oauth_failed": "浏览器登录未能完成，请重试，或改用 API 密钥。"
+      },
       "enterpriseDomain": "GitHub Enterprise 域名",
       "enterpriseDomainPlaceholder": "留空使用 github.com（例如 company.ghe.com）",
       "protocolFormat": "接口协议",

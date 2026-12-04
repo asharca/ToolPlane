@@ -13,6 +13,7 @@ import {
   radiusProvider,
 } from "@earendil-works/pi-ai/providers/all";
 import { db } from "@/lib/db";
+import { logSystemEvent } from "@/lib/observability/system";
 import type { WorkspaceScope } from "@/lib/workspace/scope";
 import { piProviderId } from "./provider-catalog";
 import { serializeProviderCredential } from "./provider-credentials";
@@ -21,12 +22,14 @@ import {
   revalidateProviderViews,
 } from "./provider-model-refresh";
 import { createProvider, updateProvider } from "./provider-mutations";
-import type {
-  ProviderOAuthDeviceCodeInfo,
-  ProviderOAuthInfoNotice,
-  ProviderOAuthPrompt,
-  ProviderOAuthSessionSnapshot,
-  ProviderOAuthUrlInfo,
+import {
+  providerOAuthFailures,
+  type ProviderOAuthDeviceCodeInfo,
+  type ProviderOAuthFailureCode,
+  type ProviderOAuthInfoNotice,
+  type ProviderOAuthPrompt,
+  type ProviderOAuthSessionSnapshot,
+  type ProviderOAuthUrlInfo,
 } from "./provider-oauth-types";
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
@@ -35,16 +38,9 @@ const INPUT_WAIT_TIMEOUT_MS = 5_000;
 
 export class ProviderOAuthError extends Error {
   constructor(
-    public readonly code:
-      | "provider_oauth_unsupported"
-      | "provider_name_required"
-      | "provider_name_taken"
-      | "provider_not_found"
-      | "session_not_found"
-      | "prompt_not_active",
-    message: string,
+    public readonly code: Exclude<ProviderOAuthFailureCode, "oauth_failed">,
   ) {
-    super(message);
+    super(providerOAuthFailures.text(code));
     this.name = "ProviderOAuthError";
   }
 }
@@ -64,7 +60,7 @@ type InternalOAuthSession = {
   info?: ProviderOAuthInfoNotice;
   prompt?: ProviderOAuthPrompt;
   progress: string[];
-  error?: string;
+  errorCode?: ProviderOAuthFailureCode;
   savedProviderId?: string;
   savedAt?: number;
   createdAt: number;
@@ -97,12 +93,6 @@ export function workspaceOAuthDeviceId(workspaceId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function sanitizeOAuthError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : "Authentication failed.";
-  const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 300);
-  return cleaned || "Authentication failed.";
-}
-
 function snapshotSession(
   session: InternalOAuthSession,
 ): ProviderOAuthSessionSnapshot {
@@ -116,7 +106,7 @@ function snapshotSession(
     ...(session.info ? { info: session.info } : {}),
     ...(session.prompt ? { prompt: session.prompt } : {}),
     progress: [...session.progress],
-    ...(session.error ? { error: session.error } : {}),
+    ...(session.errorCode ? { errorCode: session.errorCode } : {}),
     ...(session.savedProviderId ? { providerId: session.savedProviderId } : {}),
     ...(session.savedAt ? { savedAt: session.savedAt } : {}),
   };
@@ -235,19 +225,11 @@ export async function startProviderOAuthSession(input: {
   cleanupExpiredSessions();
 
   const name = input.name.trim();
-  if (!name) {
-    throw new ProviderOAuthError(
-      "provider_name_required",
-      "Provider name is required.",
-    );
-  }
+  if (!name) throw new ProviderOAuthError("provider_name_required");
   const baseUrl = (input.baseUrl ?? "").trim();
   const resolved = resolveOAuthProvider(input.format, name, baseUrl);
   if (!resolved) {
-    throw new ProviderOAuthError(
-      "provider_oauth_unsupported",
-      "This provider does not support browser sign-in.",
-    );
+    throw new ProviderOAuthError("provider_oauth_unsupported");
   }
 
   if (input.providerId) {
@@ -256,7 +238,7 @@ export async function startProviderOAuthSession(input: {
       select: { id: true },
     });
     if (!existing) {
-      throw new ProviderOAuthError("provider_not_found", "Provider not found.");
+      throw new ProviderOAuthError("provider_not_found");
     }
     const collision = await db.modelProvider.findFirst({
       where: {
@@ -267,10 +249,7 @@ export async function startProviderOAuthSession(input: {
       select: { id: true },
     });
     if (collision) {
-      throw new ProviderOAuthError(
-        "provider_name_taken",
-        "A provider with that name already exists.",
-      );
+      throw new ProviderOAuthError("provider_name_taken");
     }
   } else {
     const collision = await db.modelProvider.findFirst({
@@ -278,10 +257,7 @@ export async function startProviderOAuthSession(input: {
       select: { id: true },
     });
     if (collision) {
-      throw new ProviderOAuthError(
-        "provider_name_taken",
-        "A provider with that name already exists.",
-      );
+      throw new ProviderOAuthError("provider_name_taken");
     }
   }
 
@@ -447,7 +423,15 @@ export async function startProviderOAuthSession(input: {
         session.status = "cancelled";
       } else {
         session.status = "failed";
-        session.error = sanitizeOAuthError(error);
+        session.errorCode = "oauth_failed";
+        logSystemEvent("providers.oauth.login_failed", {
+          workspaceId: session.workspaceId,
+          actorId: session.userId,
+          providerId: session.providerId,
+          errorCode: session.errorCode,
+          error,
+          attributes: { format: session.format },
+        });
       }
       session.prompt = undefined;
       notifySessionWaiters(session);
@@ -479,10 +463,7 @@ function getAuthorizedSession(
     session.workspaceId !== workspaceId ||
     session.userId !== userId
   ) {
-    throw new ProviderOAuthError(
-      "session_not_found",
-      "Login session not found or expired.",
-    );
+    throw new ProviderOAuthError("session_not_found");
   }
   return session;
 }
@@ -512,10 +493,7 @@ export async function submitProviderOAuthInput(input: {
     input.sessionId,
   );
   if (session.status !== "waiting" || !session.promptResolver) {
-    throw new ProviderOAuthError(
-      "prompt_not_active",
-      "This login session is not waiting for input.",
-    );
+    throw new ProviderOAuthError("prompt_not_active");
   }
   const previousPromptId = session.prompt?.id;
   session.promptResolver(input.value);
