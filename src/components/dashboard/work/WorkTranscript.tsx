@@ -53,6 +53,7 @@ import {
 import {
   ADVISOR_SUGGESTIONS_PART,
   AdvisorSuggestionsSchema,
+  isAdvisorOnlyMessage,
 } from "@/lib/agents/advisor";
 import type { BudgetWarning } from "@/lib/agents/budget-warning";
 import {
@@ -73,6 +74,7 @@ import {
 } from "@/lib/agents/turn-timeline";
 import { resolveContextUsage } from "@/lib/context-usage";
 import {
+  TODO_LIST_PART,
   formatContentDuration as formatWorkDuration,
   type TodoBlockItem,
 } from "@/lib/conversation/content-blocks";
@@ -322,6 +324,7 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
   treeActionsEnabled,
   treeActionBlocked,
   retryMessageId,
+  repeatsTodos,
   onTreeAction,
 }: {
   message: WorkMessage;
@@ -343,6 +346,8 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
   treeActionBlocked: boolean;
   /** The user turn a retry from this message runs again. */
   retryMessageId?: string;
+  /** Its checklist is the previous turn's, unchanged; showing it again adds nothing. */
+  repeatsTodos: boolean;
   onTreeAction: (action: WorkTreeAction) => void;
 }) {
   const t = useTranslations("console.work");
@@ -355,13 +360,14 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
   );
   const advisorResult = AdvisorSuggestionsSchema.safeParse(advisorPart?.data);
   const advisory = advisorResult.success ? advisorResult.data : null;
-  const advisorOnly =
-    advisorPart !== undefined &&
-    message.parts.every(
-      (part) =>
-        part.type === ADVISOR_SUGGESTIONS_PART ||
-        (part.type === "text" && !part.text),
-    );
+  const advisorOnly = isAdvisorOnlyMessage(message.parts);
+  const contentParts = useMemo(
+    () =>
+      repeatsTodos
+        ? message.parts.filter((part) => part.type !== TODO_LIST_PART)
+        : message.parts,
+    [message.parts, repeatsTodos],
+  );
   const actionVisibility = last ? "" : hoverActionClassName;
   const messageTime = formatWorkMessageTime(message.createdAt, locale);
   const persistedTiming = messageWorkTiming(message);
@@ -496,7 +502,7 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
           <div data-ui="work-process" className="w-full empty:hidden">
             <ConversationContentBlocks
               messageId={message.id}
-              parts={message.parts}
+              parts={contentParts}
               streaming={isStreamingMessage}
               activeLabel={activeLabel}
               suppressEmptyProcessFailure={attachTurnErrorHere}
@@ -780,14 +786,7 @@ export function WorkTranscript({
   const lastTurnMessage = messages.findLast(
     (message) =>
       !isConversationControl(message) &&
-      !(
-        message.parts.some((part) => part.type === ADVISOR_SUGGESTIONS_PART) &&
-        message.parts.every(
-          (part) =>
-            part.type === ADVISOR_SUGGESTIONS_PART ||
-            (part.type === "text" && !part.text),
-        )
-      ) &&
+      !isAdvisorOnlyMessage(message.parts) &&
       (message.role === "user" || message.role === "assistant"),
   );
   const treeActionBlocked =
@@ -882,6 +881,19 @@ export function WorkTranscript({
         }
       : null;
   }, [singleReply, sessionStartedAt, sessionCompletedAt]);
+  const repeatedTodoIds = useMemo(() => {
+    const ids = new Set<string>();
+    let previous: string | undefined;
+    for (const message of messages) {
+      if (message.role !== "assistant") continue;
+      const part = message.parts.find((part) => part.type === TODO_LIST_PART);
+      if (!part) continue;
+      const todos = JSON.stringify(part.data);
+      if (todos === previous) ids.add(message.id);
+      previous = todos;
+    }
+    return ids;
+  }, [messages]);
 
   if (!transcript.length) {
     return (
@@ -951,6 +963,7 @@ export function WorkTranscript({
                   ? lastUserMessage.id
                   : undefined
               }
+              repeatsTodos={repeatedTodoIds.has(message.id)}
               onTreeAction={openTreeAction}
             />
           );

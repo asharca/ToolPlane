@@ -35,34 +35,21 @@ import {
 import { HookActivity, HookActivitySchema } from "./agents/HookActivity";
 import { AdvisorSuggestionsCard } from "./agents/AdvisorSuggestionsCard";
 import {
-  ADVISOR_SUGGESTIONS_PART,
-  AdvisorSuggestionsSchema,
-} from "@/lib/agents/advisor";
-import {
   assertNever,
-  contentProcessStatus,
   describeToolStep,
   displayToolName,
   splitReasoning,
   stepActionKinds,
   type ContentBlock,
+  type ContentToolOverride,
   type ContentStep,
   type ReasoningOutline,
   type StepActionKind,
-  type ToolBlockStatus,
   type ToolStepTarget,
 } from "@/lib/conversation/content-blocks";
 import { projectContent } from "@/lib/conversation/content-projection";
 import { fileVisualMeta } from "@/lib/file-preview";
 import { cn } from "@/lib/utils";
-
-export type ContentToolOverride = {
-  status?: ToolBlockStatus;
-  input?: unknown;
-  output?: unknown;
-  errorText?: string;
-  platformFailure?: boolean;
-};
 
 type Props = {
   messageId: string;
@@ -84,12 +71,6 @@ function dataStepContent(
   t: ReturnType<typeof useTranslations<"console.work">>,
 ): ReactNode | null {
   switch (step.type) {
-    case ADVISOR_SUGGESTIONS_PART: {
-      const parsed = AdvisorSuggestionsSchema.safeParse(step.data);
-      return parsed.success ? (
-        <AdvisorSuggestionsCard advisory={parsed.data} />
-      ) : null;
-    }
     case "data-subagent-activity":
       return <SubagentActivity value={step.data} />;
     case "data-hook-activity": {
@@ -551,8 +532,11 @@ function ConversationProcessBlockView({
     ((current?.kind === "tool" &&
       (current.status === "running" || current.status === "awaiting")) ||
       (current?.kind === "thinking" && current.streaming));
-  const label =
-    current?.kind === "tool" && current.status === "awaiting"
+  // Open, the steps below already show the current activity; the heading names
+  // it only while folded, so the same line never appears twice.
+  const label = open
+    ? t("processing")
+    : current?.kind === "tool" && current.status === "awaiting"
       ? t("toolAwaiting")
       : ((working ? liveReasoningTitle(block.steps) : undefined) ??
         (currentRunning
@@ -575,22 +559,6 @@ function ConversationProcessBlockView({
             : block.steps.every((step) => step.kind === "thinking")
               ? t("thought")
               : t("processed");
-  // Advisor-only messages are visible records, not a collapsed execution summary.
-  if (
-    block.steps.every(
-      (step) => step.kind === "data" && step.type === ADVISOR_SUGGESTIONS_PART,
-    )
-  ) {
-    return (
-      <div className="space-y-3">
-        {block.steps.map((step) =>
-          step.kind === "data" ? (
-            <div key={step.id}>{dataStepContent(step, t)}</div>
-          ) : null,
-        )}
-      </div>
-    );
-  }
   if (!working && visibleTimeline.length === 0) {
     if (block.status === "failed" && suppressEmptyProcessFailure) {
       return null;
@@ -817,37 +785,10 @@ export function ConversationContentBlocks({
 }: Props): ReactNode {
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
-  const blocks = projectContent(messageId, parts, { streaming });
-  for (const block of blocks) {
-    if (block.kind !== "process") continue;
-    block.steps = block.steps.map((step) => {
-      if (step.kind !== "tool") return step;
-      const override = toolOverride?.(step.toolCallId);
-      return override ? { ...step, ...override } : step;
-    });
-  }
-  if (extraSteps?.length) {
-    const process = blocks.findLast((block) => block.kind === "process");
-    if (process?.kind === "process") process.steps.push(...extraSteps);
-    else
-      blocks.push({
-        kind: "process",
-        id: `${messageId}:process:receipts`,
-        status: "complete",
-        steps: [...extraSteps],
-      });
-  }
-  blocks.forEach((block, index) => {
-    if (block.kind === "text") {
-      block.streaming &&= index === blocks.length - 1;
-      return;
-    }
-    if (block.kind !== "process") return;
-    block.status = contentProcessStatus(
-      block.steps,
-      streaming,
-      index === blocks.length - 1,
-    );
+  const blocks = projectContent(messageId, parts, {
+    streaming,
+    toolOverride,
+    extraSteps,
   });
   const hasContent = blocks.some(
     (block) => block.kind !== "text" || block.text.length > 0,
@@ -896,6 +837,13 @@ export function ConversationContentBlocks({
                 streaming={block.streaming}
               />
             ) : null;
+          case "advisor":
+            return (
+              <AdvisorSuggestionsCard
+                key={block.id}
+                advisory={block.advisory}
+              />
+            );
           case "process":
             return (
               <ConversationProcessBlock

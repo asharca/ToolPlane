@@ -4424,8 +4424,7 @@
           "unknown": "used tools",
           "subagent": "subagent steps",
           "hook": "ran hooks",
-          "runtime": "runtime updates",
-          "advice": "gave suggestions"
+          "runtime": "runtime updates"
         }
       },
       "trace": {

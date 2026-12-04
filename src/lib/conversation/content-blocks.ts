@@ -1,6 +1,6 @@
 import type { StreamRuleTrigger } from "@/lib/agents/stream-rules";
 import type { ContextMaintenance } from "@/lib/agents/context-maintenance";
-import { ADVISOR_SUGGESTIONS_PART } from "@/lib/agents/advisor";
+import type { AdvisorSuggestions } from "@/lib/agents/advisor";
 
 export const TODO_LIST_PART = "data-todo-list" as const;
 
@@ -257,7 +257,6 @@ export const PROCESS_DATA_TYPES = [
   "data-subagent-activity",
   "data-hook-activity",
   "data-work-runtime",
-  ADVISOR_SUGGESTIONS_PART,
 ] as const;
 export type ProcessDataType = (typeof PROCESS_DATA_TYPES)[number];
 
@@ -312,11 +311,21 @@ export type ContentStep =
       data: unknown;
     };
 
+/** Display-only receipt state laid over a stored tool step (e.g. a confirmation). */
+export type ContentToolOverride = {
+  status?: ToolBlockStatus;
+  input?: unknown;
+  output?: unknown;
+  errorText?: string;
+  platformFailure?: boolean;
+};
+
 export type ContentBlock =
   | { kind: "todo-list"; id: string; todos: TodoBlockItem[] }
   | { kind: "text"; id: string; text: string; streaming: boolean }
   | { kind: "stream-rule"; id: string; trigger: StreamRuleTrigger }
   | { kind: "context-maintenance"; id: string; data: ContextMaintenance }
+  | { kind: "advisor"; id: string; advisory: AdvisorSuggestions }
   | {
       kind: "process";
       id: string;
@@ -817,18 +826,12 @@ export function describeToolStep(step: {
   };
 }
 
-export type StepActionKind =
-  | ToolActionKind
-  | "subagent"
-  | "hook"
-  | "runtime"
-  | "advice";
+export type StepActionKind = ToolActionKind | "subagent" | "hook" | "runtime";
 
 const DATA_ACTIONS: Readonly<Record<ProcessDataType, StepActionKind>> = {
   "data-subagent-activity": "subagent",
   "data-hook-activity": "hook",
   "data-work-runtime": "runtime",
-  [ADVISOR_SUGGESTIONS_PART]: "advice",
 };
 
 /** Distinct action kinds of tool and data steps, in order of first appearance. */

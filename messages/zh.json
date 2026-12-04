@@ -4424,8 +4424,7 @@
           "unknown": "使用了工具",
           "subagent": "子智能体执行了步骤",
           "hook": "运行了钩子",
-          "runtime": "记录了运行状态",
-          "advice": "给出了建议"
+          "runtime": "记录了运行状态"
         }
       },
       "trace": {

@@ -1,4 +1,8 @@
 import {
+  ADVISOR_SUGGESTIONS_PART,
+  AdvisorSuggestionsSchema,
+} from "@/lib/agents/advisor";
+import {
   CONTEXT_MAINTENANCE_PART,
   ContextMaintenanceSchema,
 } from "@/lib/agents/context-maintenance";
@@ -19,6 +23,7 @@ import {
   parseTodoBlockItems,
   workToolName,
   type ContentBlock,
+  type ContentToolOverride,
   type ContentStep,
   type ProcessTiming,
   type TodoBlockItem,
@@ -193,11 +198,21 @@ function contentParts(parts: readonly Part[], streaming: boolean): Part[] {
  * adjacent process steps; unrecognized metadata is ignored. IDs follow
  * immutable part slots, not growing content. Only the trailing live
  * text/thinking slot streams; stopped in-flight tools become cancelled.
+ * `toolOverride` lays receipt state over stored tool steps and `extraSteps`
+ * joins the last process segment, so every status is settled here once.
  */
 export function projectContent(
   messageId: string,
   stored: readonly Part[],
-  { streaming }: { streaming: boolean },
+  {
+    streaming,
+    toolOverride,
+    extraSteps,
+  }: {
+    streaming: boolean;
+    toolOverride?: (toolCallId: string) => ContentToolOverride | undefined;
+    extraSteps?: readonly ContentStep[];
+  },
 ): ContentBlock[] {
   const parts = contentParts(stored, streaming);
   const bodyBlocks: ContentBlock[] = [];
@@ -329,9 +344,16 @@ export function projectContent(
           errorText:
             typeof part.errorText === "string" ? part.errorText : undefined,
           ...stepTimes(part),
+          ...toolOverride?.(toolCallId),
         },
         partIndex,
       );
+      return;
+    }
+    if (part.type === ADVISOR_SUGGESTIONS_PART) {
+      const parsed = AdvisorSuggestionsSchema.safeParse(part.data);
+      if (parsed.success)
+        bodyBlocks.push({ kind: "advisor", id, advisory: parsed.data });
       return;
     }
     if (isProcessDataType(part.type)) {
@@ -381,6 +403,17 @@ export function projectContent(
       });
     }
   });
+  if (extraSteps?.length) {
+    const process = bodyBlocks.findLast((block) => block.kind === "process");
+    if (process?.kind === "process") process.steps.push(...extraSteps);
+    else
+      bodyBlocks.push({
+        kind: "process",
+        id: `${messageId}:process:receipts`,
+        status: "complete",
+        steps: [...extraSteps],
+      });
+  }
   for (const block of bodyBlocks)
     if (block.kind === "process") processSpan(block, timings.get(block));
   const allSteps = bodyBlocks.flatMap((block) =>

@@ -816,3 +816,12 @@
 - **约束层（结构）**：[`ConversationMessage.tsx`](src/components/dashboard/ConversationMessage.tsx) 的 `AssistantMarkdown` 是唯一的流式 Streamdown 入口，同步提交的原因写在它的注释里；未闭合代码块的状态由同文件的 `OpenFenceContext` 提供。[`use-smooth-text.ts`](src/lib/hooks/use-smooth-text.ts) 中 `paced` 一旦开启就不再关闭。
 - **重渲染补充（2026-12-04）**：上一轮遗留的流式卡顿，jsdom 测量里历史消息和侧栏的渲染次数都降到 0，可生产构建里 Work 帧时长 p95 仍约 100ms。真实浏览器 CPU profile 显示主要开销是 motion 的 `measureScroll`：流式消息每次重新投影，已结束的待办和过程块拿到新对象后跟着重渲染，它们带 `layout` 的 motion 子节点在每次渲染时都会让整棵 projection 树重新测量 DOM。`ConversationTodoBlock` 和 `ConversationProcessBlock` 改为内容不变就跳过渲染之后，`measureScroll` 在 15 秒采样中从约 3.5 秒降到 83ms。剩下的开销是浏览器自身的 Paint 和 Layerize，与页面 DOM 规模有关。下次要先在生产构建里用 CPU profile 和 React 提交记录找出每次增量实际重渲染的组件，再决定改哪里；jsdom 没有布局，测不到 motion 的测量开销。
 - **确认日期**：2026-12-03。
+
+### TP-L078：每轮回复只记录本轮变化的内容，同一信息不能在同屏出现两次
+
+**规则**：会话级状态（如待办清单）跨轮保留，回合落库时只记录本轮改动过的版本，不能用会话快照兜底填进每一轮。过程标题与其下方的步骤行只说一次：展开时步骤行已显示当前活动，标题不再重复；折叠时标题才代替步骤行显示当前活动。
+
+- **错误与原因（2026-12-04，用户反馈“上面和下面都是一样的”）**：Work 运行中过程块默认展开，标题取最新思考标题或“正在思考”，最后一行步骤显示同一句话；同时协调器在本轮未产生待办时读取 `WorkSession.uiProjection.todos` 兜底，把首轮 5/5 清单原样写进之后每一轮，实测某会话 33 条回复都带同一份清单。
+- **下次怎么验证**：在含多轮的真实会话中数同屏重复的清单与标题；运行中的过程块分别检查展开和折叠时标题与最后一行是否相同。
+- **约束层（结构）**：[`coordinator.ts`](src/lib/work/coordinator.ts) 只在本轮会话清单与开始时不同才落库；[`WorkTranscript.tsx`](src/components/dashboard/work/WorkTranscript.tsx) 隐藏与上一轮相同的清单（覆盖既有记录）；[`ConversationContentBlocks.tsx`](src/components/dashboard/ConversationContentBlocks.tsx) 展开时标题固定为“正在处理”。
+- **确认日期**：2026-12-04（用户反馈）。
