@@ -109,7 +109,10 @@ import {
   sessionRuntimeCommands,
 } from "@/lib/agents/runtime-commands";
 import { isExecutableAgentRuntimeKind } from "@/lib/agents/runtime-kind";
-import { ADVISOR_SUGGESTIONS_PART } from "@/lib/agents/advisor";
+import {
+  ADVISOR_SUGGESTIONS_PART,
+  isAdvisorOnlyMessage,
+} from "@/lib/agents/advisor";
 
 type DraftSnapshot = {
   text: string;
@@ -207,15 +210,7 @@ const AgentConversationMessage = memo(function AgentConversationMessage({
     timelinePart && "data" in timelinePart
       ? parseAgentTurnTimeline(timelinePart.data)
       : null;
-  const advisorOnly =
-    sourceMessage.parts.some(
-      (part) => part.type === ADVISOR_SUGGESTIONS_PART,
-    ) &&
-    sourceMessage.parts.every(
-      (part) =>
-        part.type === ADVISOR_SUGGESTIONS_PART ||
-        (part.type === "text" && !part.text),
-    );
+  const advisorOnly = isAdvisorOnlyMessage(sourceMessage.parts);
   const streaming = message.role === "assistant" && !advisorOnly && live;
   const text = message.parts
     .flatMap((part) => (part.type === "text" ? [part.text] : []))

@@ -1,4 +1,8 @@
 import {
+  ADVISOR_SUGGESTIONS_PART,
+  AdvisorSuggestionsSchema,
+} from "@/lib/agents/advisor";
+import {
   CONTEXT_MAINTENANCE_PART,
   ContextMaintenanceSchema,
 } from "@/lib/agents/context-maintenance";
@@ -9,7 +13,6 @@ import {
 } from "@/lib/agents/stream-rules";
 import { agentTimelineDisplayParts } from "@/lib/agents/turn-timeline";
 import {
-  PROCESS_TIMING_PART,
   TODO_LIST_PART,
   assertNever,
   contentProcessStatus,
@@ -19,8 +22,8 @@ import {
   parseTodoBlockItems,
   workToolName,
   type ContentBlock,
+  type ContentToolOverride,
   type ContentStep,
-  type ProcessTiming,
   type TodoBlockItem,
   type ToolBlockStatus,
 } from "./content-blocks";
@@ -50,75 +53,20 @@ function toolStatus(state: unknown, streaming: boolean): ToolBlockStatus {
   }
 }
 
-function timestamp(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-/** The recorded wall-clock span of a step; absent fields stay absent. */
-function stepTimes(part: Part): { startedAt?: number; completedAt?: number } {
-  const startedAt = timestamp(part.startedAt);
-  const completedAt = timestamp(part.completedAt);
-  return {
-    ...(startedAt === undefined ? {} : { startedAt }),
-    ...(completedAt === undefined ? {} : { completedAt }),
-  };
-}
-
-function processTiming(value: unknown): ProcessTiming | null {
-  if (!value || typeof value !== "object") return null;
-  const data = value as Record<string, unknown>;
-  const startedAt = timestamp(data.startedAt);
-  if (startedAt === undefined) return null;
-  const completedAt = timestamp(data.completedAt);
-  return completedAt !== undefined && completedAt >= startedAt
-    ? { startedAt, completedAt }
-    : { startedAt };
-}
-
 type ProcessBlock = Extract<ContentBlock, { kind: "process" }>;
 
+const INTERIM_NOTE_LENGTH = 200;
+const STRUCTURED_TEXT = /\n\s*\n|```|^\s*(?:[-*+>#|]|\d+[.)])\s/m;
+
 /**
- * The segment's own timing when recorded; otherwise the earliest step start to
- * the latest step completion. Never a sum of step durations.
+ * A short single-paragraph remark between two process segments narrates the
+ * work ("checking the config first"); it is not part of the answer.
  */
-function processSpan(
-  block: ProcessBlock,
-  timings: readonly ProcessTiming[] | undefined,
-): void {
-  let startedAt: number | undefined;
-  let completedAt: number | undefined;
-  if (timings?.length) {
-    let open = false;
-    for (const timing of timings) {
-      startedAt = Math.min(startedAt ?? timing.startedAt, timing.startedAt);
-      if (timing.completedAt === undefined) open = true;
-      else
-        completedAt = Math.max(
-          completedAt ?? timing.completedAt,
-          timing.completedAt,
-        );
-    }
-    if (open) completedAt = undefined;
-  } else {
-    for (const step of block.steps) {
-      if (step.kind === "data") continue;
-      if (step.startedAt !== undefined)
-        startedAt = Math.min(startedAt ?? step.startedAt, step.startedAt);
-      if (step.completedAt !== undefined)
-        completedAt = Math.max(
-          completedAt ?? step.completedAt,
-          step.completedAt,
-        );
-    }
-  }
-  if (startedAt !== undefined) block.startedAt = startedAt;
-  if (
-    completedAt !== undefined &&
-    (startedAt === undefined || completedAt >= startedAt)
-  )
-    block.completedAt = completedAt;
+function interimNote(text: string): boolean {
+  const trimmed = text.trim();
+  return (
+    trimmed.length <= INTERIM_NOTE_LENGTH && !STRUCTURED_TEXT.test(trimmed)
+  );
 }
 
 /** Work's own records: persisted Work parts, live activities, timeline steps. */
@@ -193,11 +141,21 @@ function contentParts(parts: readonly Part[], streaming: boolean): Part[] {
  * adjacent process steps; unrecognized metadata is ignored. IDs follow
  * immutable part slots, not growing content. Only the trailing live
  * text/thinking slot streams; stopped in-flight tools become cancelled.
+ * `toolOverride` lays receipt state over stored tool steps and `extraSteps`
+ * joins the last process segment, so every status is settled here once.
  */
 export function projectContent(
   messageId: string,
   stored: readonly Part[],
-  { streaming }: { streaming: boolean },
+  {
+    streaming,
+    toolOverride,
+    extraSteps,
+  }: {
+    streaming: boolean;
+    toolOverride?: (toolCallId: string) => ContentToolOverride | undefined;
+    extraSteps?: readonly ContentStep[];
+  },
 ): ContentBlock[] {
   const parts = contentParts(stored, streaming);
   const bodyBlocks: ContentBlock[] = [];
@@ -205,9 +163,6 @@ export function projectContent(
   const ruleTriggerIds = new Set<string>();
   const maintenance: ContentBlock[] = [];
   let explicitTodos: TodoBlockItem[] | null = null;
-  const timings = new Map<ProcessBlock, ProcessTiming[]>();
-  // A segment's timing precedes its first step; it never forms a block itself.
-  let pendingTiming: ProcessTiming | null = null;
   const appendStep = (step: ContentStep, partIndex: number) => {
     const previous = bodyBlocks.at(-1);
     if (previous?.kind === "process") {
@@ -221,8 +176,6 @@ export function projectContent(
       steps: [step],
     };
     bodyBlocks.push(block);
-    if (pendingTiming) timings.set(block, [pendingTiming]);
-    pendingTiming = null;
   };
 
   parts.forEach((part, partIndex) => {
@@ -254,17 +207,9 @@ export function projectContent(
         });
       return;
     }
-    if (part.type === PROCESS_TIMING_PART) {
-      const timing = processTiming(part.data);
-      if (!timing) return;
-      const previous = bodyBlocks.at(-1);
-      if (previous?.kind !== "process") pendingTiming = timing;
-      else timings.set(previous, [...(timings.get(previous) ?? []), timing]);
-      return;
-    }
     if (part.type === "text") {
-      // Empty text slots still delimit process groups and retain their identity.
-      pendingTiming = null;
+      // A text slot keeps its identity while it streams; once more steps follow
+      // a short one, it joins the surrounding process as a note.
       bodyBlocks.push({
         kind: "text",
         id,
@@ -289,7 +234,6 @@ export function projectContent(
           text: typeof part.text === "string" ? part.text : "",
           streaming: live,
           ...(durationMs === undefined ? {} : { durationMs }),
-          ...stepTimes(part),
         },
         partIndex,
       );
@@ -328,10 +272,16 @@ export function projectContent(
             typeof part.durationMs === "number" ? part.durationMs : undefined,
           errorText:
             typeof part.errorText === "string" ? part.errorText : undefined,
-          ...stepTimes(part),
+          ...toolOverride?.(toolCallId),
         },
         partIndex,
       );
+      return;
+    }
+    if (part.type === ADVISOR_SUGGESTIONS_PART) {
+      const parsed = AdvisorSuggestionsSchema.safeParse(part.data);
+      if (parsed.success)
+        bodyBlocks.push({ kind: "advisor", id, advisory: parsed.data });
       return;
     }
     if (isProcessDataType(part.type)) {
@@ -381,9 +331,39 @@ export function projectContent(
       });
     }
   });
-  for (const block of bodyBlocks)
-    if (block.kind === "process") processSpan(block, timings.get(block));
-  const allSteps = bodyBlocks.flatMap((block) =>
+  if (extraSteps?.length) {
+    const process = bodyBlocks.findLast((block) => block.kind === "process");
+    if (process?.kind === "process") process.steps.push(...extraSteps);
+    else
+      bodyBlocks.push({
+        kind: "process",
+        id: `${messageId}:process:receipts`,
+        status: "complete",
+        steps: [...extraSteps],
+      });
+  }
+  // Interim remarks join the steps around them, so one stretch of work stays
+  // one process segment instead of a header per remark.
+  const body: ContentBlock[] = [];
+  for (let index = 0; index < bodyBlocks.length; index++) {
+    const block = bodyBlocks[index];
+    const previous = body.at(-1);
+    const next = bodyBlocks[index + 1];
+    if (
+      block.kind === "text" &&
+      previous?.kind === "process" &&
+      next?.kind === "process" &&
+      interimNote(block.text)
+    ) {
+      const text = block.text.trim();
+      if (text) previous.steps.push({ kind: "note", id: block.id, text });
+      previous.steps.push(...next.steps);
+      index++;
+      continue;
+    }
+    body.push(block);
+  }
+  const allSteps = body.flatMap((block) =>
     block.kind === "process" ? block.steps : [],
   );
   const todos =
@@ -403,7 +383,7 @@ export function projectContent(
           },
         ]
       : []),
-    ...bodyBlocks,
+    ...body,
     ...deliverableBlocks,
     ...maintenance,
   ];

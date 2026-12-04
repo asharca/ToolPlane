@@ -4382,7 +4382,6 @@
       "thinking": "Thinking",
       "thought": "Thought",
       "process": {
-        "worked": "Worked for {duration}",
         "thoughtFor": "Thought for {duration}",
         "seconds": "{count}s",
         "minutes": "{count}m",
@@ -4421,11 +4420,9 @@
           "delegate": "delegated subtasks",
           "todo": "updated todos",
           "call": "called tools",
-          "unknown": "used tools",
           "subagent": "subagent steps",
           "hook": "ran hooks",
-          "runtime": "runtime updates",
-          "advice": "gave suggestions"
+          "runtime": "runtime updates"
         }
       },
       "trace": {

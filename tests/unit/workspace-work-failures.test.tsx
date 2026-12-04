@@ -588,19 +588,16 @@ describe("Work attachment transaction failures", () => {
       });
     });
     await screen.findByText("Recovered partial");
-    // Recovered reasoning stays in its collapsed process group, and its body in
-    // its own collapsed line, until the reader opens them.
+    // Recovered reasoning stays in its collapsed process group until the
+    // reader opens it; a reasoning-only group then shows the text directly.
     Object.defineProperty(HTMLElement.prototype, "scrollTo", {
       configurable: true,
       value: vi.fn(),
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Thought/ }));
     expect(screen.queryByText("Checking constraints")).not.toBeInTheDocument();
-    const [, thinkingLine] = screen.getAllByRole("button", {
-      name: /^Thought/,
-    });
-    fireEvent.click(thinkingLine);
+    fireEvent.click(screen.getByRole("button", { name: /^Thought/ }));
     expect(screen.getByText("Checking constraints")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Thought/ })).toHaveLength(1);
     act(() => events.emit("delta", { delta: " plus delta" }));
     await screen.findByText("Recovered partial plus delta");
     act(() => events.emit("snapshot", { text: "", done: true }));

@@ -1,6 +1,5 @@
 "use client";
 
-import { useAgentUiLabels } from "./agent-ui-labels";
 import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
@@ -14,7 +13,6 @@ import { AgentDisclosure } from "@/components/agents/agent-disclosure";
 import { ProcessStep, useStepOpen } from "@/components/agents/process-step";
 import { ThinkingShimmer } from "@/components/agents/loading-states/thinking-shimmer";
 import { MessageTyping } from "@/components/agents/message";
-import { TodoList } from "@/components/agents/todo-list";
 import { ConversationFilePreview } from "@/components/dashboard/ConversationComposer";
 import {
   AssistantMarkdown,
@@ -27,42 +25,26 @@ import { FileCategoryGlyph } from "@/components/dashboard/FilePreviewDialog";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { ConversationToolDiff } from "./ConversationToolDiff";
 import { ConversationToolOutput } from "@/components/dashboard/ConversationToolOutput";
-import {
-  SubagentActivity,
-  SubagentSourceLabel,
-  subagentSourceKey,
-} from "./agents/SubagentActivity";
+import { SubagentActivity } from "./agents/SubagentActivity";
+import { ConversationTodoLists } from "./ConversationTodoLists";
 import { HookActivity, HookActivitySchema } from "./agents/HookActivity";
 import { AdvisorSuggestionsCard } from "./agents/AdvisorSuggestionsCard";
 import {
-  ADVISOR_SUGGESTIONS_PART,
-  AdvisorSuggestionsSchema,
-} from "@/lib/agents/advisor";
-import {
   assertNever,
-  contentProcessStatus,
   describeToolStep,
   displayToolName,
   splitReasoning,
   stepActionKinds,
   type ContentBlock,
+  type ContentToolOverride,
   type ContentStep,
   type ReasoningOutline,
   type StepActionKind,
-  type ToolBlockStatus,
   type ToolStepTarget,
 } from "@/lib/conversation/content-blocks";
 import { projectContent } from "@/lib/conversation/content-projection";
 import { fileVisualMeta } from "@/lib/file-preview";
 import { cn } from "@/lib/utils";
-
-export type ContentToolOverride = {
-  status?: ToolBlockStatus;
-  input?: unknown;
-  output?: unknown;
-  errorText?: string;
-  platformFailure?: boolean;
-};
 
 type Props = {
   messageId: string;
@@ -84,12 +66,6 @@ function dataStepContent(
   t: ReturnType<typeof useTranslations<"console.work">>,
 ): ReactNode | null {
   switch (step.type) {
-    case ADVISOR_SUGGESTIONS_PART: {
-      const parsed = AdvisorSuggestionsSchema.safeParse(step.data);
-      return parsed.success ? (
-        <AdvisorSuggestionsCard advisory={parsed.data} />
-      ) : null;
-    }
     case "data-subagent-activity":
       return <SubagentActivity value={step.data} />;
     case "data-hook-activity": {
@@ -145,6 +121,7 @@ function formatPayload(value: unknown): string {
 }
 
 type ThinkingStep = Extract<ContentStep, { kind: "thinking" }>;
+type NoteStep = Extract<ContentStep, { kind: "note" }>;
 type TimelineStep =
   | { step: Exclude<ContentStep, ThinkingStep> }
   | { step: ThinkingStep; reasoning: ReasoningOutline };
@@ -169,23 +146,62 @@ function timelineSteps(steps: readonly ContentStep[]): TimelineStep[] {
   return shown.reverse();
 }
 
-/** Reasoning stands alone; consecutive tool and data steps form one group. */
+/** A tool or data row; `thought` is the finished reasoning that led to the call. */
+type GroupEntry = { step: ToolStep | DataStep; thought?: string };
+
 type ProcessItem =
   | { kind: "thinking"; step: ThinkingStep; reasoning: ReasoningOutline }
-  | { kind: "group"; id: string; steps: Array<ToolStep | DataStep> };
+  | { kind: "note"; step: NoteStep }
+  | { kind: "group"; id: string; entries: GroupEntry[] };
 
+/**
+ * Finished reasoning right before a tool call explains that call, so it opens
+ * with the tool's row instead of taking a row of its own; consecutive calls
+ * then stay one group. Live reasoning and reasoning before a reply keep a row.
+ */
 function processItems(timeline: readonly TimelineStep[]): ProcessItem[] {
   const items: ProcessItem[] = [];
-  for (const item of timeline) {
+  let thought: string | undefined;
+  timeline.forEach((item, index) => {
     if ("reasoning" in item) {
+      if (!item.step.streaming && timeline[index + 1]?.step.kind === "tool") {
+        thought = item.step.text.trim();
+        return;
+      }
       items.push({ kind: "thinking", ...item });
-      continue;
+      return;
     }
+    if (item.step.kind === "note") {
+      items.push({ kind: "note", step: item.step });
+      return;
+    }
+    const entry: GroupEntry = thought
+      ? { step: item.step, thought }
+      : { step: item.step };
+    thought = undefined;
     const last = items.at(-1);
-    if (last?.kind === "group") last.steps.push(item.step);
-    else items.push({ kind: "group", id: item.step.id, steps: [item.step] });
-  }
+    if (last?.kind === "group") last.entries.push(entry);
+    else items.push({ kind: "group", id: item.step.id, entries: [entry] });
+  });
   return items;
+}
+
+const reasoningTextClassName =
+  "min-w-0 break-words text-xs leading-relaxed text-muted-foreground [&_:not(pre)>code]:text-[0.95em] [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p+p]:mt-2 [&_strong]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5";
+const reasoningLinkSafety = { enabled: true };
+
+function ReasoningText({ text }: { text: string }) {
+  return (
+    <SafeStreamdown
+      assistant
+      mode="static"
+      components={assistantMarkdownComponents}
+      preserveSoftBreaks
+      linkSafety={reasoningLinkSafety}
+    >
+      {text}
+    </SafeStreamdown>
+  );
 }
 
 /** The newest reasoning heading stays the status while its tools run. */
@@ -219,7 +235,10 @@ function useProcessDuration(): (
   };
 }
 
-/** "查看了文件、运行了命令": the locale's list of the distinct action kinds. */
+/**
+ * "查看了文件、运行了命令": the locale's list of the distinct action kinds. MCP
+ * and unrecognized tools read the same to the user, so they share one label.
+ */
 function useActionSummary(): (kinds: readonly StepActionKind[]) => string {
   const p = useTranslations("console.work.process");
   const locale = useLocale();
@@ -227,7 +246,12 @@ function useActionSummary(): (kinds: readonly StepActionKind[]) => string {
     () => new Intl.ListFormat(locale, { type: "conjunction" }),
     [locale],
   );
-  return (kinds) => list.format(kinds.map((kind) => p(`group.${kind}`)));
+  return (kinds) =>
+    list.format(
+      [
+        ...new Set(kinds.map((kind) => (kind === "unknown" ? "call" : kind))),
+      ].map((kind) => p(`group.${kind}`)),
+    );
 }
 
 function ConversationThinkingStep({
@@ -261,22 +285,8 @@ function ConversationThinkingStep({
           )}
         </span>
       }
-      details={
-        text
-          ? () => (
-              <SafeStreamdown
-                assistant
-                mode="static"
-                components={assistantMarkdownComponents}
-                preserveSoftBreaks
-                linkSafety={{ enabled: true }}
-              >
-                {text}
-              </SafeStreamdown>
-            )
-          : undefined
-      }
-      detailsClassName="min-w-0 break-words pb-2 pl-4 pt-0.5 text-xs leading-relaxed text-muted-foreground [&_:not(pre)>code]:text-[0.95em] [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p+p]:mt-2 [&_strong]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
+      details={text ? () => <ReasoningText text={text} /> : undefined}
+      detailsClassName={cn(reasoningTextClassName, "pb-2 pl-4 pt-0.5")}
     />
   );
 }
@@ -314,7 +324,13 @@ function ToolTarget({ target }: { target: ToolStepTarget }) {
   );
 }
 
-function ConversationToolStep({ step }: { step: ToolStep }) {
+function ConversationToolStep({
+  step,
+  thought,
+}: {
+  step: ToolStep;
+  thought?: string;
+}) {
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
   const p = useTranslations("console.work.process");
@@ -379,6 +395,7 @@ function ConversationToolStep({ step }: { step: ToolStep }) {
         </span>
       }
       details={
+        thought ||
         step.input !== undefined ||
         step.output !== undefined ||
         hasPatch ||
@@ -390,6 +407,11 @@ function ConversationToolStep({ step }: { step: ToolStep }) {
                   : formatPayload(step.input);
               return (
                 <>
+                  {thought ? (
+                    <div className={reasoningTextClassName}>
+                      <ReasoningText text={thought} />
+                    </div>
+                  ) : null}
                   {payload !== undefined ? (
                     <ToolPayload
                       label={
@@ -440,29 +462,34 @@ function ConversationToolStep({ step }: { step: ToolStep }) {
 }
 
 function ConversationStepGroup({
-  steps,
+  entries,
+  headless = false,
 }: {
-  steps: ReadonlyArray<ToolStep | DataStep>;
+  entries: readonly GroupEntry[];
+  /** The process heading already summarizes a group that is all it holds. */
+  headless?: boolean;
 }) {
   const t = useTranslations("console.work");
   const summarize = useActionSummary();
   const [open, toggle] = useStepOpen(true);
-  const rows = steps.map((step) =>
+  const rows = entries.map(({ step, thought }) =>
     step.kind === "tool" ? (
-      <ConversationToolStep key={step.id} step={step} />
+      <ConversationToolStep key={step.id} step={step} thought={thought} />
     ) : (
       <div key={step.id} className="min-w-0 py-0.5 text-[13px]">
         {dataStepContent(step, t)}
       </div>
     ),
   );
-  const single = steps.length === 1;
-  const running = steps.some(
-    (step) =>
+  const single = headless || entries.length === 1;
+  const running = entries.some(
+    ({ step }) =>
       step.kind === "tool" &&
       (step.status === "running" || step.status === "awaiting"),
   );
-  const summary = single ? "" : summarize(stepActionKinds(steps));
+  const summary = single
+    ? ""
+    : summarize(stepActionKinds(entries.map(({ step }) => step)));
   // A single step needs no heading; the tree stays put when a second arrives.
   return (
     <ProcessStep
@@ -551,8 +578,11 @@ function ConversationProcessBlockView({
     ((current?.kind === "tool" &&
       (current.status === "running" || current.status === "awaiting")) ||
       (current?.kind === "thinking" && current.streaming));
-  const label =
-    current?.kind === "tool" && current.status === "awaiting"
+  // Open, the steps below already show the current activity; the heading names
+  // it only while folded, so the same line never appears twice.
+  const label = open
+    ? t("processing")
+    : current?.kind === "tool" && current.status === "awaiting"
       ? t("toolAwaiting")
       : ((working ? liveReasoningTitle(block.steps) : undefined) ??
         (currentRunning
@@ -560,37 +590,37 @@ function ConversationProcessBlockView({
             ? t("usingTool", { tool: displayToolName(current.toolName) })
             : t("thinking")
           : (activeLabel ?? t("processing"))));
+  // Finished reasoning on its own needs no nested row: the heading carries its
+  // time and opening it shows the text itself.
+  const thoughtsOnly =
+    !working &&
+    items.length > 0 &&
+    items.every((item) => item.kind === "thinking");
+  const thoughtMs = thoughtsOnly
+    ? items.reduce<number | undefined>(
+        (sum, item) =>
+          sum !== undefined &&
+          item.kind === "thinking" &&
+          item.step.durationMs !== undefined
+            ? sum + item.step.durationMs
+            : undefined,
+        0,
+      )
+    : undefined;
   const kinds = stepActionKinds(visibleTimeline.map(({ step }) => step));
+  // What was done, not how long: the reply heading carries the turn's time.
   const summary =
     block.status === "failed"
       ? t("processFailed")
       : block.status === "cancelled"
         ? t("processCancelled")
-        : block.startedAt !== undefined && block.completedAt !== undefined
-          ? p("worked", {
-              duration: formatDuration(block.completedAt - block.startedAt),
-            })
-          : kinds.length
-            ? summarize(kinds)
+        : kinds.length
+          ? summarize(kinds)
+          : thoughtMs !== undefined
+            ? p("thoughtFor", { duration: formatDuration(thoughtMs, true) })
             : block.steps.every((step) => step.kind === "thinking")
               ? t("thought")
               : t("processed");
-  // Advisor-only messages are visible records, not a collapsed execution summary.
-  if (
-    block.steps.every(
-      (step) => step.kind === "data" && step.type === ADVISOR_SUGGESTIONS_PART,
-    )
-  ) {
-    return (
-      <div className="space-y-3">
-        {block.steps.map((step) =>
-          step.kind === "data" ? (
-            <div key={step.id}>{dataStepContent(step, t)}</div>
-          ) : null,
-        )}
-      </div>
-    );
-  }
   if (!working && visibleTimeline.length === 0) {
     if (block.status === "failed" && suppressEmptyProcessFailure) {
       return null;
@@ -640,19 +670,47 @@ function ConversationProcessBlockView({
           </>
         }
         details={() =>
-          items.map((item) =>
-            item.kind === "thinking" ? (
-              <ConversationThinkingStep
-                key={item.step.id}
-                step={item.step}
-                reasoning={item.reasoning}
-              />
-            ) : (
-              <ConversationStepGroup key={item.id} steps={item.steps} />
-            ),
-          )
+          items.map((item) => {
+            switch (item.kind) {
+              case "thinking":
+                return thoughtsOnly ? (
+                  <div key={item.step.id} className={reasoningTextClassName}>
+                    <ReasoningText text={item.step.text.trim()} />
+                  </div>
+                ) : (
+                  <ConversationThinkingStep
+                    key={item.step.id}
+                    step={item.step}
+                    reasoning={item.reasoning}
+                  />
+                );
+              case "note":
+                return (
+                  <div
+                    key={item.step.id}
+                    className="min-w-0 break-words py-1 text-[13px] text-muted-foreground"
+                  >
+                    <ReasoningText text={item.step.text} />
+                  </div>
+                );
+              case "group":
+                return (
+                  <ConversationStepGroup
+                    key={item.id}
+                    entries={item.entries}
+                    headless={items.length === 1}
+                  />
+                );
+              default:
+                return assertNever(item);
+            }
+          })
         }
-        detailsClassName="min-w-0 pb-1 pl-1 pt-0.5"
+        detailsClassName={
+          thoughtsOnly
+            ? "min-w-0 space-y-2 pb-1 pl-4 pt-0.5"
+            : "min-w-0 pb-1 pl-1 pt-0.5"
+        }
       />
     </div>
   );
@@ -740,67 +798,9 @@ function ConversationTodoBlockView({
 }: {
   block: Extract<ContentBlock, { kind: "todo-list" }>;
 }) {
-  const t = useTranslations("console.work.nativeUi");
-  const agentUi = useAgentUiLabels();
-  const groups = [
-    ...new Map(
-      block.todos.map((todo) => {
-        const phase = todo.phase ?? "";
-        return [
-          JSON.stringify([subagentSourceKey(todo.source), phase]),
-          { phase, source: todo.source },
-        ] as const;
-      }),
-    ).entries(),
-  ];
   return (
     <div data-ui="conversation-todo-list" className="space-y-2">
-      {groups.map(([key, { phase, source }]) => (
-        <TodoList
-          key={key}
-          defaultOpen
-          collapseOnComplete={false}
-          labels={agentUi.todoList}
-          title={
-            source ? (
-              <>
-                <SubagentSourceLabel source={source} /> · {phase || t("todos")}
-              </>
-            ) : (
-              phase || t("todos")
-            )
-          }
-          items={block.todos
-            .filter(
-              (todo) =>
-                subagentSourceKey(todo.source) === subagentSourceKey(source) &&
-                (todo.phase ?? "") === phase,
-            )
-            .map((todo) => ({
-              id: String(todo.id),
-              title: <span title={todo.text}>{todo.text}</span>,
-              status:
-                todo.status === "in_progress"
-                  ? "in-progress"
-                  : todo.status === "abandoned"
-                    ? "cancelled"
-                    : todo.status === "completed" || (!todo.status && todo.done)
-                      ? "completed"
-                      : "pending",
-              detail:
-                todo.status || todo.blocker ? (
-                  <span className="whitespace-pre-wrap break-words">
-                    {todo.status ? t(`todoStatus.${todo.status}`) : null}
-                    {todo.blocker ? (
-                      <span className="block text-amber-700 dark:text-amber-400">
-                        {t("blocker", { reason: todo.blocker })}
-                      </span>
-                    ) : null}
-                  </span>
-                ) : undefined,
-            }))}
-        />
-      ))}
+      <ConversationTodoLists todos={block.todos} />
     </div>
   );
 }
@@ -817,37 +817,10 @@ export function ConversationContentBlocks({
 }: Props): ReactNode {
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
-  const blocks = projectContent(messageId, parts, { streaming });
-  for (const block of blocks) {
-    if (block.kind !== "process") continue;
-    block.steps = block.steps.map((step) => {
-      if (step.kind !== "tool") return step;
-      const override = toolOverride?.(step.toolCallId);
-      return override ? { ...step, ...override } : step;
-    });
-  }
-  if (extraSteps?.length) {
-    const process = blocks.findLast((block) => block.kind === "process");
-    if (process?.kind === "process") process.steps.push(...extraSteps);
-    else
-      blocks.push({
-        kind: "process",
-        id: `${messageId}:process:receipts`,
-        status: "complete",
-        steps: [...extraSteps],
-      });
-  }
-  blocks.forEach((block, index) => {
-    if (block.kind === "text") {
-      block.streaming &&= index === blocks.length - 1;
-      return;
-    }
-    if (block.kind !== "process") return;
-    block.status = contentProcessStatus(
-      block.steps,
-      streaming,
-      index === blocks.length - 1,
-    );
+  const blocks = projectContent(messageId, parts, {
+    streaming,
+    toolOverride,
+    extraSteps,
   });
   const hasContent = blocks.some(
     (block) => block.kind !== "text" || block.text.length > 0,
@@ -896,6 +869,13 @@ export function ConversationContentBlocks({
                 streaming={block.streaming}
               />
             ) : null;
+          case "advisor":
+            return (
+              <AdvisorSuggestionsCard
+                key={block.id}
+                advisory={block.advisory}
+              />
+            );
           case "process":
             return (
               <ConversationProcessBlock

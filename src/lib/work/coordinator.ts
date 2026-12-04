@@ -302,6 +302,8 @@ async function executeWork(workSessionId: string) {
   registerWorkRun(work.id, controller);
   const runStartedAt = Date.now();
   const initialSnapshot = snapshot(work.runtimeSnapshot);
+  // The session keeps its checklist across turns; a turn records it only when it changed.
+  const initialTodos = JSON.stringify(nativeUiView(work.uiProjection).todos);
   const latest = work.conversation.messages[0];
   const last = (
     latest?.role === "user"
@@ -959,7 +961,8 @@ async function executeWork(workSessionId: string) {
           })
           .catch(() => null);
         const projected = nativeUiView(currentWork?.uiProjection).todos;
-        if (projected.length) latestTodos = projected;
+        if (projected.length && JSON.stringify(projected) !== initialTodos)
+          latestTodos = projected;
       }
       try {
         await appendAssistantResult(

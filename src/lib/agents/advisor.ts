@@ -21,3 +21,15 @@ export const AdvisorSuggestionsSchema = z
   })
   .strict();
 export type AdvisorSuggestions = z.infer<typeof AdvisorSuggestionsSchema>;
+
+/** A record the advisor wrote: suggestions and no reply of the agent's own. */
+export function isAdvisorOnlyMessage(parts: readonly unknown[]): boolean {
+  let advisory = false;
+  for (const part of parts) {
+    if (!part || typeof part !== "object") return false;
+    const { type, text } = part as { type?: unknown; text?: unknown };
+    if (type === ADVISOR_SUGGESTIONS_PART) advisory = true;
+    else if (type !== "text" || text) return false;
+  }
+  return advisory;
+}

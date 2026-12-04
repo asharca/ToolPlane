@@ -52,12 +52,10 @@ import {
   ConversationMessageShell,
   conversationUserBubbleClassName,
 } from "@/components/dashboard/ConversationMessage";
-import {
-  ConversationContentBlocks,
-  type ContentToolOverride,
-} from "@/components/dashboard/ConversationContentBlocks";
+import { ConversationContentBlocks } from "@/components/dashboard/ConversationContentBlocks";
 import type {
   ContentStep,
+  ContentToolOverride,
   ToolBlockStatus,
 } from "@/lib/conversation/content-blocks";
 import {

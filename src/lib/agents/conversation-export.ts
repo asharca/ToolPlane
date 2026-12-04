@@ -22,7 +22,6 @@ import {
   type ContentStep,
 } from "@/lib/conversation/content-blocks";
 import { defineFailures, type FailureCodeOf } from "@/lib/errors/registry";
-import { ADVISOR_SUGGESTIONS_PART } from "./advisor";
 import { assistantSegments } from "./message-segments";
 import { collectSessionPluginSecretsForRedaction } from "@/lib/plugins/runtime-env";
 
@@ -165,19 +164,6 @@ function dataStepMarkdown(
         ...(typeof text === "string" && text ? [text] : []),
       ];
     }
-    case ADVISOR_SUGGESTIONS_PART: {
-      const model = value("model");
-      const suggestions = value("suggestions");
-      return [
-        `### Advisor${typeof model === "string" ? `: ${model}` : ""}`,
-        (Array.isArray(suggestions) ? suggestions : [])
-          .map(
-            (item) =>
-              `- ${field(item, "severity") ?? "info"}: ${field(item, "message") ?? ""}`,
-          )
-          .join("\n"),
-      ];
-    }
     default:
       return assertNever(step.type);
   }
@@ -192,6 +178,8 @@ function stepMarkdown(step: ContentStep): string[] {
         ...payloadMarkdown(step.input, step.output),
         ...(step.errorText ? [`Error:\n\n${fenced(step.errorText)}`] : []),
       ];
+    case "note":
+      return [step.text];
     case "data":
       return dataStepMarkdown(step);
     default:
@@ -227,6 +215,13 @@ function blockMarkdown(block: ContentBlock): string[] {
       return [
         `### Stream rule: ${block.trigger.name} — ${block.trigger.action}\n\n${block.trigger.message}`,
       ];
+    case "advisor":
+      return [
+        `### Advisor: ${block.advisory.model}`,
+        block.advisory.suggestions
+          .map((item) => `- ${item.severity}: ${item.message}`)
+          .join("\n"),
+      ];
     case "context-maintenance":
       return [
         block.data.kind === "rewind"
@@ -260,7 +255,14 @@ function markdownMessage(message: {
       : [],
   );
   content.push(...blocks.flatMap(blockMarkdown));
-  if (!blocks.some((block) => block.kind === "text" && block.text)) {
+  if (
+    !blocks.some(
+      (block) =>
+        (block.kind === "text" && block.text) ||
+        (block.kind === "process" &&
+          block.steps.some((step) => step.kind === "note")),
+    )
+  ) {
     content.push(...assistantSegments(parts).map((segment) => segment.text));
   }
   return `## ${message.role}\n\n${content.join("\n\n")}\n\n`;
