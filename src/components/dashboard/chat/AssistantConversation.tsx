@@ -483,6 +483,7 @@ export function AssistantConversation({
     [api],
   );
   const chat = useChat<AssistantUIMessage>({
+    throttle: 50,
     transport,
     messages: initialMessages,
     onData: (part) => {

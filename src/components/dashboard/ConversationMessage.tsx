@@ -2,15 +2,23 @@
 
 import {
   cloneElement,
+  createContext,
   isValidElement,
-  lazy,
-  Suspense,
+  useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { useIsCodeFenceIncomplete } from "streamdown";
+import { useReducedMotion } from "motion/react";
+import {
+  StreamdownContext,
+  type LinkSafetyConfig,
+  type MermaidOptions,
+  type PluginConfig,
+} from "streamdown";
+import { useSmoothText } from "@/lib/hooks/use-smooth-text";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { StreamingResponse } from "@/components/agents/streaming-response";
 import { CodeBlock } from "@/components/agents/code-block";
@@ -318,9 +326,66 @@ function ConversationBudgetWarningList({
   ));
 }
 
-const MermaidAssistantMarkdown = lazy(
-  () => import("./MermaidAssistantMarkdown"),
-);
+const MERMAID_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*mermaid\b/im;
+// Stable references: Streamdown memoizes its context value on these, and a new
+// object per render would re-render every block on each revealed frame.
+const assistantLinkSafety = { enabled: true } satisfies LinkSafetyConfig;
+const assistantMermaidOptions = {
+  config: { securityLevel: "strict" },
+} satisfies MermaidOptions;
+let mermaidPlugins: PluginConfig | undefined;
+let mermaidPluginsLoad: Promise<PluginConfig | undefined> | undefined;
+
+/** Loads the mermaid renderer once on demand; a failed chunk load is retried by the next request. */
+function loadMermaidPlugins() {
+  mermaidPluginsLoad ??= import("./mermaid-plugins").then(
+    (module) => (mermaidPlugins = module.mermaidPlugins),
+    () => {
+      mermaidPluginsLoad = undefined;
+      return undefined;
+    },
+  );
+  return mermaidPluginsLoad;
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Body of a fenced code block that is still open at the end of `text`, or
+ * undefined when every fence is closed (CommonMark fence rules).
+ */
+function openFenceBody(text: string): string | undefined {
+  let open: { marker: string; start: number } | undefined;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const match = FENCE.exec(line);
+    const next = offset + line.length + 1;
+    if (match) {
+      const [, marker, rest] = match;
+      if (!open) {
+        if (marker[0] !== "`" || !rest.includes("`"))
+          open = { marker, start: next };
+      } else if (
+        marker[0] === open.marker[0] &&
+        marker.length >= open.marker.length &&
+        !rest.trim()
+      )
+        open = undefined;
+    }
+    offset = next;
+  }
+  return open ? text.slice(open.start) : undefined;
+}
+
+/** The unclosed trailing code fence of the text being revealed, if any. */
+const OpenFenceContext = createContext<string | undefined>(undefined);
+
+/** Streamdown's own fence tracking needs `isAnimating`, which stays off here. */
+function useIsCodeFenceIncomplete(code: string) {
+  const body = useContext(OpenFenceContext);
+  return body !== undefined && body.trimEnd() === code.trimEnd();
+}
+
 const codeLanguages: Record<string, AgentCodeLanguage> = {
   bash: "bash",
   sh: "bash",
@@ -419,48 +484,43 @@ function AssistantCodeBlock({
   );
 }
 
-/** Route every non-mermaid fenced/indented block (including untagged fences) to CodeBlock. */
-function createAssistantPre(allowMermaid: boolean) {
-  return function AssistantMarkdownPre({ children }: { children?: ReactNode }) {
-    const isIncomplete = useIsCodeFenceIncomplete();
-    if (
-      !isValidElement<{
-        className?: string;
-        children?: ReactNode;
-      }>(children)
-    ) {
-      const text = extractCodeText(children);
-      return text ? (
-        <AssistantCodeBlock
-          code={text}
-          language=""
-          isIncomplete={isIncomplete}
-        />
-      ) : null;
-    }
-    const match = /\blanguage-([^\s]+)/.exec(children.props.className ?? "");
-    const language = match?.[1] ?? "";
-    if (allowMermaid && language.toLowerCase() === "mermaid") {
-      return cloneElement(children, {
-        "data-block": "true",
-      } as Record<string, unknown>);
-    }
-    return (
-      <AssistantCodeBlock
-        code={extractCodeText(children.props.children)}
-        language={language}
-        isIncomplete={isIncomplete}
-      />
-    );
-  };
+/**
+ * Route every fenced/indented block (including untagged fences) to CodeBlock;
+ * mermaid fences go to Streamdown's diagram renderer once it is configured.
+ */
+function AssistantMarkdownPre({ children }: { children?: ReactNode }) {
+  const { mermaid } = useContext(StreamdownContext);
+  const element = isValidElement<{
+    className?: string;
+    children?: ReactNode;
+  }>(children)
+    ? children
+    : undefined;
+  const code = extractCodeText(element ? element.props.children : children);
+  const isIncomplete = useIsCodeFenceIncomplete(code);
+  if (!element)
+    return code ? (
+      <AssistantCodeBlock code={code} language="" isIncomplete={isIncomplete} />
+    ) : null;
+  const match = /\blanguage-([^\s]+)/.exec(element.props.className ?? "");
+  const language = match?.[1] ?? "";
+  // A diagram renders only once its fence has closed.
+  if (mermaid && !isIncomplete && language.toLowerCase() === "mermaid") {
+    return cloneElement(element, {
+      "data-block": "true",
+    } as Record<string, unknown>);
+  }
+  return (
+    <AssistantCodeBlock
+      code={code}
+      language={language}
+      isIncomplete={isIncomplete}
+    />
+  );
 }
 
 export const assistantMarkdownComponents = {
-  pre: createAssistantPre(false),
-};
-
-export const mermaidAssistantMarkdownComponents = {
-  pre: createAssistantPre(true),
+  pre: AssistantMarkdownPre,
 };
 
 export function AssistantMarkdown({
@@ -470,32 +530,54 @@ export function AssistantMarkdown({
   text: string;
   streaming?: boolean;
 }) {
-  const markdown = (
-    <SafeStreamdown
-      assistant
-      mode={streaming ? "streaming" : "static"}
-      parseIncompleteMarkdown={streaming}
-      isAnimating={streaming}
-      components={assistantMarkdownComponents}
-      preserveSoftBreaks
-      linkSafety={{ enabled: true }}
-    >
-      {text}
-    </SafeStreamdown>
-  );
+  const shown = useSmoothText(text, streaming);
+  // Stay in streaming mode until the paced text has caught up, so the block
+  // tree is not rebuilt as static markdown while characters are still arriving.
+  const revealing = streaming || shown !== text;
+  const reduce = useReducedMotion() ?? false;
+  // Detect on the full text so the renderer is ready before the fence is shown;
+  // plugins switch on the same Streamdown instance, so prose never remounts.
+  const hasMermaid = MERMAID_FENCE.test(text);
+  const [loadedMermaid, setLoadedMermaid] = useState(mermaidPlugins);
+  const mermaid = hasMermaid ? loadedMermaid : undefined;
+  useEffect(() => {
+    if (!hasMermaid || loadedMermaid) return;
+    let active = true;
+    void loadMermaidPlugins().then((plugins) => {
+      if (active && plugins) setLoadedMermaid(plugins);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasMermaid, loadedMermaid]);
   return (
     <StreamingResponse
-      status={streaming ? "streaming" : "complete"}
+      status={revealing ? "streaming" : "complete"}
       showActions={false}
       className="w-full text-sm leading-[1.7] [&_p]:leading-[1.7]"
     >
-      {/^[ \t]*(`{3,}|~{3,})[ \t]*mermaid\b/im.test(text) ? (
-        <Suspense fallback={markdown}>
-          <MermaidAssistantMarkdown text={text} streaming={streaming} />
-        </Suspense>
-      ) : (
-        markdown
-      )}
+      <OpenFenceContext value={revealing ? openFenceBody(shown) : undefined}>
+        {/* Streamdown commits streamed blocks in a transition unless `animated`
+            is set; paced text changes every frame, which kept interrupting that
+            transition so nothing showed until pacing paused. `animated` makes
+            it commit synchronously, and with `isAnimating` off its own
+            animation plugin stays out: the fade-in is `fadeInText`. */}
+        <SafeStreamdown
+          assistant
+          fadeInText={revealing && !reduce}
+          mode={revealing ? "streaming" : "static"}
+          parseIncompleteMarkdown={revealing}
+          animated
+          isAnimating={false}
+          components={assistantMarkdownComponents}
+          plugins={mermaid}
+          mermaid={mermaid ? assistantMermaidOptions : undefined}
+          preserveSoftBreaks
+          linkSafety={assistantLinkSafety}
+        >
+          {shown}
+        </SafeStreamdown>
+      </OpenFenceContext>
     </StreamingResponse>
   );
 }

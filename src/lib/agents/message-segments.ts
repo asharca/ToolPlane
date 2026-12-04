@@ -8,6 +8,7 @@ import {
 } from "@/lib/agents/context-maintenance";
 import {
   TODO_LIST_PART,
+  type ProcessTiming,
   type TodoBlockItem,
 } from "@/lib/conversation/content-blocks";
 
@@ -29,6 +30,7 @@ export type AgentUIData = {
   "agent-timeline": AgentTurnTimeline;
   "todo-list": { todos: TodoBlockItem[] };
   "advisor-suggestions": AdvisorSuggestions;
+  "process-timing": ProcessTiming;
   "subagent-activity": {
     type: "reasoning" | "tool";
     status: "running" | "completed" | "failed";

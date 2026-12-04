@@ -9,6 +9,7 @@ import {
 } from "@/lib/agents/stream-rules";
 import { agentTimelineDisplayParts } from "@/lib/agents/turn-timeline";
 import {
+  PROCESS_TIMING_PART,
   TODO_LIST_PART,
   assertNever,
   contentProcessStatus,
@@ -19,6 +20,7 @@ import {
   workToolName,
   type ContentBlock,
   type ContentStep,
+  type ProcessTiming,
   type TodoBlockItem,
   type ToolBlockStatus,
 } from "./content-blocks";
@@ -46,6 +48,77 @@ function toolStatus(state: unknown, streaming: boolean): ToolBlockStatus {
     default:
       return streaming ? "running" : "cancelled";
   }
+}
+
+function timestamp(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+/** The recorded wall-clock span of a step; absent fields stay absent. */
+function stepTimes(part: Part): { startedAt?: number; completedAt?: number } {
+  const startedAt = timestamp(part.startedAt);
+  const completedAt = timestamp(part.completedAt);
+  return {
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(completedAt === undefined ? {} : { completedAt }),
+  };
+}
+
+function processTiming(value: unknown): ProcessTiming | null {
+  if (!value || typeof value !== "object") return null;
+  const data = value as Record<string, unknown>;
+  const startedAt = timestamp(data.startedAt);
+  if (startedAt === undefined) return null;
+  const completedAt = timestamp(data.completedAt);
+  return completedAt !== undefined && completedAt >= startedAt
+    ? { startedAt, completedAt }
+    : { startedAt };
+}
+
+type ProcessBlock = Extract<ContentBlock, { kind: "process" }>;
+
+/**
+ * The segment's own timing when recorded; otherwise the earliest step start to
+ * the latest step completion. Never a sum of step durations.
+ */
+function processSpan(
+  block: ProcessBlock,
+  timings: readonly ProcessTiming[] | undefined,
+): void {
+  let startedAt: number | undefined;
+  let completedAt: number | undefined;
+  if (timings?.length) {
+    let open = false;
+    for (const timing of timings) {
+      startedAt = Math.min(startedAt ?? timing.startedAt, timing.startedAt);
+      if (timing.completedAt === undefined) open = true;
+      else
+        completedAt = Math.max(
+          completedAt ?? timing.completedAt,
+          timing.completedAt,
+        );
+    }
+    if (open) completedAt = undefined;
+  } else {
+    for (const step of block.steps) {
+      if (step.kind === "data") continue;
+      if (step.startedAt !== undefined)
+        startedAt = Math.min(startedAt ?? step.startedAt, step.startedAt);
+      if (step.completedAt !== undefined)
+        completedAt = Math.max(
+          completedAt ?? step.completedAt,
+          step.completedAt,
+        );
+    }
+  }
+  if (startedAt !== undefined) block.startedAt = startedAt;
+  if (
+    completedAt !== undefined &&
+    (startedAt === undefined || completedAt >= startedAt)
+  )
+    block.completedAt = completedAt;
 }
 
 /** Work's own records: persisted Work parts, live activities, timeline steps. */
@@ -132,16 +205,24 @@ export function projectContent(
   const ruleTriggerIds = new Set<string>();
   const maintenance: ContentBlock[] = [];
   let explicitTodos: TodoBlockItem[] | null = null;
+  const timings = new Map<ProcessBlock, ProcessTiming[]>();
+  // A segment's timing precedes its first step; it never forms a block itself.
+  let pendingTiming: ProcessTiming | null = null;
   const appendStep = (step: ContentStep, partIndex: number) => {
     const previous = bodyBlocks.at(-1);
-    if (previous?.kind === "process") previous.steps.push(step);
-    else
-      bodyBlocks.push({
-        kind: "process",
-        id: `${messageId}:process:${partIndex}`,
-        status: "complete",
-        steps: [step],
-      });
+    if (previous?.kind === "process") {
+      previous.steps.push(step);
+      return;
+    }
+    const block: ProcessBlock = {
+      kind: "process",
+      id: `${messageId}:process:${partIndex}`,
+      status: "complete",
+      steps: [step],
+    };
+    bodyBlocks.push(block);
+    if (pendingTiming) timings.set(block, [pendingTiming]);
+    pendingTiming = null;
   };
 
   parts.forEach((part, partIndex) => {
@@ -173,8 +254,17 @@ export function projectContent(
         });
       return;
     }
+    if (part.type === PROCESS_TIMING_PART) {
+      const timing = processTiming(part.data);
+      if (!timing) return;
+      const previous = bodyBlocks.at(-1);
+      if (previous?.kind !== "process") pendingTiming = timing;
+      else timings.set(previous, [...(timings.get(previous) ?? []), timing]);
+      return;
+    }
     if (part.type === "text") {
       // Empty text slots still delimit process groups and retain their identity.
+      pendingTiming = null;
       bodyBlocks.push({
         kind: "text",
         id,
@@ -199,6 +289,7 @@ export function projectContent(
           text: typeof part.text === "string" ? part.text : "",
           streaming: live,
           ...(durationMs === undefined ? {} : { durationMs }),
+          ...stepTimes(part),
         },
         partIndex,
       );
@@ -237,6 +328,7 @@ export function projectContent(
             typeof part.durationMs === "number" ? part.durationMs : undefined,
           errorText:
             typeof part.errorText === "string" ? part.errorText : undefined,
+          ...stepTimes(part),
         },
         partIndex,
       );
@@ -289,6 +381,8 @@ export function projectContent(
       });
     }
   });
+  for (const block of bodyBlocks)
+    if (block.kind === "process") processSpan(block, timings.get(block));
   const allSteps = bodyBlocks.flatMap((block) =>
     block.kind === "process" ? block.steps : [],
   );

@@ -13,6 +13,7 @@ import {
 } from "@/lib/runtime/ownership-state";
 import { logSystemEvent } from "@/lib/observability/system";
 import { defineFailures } from "@/lib/errors/registry";
+import { PROCESS_TIMING_PART } from "@/lib/conversation/content-blocks";
 import { CHAT_TURN_STALE_AFTER_MS } from "./admission";
 import { completeChatTurn, finishChatTurn } from "./history";
 import {
@@ -137,6 +138,24 @@ export async function appendChatRunEvent(
         part.state = "output-error";
         part.errorText = payload.errorText;
       }
+      await tx.chatMessage.update({
+        where: { id: message.id },
+        data: { parts: json(parts) },
+      });
+    } else if (payload.type === PROCESS_TIMING_PART) {
+      // The segment's end rewrites the timing announced at its start in place.
+      const message = await tx.chatMessage.findUniqueOrThrow({
+        where: { id: scope.assistantMessageId },
+      });
+      const parts = Array.isArray(message.parts)
+        ? (message.parts as Array<Record<string, unknown>>)
+        : [];
+      const part = parts.find(
+        (item) => item.type === payload.type && item.id === payload.id,
+      );
+      if (part) part.data = payload.data;
+      else
+        parts.push({ type: payload.type, id: payload.id, data: payload.data });
       await tx.chatMessage.update({
         where: { id: message.id },
         data: { parts: json(parts) },

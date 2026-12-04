@@ -797,3 +797,12 @@
 - **下次怎么验证**：在运行中的浏览器点击侧栏“反馈”或报错条“反馈此问题”，拖拽框选局部区域并确认，检查反馈表单中预览图像与原页面局部 UI 排版一致，且点击“重新选择位置”可在原快照上重新裁剪。
 - **约束层（结构＋检查）**：[`error-capture.ts`](src/lib/feedback/error-capture.ts)、[`FeedbackScreenshotCapture.tsx`](src/components/dashboard/FeedbackScreenshotCapture.tsx)、[`FeedbackClient.tsx`](src/components/dashboard/FeedbackClient.tsx)；单元回归见 [`feedback-capture.test.ts`](tests/unit/feedback-capture.test.ts)。
 - **确认日期**：2026-11-27（用户反馈）。
+
+### TP-L076：逐帧追加的正文不能交给 Streamdown 的 transition 提交，要在真实浏览器里逐帧测 DOM 增长
+
+**规则**：正文按帧平滑输出时，Streamdown 必须同步提交块。它在 `mode="streaming"` 下默认用 transition 提交块，每帧的更新和每次增量引发的整段转写重渲染都会打断这个 transition，结果文字停住，直到输出暂停才整段跳出。判断是否平滑，要在真实浏览器里逐帧记录正文 DOM 的长度，并同时记录 SSE 增量到达的时间；单测里 hook 返回值逐帧增长，不代表页面真的在逐帧变化。
+
+- **错误与原因（2026-12-03）**：`useSmoothText` 的单元探针显示 210 字在约 18 帧内均匀放出，但真实 Work 页面每次都整段跳出约 200 字。逐帧记录发现：hook 每帧都在调用 `setShown`，Streamdown 的块却一直停在旧内容。改用 `startTransition` 提交后问题更严重：生产构建中 SSE 每约 80ms 到一次增量，正文 DOM 却从 2 字直接跳到 587 字。后来改为传 `animated` 让 Streamdown 走同步路径，同时 `isAnimating={false}`，不启用它自带的动画插件（它会在每次渲染时把已显示字符的动画时长改成 0）。之后生产构建中同一类回合的 DOM 共变化 108 次，每次中位 6 字、最多 15 字。此外，块已经不是最后一个、`streaming` 变为 false 之后仍可能继续增长，平滑开关因此必须一旦开启就保持开启。
+- **下次怎么验证**：在生产构建上，用 rAF 记录最后一条消息内各个 `[aria-live]` 区域的文本长度变化，同时包装 `EventSource` 记录增量到达时间。正文的增长步长应明显小于增量的突发量，并在增量到达后的几百毫秒内跟上。开发模式下整段转写每次重渲染约 150–300ms，用它衡量流畅度会失真。
+- **约束层（结构）**：[`ConversationMessage.tsx`](src/components/dashboard/ConversationMessage.tsx) 的 `AssistantMarkdown` 是唯一的流式 Streamdown 入口，同步提交的原因写在它的注释里；未闭合代码块的状态由同文件的 `OpenFenceContext` 提供。[`use-smooth-text.ts`](src/lib/hooks/use-smooth-text.ts) 中 `paced` 一旦开启就不再关闭。
+- **确认日期**：2026-12-03。

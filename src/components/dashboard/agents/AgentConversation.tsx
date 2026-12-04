@@ -303,6 +303,7 @@ export function AgentConversation({
     };
   }, [agentId, apiPath, includeConversationIdInBody, serverManaged]);
   const chat = useChat<AgentUIMessage>({
+    throttle: 50,
     transport,
     resume: serverManaged,
     messages: initialMessages,
