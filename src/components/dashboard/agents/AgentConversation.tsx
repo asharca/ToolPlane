@@ -53,6 +53,7 @@ import { LiveOutputView } from "@/components/dashboard/work/LiveOutputView";
 import { ConversationContentBlocks } from "@/components/dashboard/ConversationContentBlocks";
 import { WorkTurnTrace } from "@/components/dashboard/work/WorkTurnTrace";
 import { formatContentDuration } from "@/lib/conversation/content-blocks";
+import { replyText } from "@/lib/conversation/content-projection";
 import {
   AGENT_TURN_TIMELINE_PART,
   parseAgentTurnTimeline,
@@ -212,9 +213,14 @@ const AgentConversationMessage = memo(function AgentConversationMessage({
       : null;
   const advisorOnly = isAdvisorOnlyMessage(sourceMessage.parts);
   const streaming = message.role === "assistant" && !advisorOnly && live;
-  const text = message.parts
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("\n");
+  const text =
+    message.role !== "assistant"
+      ? message.parts
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("\n")
+      : streaming
+        ? ""
+        : replyText(message.parts);
   const actionVisibility = last ? "" : hoverActionClassName;
   const branchActions =
     branch && onBranchChange ? (

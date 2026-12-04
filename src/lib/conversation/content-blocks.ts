@@ -104,6 +104,13 @@ export function parseTodoBlockItems(value: unknown): TodoBlockItem[] | null {
   return items;
 }
 
+/** A `todo` tool call; the turn's checklist block shows what it changed. */
+export function isTodoStep(
+  step: ContentStep,
+): step is Extract<ContentStep, { kind: "tool" }> {
+  return step.kind === "tool" && displayToolName(step.toolName) === "todo";
+}
+
 /**
  * Fallback reconstruction from in-turn `todo` tool calls when an execution ran
  * without a separate `data-todo-list` snapshot (e.g. JSON mode or in-flight `plan`).
@@ -129,8 +136,7 @@ export function extractTodoItemsFromSteps(
       : null;
   };
   for (const step of steps) {
-    if (step.kind !== "tool" || displayToolName(step.toolName) !== "todo")
-      continue;
+    if (!isTodoStep(step)) continue;
     const outputObj = parseObj(step.output);
     const details =
       outputObj && typeof outputObj.details === "object" && outputObj.details
@@ -809,6 +815,57 @@ export function describeToolStep(step: {
     ...((kind === "edit" || kind === "write") && step.patch
       ? patchLineCounts(step.patch)
       : {}),
+  };
+}
+
+const COMMAND_KEYS = ["command", "cmd"] as const;
+/** Input fields a read or list row already shows as its target. */
+const LOCATION_KEYS: ReadonlySet<string> = new Set([
+  "path",
+  "file_path",
+  "filePath",
+  "offset",
+  "limit",
+]);
+
+export type ToolInputView =
+  | { kind: "hidden" }
+  | { kind: "command"; command: string; rest?: Record<string, unknown> }
+  | { kind: "payload" };
+
+/**
+ * What a tool's details show of its input: nothing the row line already
+ * says (a read's path), a command as the shell would show it, else the input.
+ */
+export function toolInputView(toolName: string, input: unknown): ToolInputView {
+  if (input === undefined) return { kind: "hidden" };
+  const record = inputRecord(input);
+  if (!record) return { kind: "payload" };
+  const keys = Object.keys(record);
+  if (!keys.length) return { kind: "hidden" };
+  const kind = toolActionKind(toolName);
+  if (
+    (kind === "read" || kind === "list") &&
+    stringField(record, "path", "file_path", "filePath") &&
+    keys.every((key) => LOCATION_KEYS.has(key))
+  )
+    return { kind: "hidden" };
+  const commandKey =
+    kind === "run"
+      ? COMMAND_KEYS.find((key) => stringField(record, key))
+      : undefined;
+  if (!commandKey) return { kind: "payload" };
+  const {
+    [commandKey]: command,
+    description: _description,
+    summary: _summary,
+    title: _title,
+    ...rest
+  } = record;
+  return {
+    kind: "command",
+    command: command as string,
+    ...(Object.keys(rest).length ? { rest } : {}),
   };
 }
 

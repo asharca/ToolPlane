@@ -78,7 +78,10 @@ import {
   formatContentDuration as formatWorkDuration,
   type TodoBlockItem,
 } from "@/lib/conversation/content-blocks";
-import { liveTurnParts } from "@/lib/conversation/content-projection";
+import {
+  liveTurnParts,
+  replyText,
+} from "@/lib/conversation/content-projection";
 import { WorkTurnTrace } from "./WorkTurnTrace";
 import type {
   WorkActivity,
@@ -417,6 +420,11 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
       : isStreamingMessage
         ? rawText
         : rawText.trim();
+  // The reply as shown: remarks folded into its process stay out.
+  const copyText =
+    message.role === "assistant" && !isStreamingMessage
+      ? replyText(contentParts) || text
+      : "";
   // Tool errors are results the model handles; only the runtime outcome fails a turn.
   const processFailed = message.parts.some(
     (part) => part.type === "work-runtime" && part.status === "failed",
@@ -675,9 +683,9 @@ const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
       !advisorOnly &&
       !(attachTurnErrorHere && emptyFailedReply) ? (
         <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
-          {text ? (
+          {copyText ? (
             <CopyButton
-              text={text}
+              text={copyText}
               label={common("copy")}
               iconOnly
               className={messageActionClassName}

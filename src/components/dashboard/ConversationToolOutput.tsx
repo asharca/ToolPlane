@@ -15,6 +15,17 @@ function formatPayload(value: unknown): string {
     : (JSON.stringify(value, null, 2) ?? "");
 }
 
+/** A text result that is itself a JSON object or array, for pretty-printing. */
+function jsonText(text: string): object | undefined {
+  if (!/^\s*[[{]/.test(text)) return;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === "object" ? value : undefined;
+  } catch {
+    return;
+  }
+}
+
 /** Only bounded, inline JPEG/PNG bytes become image sources, never tool-provided URLs. */
 function imageSource(part: Record<string, unknown>): string | undefined {
   const { data, mimeType } = part;
@@ -62,7 +73,6 @@ function keyedParts(parts: OutputPart[]): (OutputPart & { id: string })[] {
 function outputView(value: unknown): {
   parts: (OutputPart & { id: string })[];
   copyText: string;
-  metadata?: string;
 } {
   let parsed = value;
   if (typeof value === "string") {
@@ -81,9 +91,10 @@ function outputView(value: unknown): {
     Array.isArray(record.content) &&
     record.content.some((part) => part?.type === "image")
   ) {
-    const { content, ...metadata } = record;
+    // Like text results, the envelope's other fields restate the content.
     const parts: OutputPart[] = [];
-    const copyContent = (content as unknown[]).map((part) => {
+    const texts: string[] = [];
+    const copyContent = record.content.map((part: unknown) => {
       if (part && typeof part === "object" && !Array.isArray(part)) {
         const item = part as Record<string, unknown>;
         if (item.type === "image") {
@@ -97,6 +108,7 @@ function outputView(value: unknown): {
         }
         if (item.type === "text" && typeof item.text === "string") {
           parts.push({ kind: "text", text: item.text });
+          texts.push(item.text);
           return item;
         }
       }
@@ -105,16 +117,14 @@ function outputView(value: unknown): {
     });
     return {
       parts: keyedParts(parts),
-      copyText: formatPayload({ content: copyContent, ...metadata }),
-      metadata: Object.keys(metadata).length
-        ? formatPayload(metadata)
-        : undefined,
+      copyText: texts.join("\n") || formatPayload({ content: copyContent }),
     };
   }
   const plain = toolOutputText(parsed);
-  const text = plain ?? formatPayload(parsed);
+  const json = plain === undefined ? parsed : jsonText(plain);
+  const text = json === undefined ? (plain ?? "") : formatPayload(json);
   return {
-    parts: keyedParts([{ kind: plain === undefined ? "json" : "text", text }]),
+    parts: keyedParts([{ kind: json === undefined ? "text" : "json", text }]),
     copyText: text,
   };
 }
@@ -205,9 +215,6 @@ export function ConversationToolOutput({
           </ToolPayload>
         ),
       )}
-      {view.metadata !== undefined ? (
-        <ToolPayload language="json">{view.metadata}</ToolPayload>
-      ) : null}
     </div>
   );
 }

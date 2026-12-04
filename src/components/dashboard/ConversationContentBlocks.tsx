@@ -35,6 +35,7 @@ import {
   displayToolName,
   splitReasoning,
   stepActionKinds,
+  toolInputView,
   type ContentBlock,
   type ContentToolOverride,
   type ContentStep,
@@ -146,43 +147,92 @@ function timelineSteps(steps: readonly ContentStep[]): TimelineStep[] {
   return shown.reverse();
 }
 
-/** A tool or data row; `thought` is the finished reasoning that led to the call. */
-type GroupEntry = { step: ToolStep | DataStep; thought?: string };
+/**
+ * A tool or data row; `thought` is the finished reasoning that led to the
+ * call and `followUp` the brief reasoning on its result.
+ */
+type GroupEntry = {
+  step: ToolStep | DataStep;
+  thought?: string;
+  followUp?: string;
+};
 
 type ProcessItem =
   | { kind: "thinking"; step: ThinkingStep; reasoning: ReasoningOutline }
   | { kind: "note"; step: NoteStep }
   | { kind: "group"; id: string; entries: GroupEntry[] };
 
+/** Longer reasoning after a tool weighs more than that one result; it keeps a row. */
+const BRIEF_THOUGHT_LENGTH = 200;
+
+type ThinkingItem = Extract<ProcessItem, { kind: "thinking" }>;
+
+/** Back-to-back finished reasoning reads as one thought. */
+function joinThoughts(thoughts: readonly ThinkingItem[]): ThinkingItem {
+  if (thoughts.length === 1) return thoughts[0];
+  const text = thoughts.map(({ step }) => step.text.trim()).join("\n\n");
+  let durationMs: number | undefined = 0;
+  for (const { step } of thoughts)
+    durationMs =
+      durationMs === undefined || step.durationMs === undefined
+        ? undefined
+        : durationMs + step.durationMs;
+  const step: ThinkingStep = {
+    kind: "thinking",
+    id: thoughts[0].step.id,
+    text,
+    streaming: false,
+    ...(durationMs === undefined ? {} : { durationMs }),
+  };
+  return { kind: "thinking", step, reasoning: splitReasoning(text) };
+}
+
 /**
  * Finished reasoning right before a tool call explains that call, so it opens
  * with the tool's row instead of taking a row of its own; consecutive calls
- * then stay one group. Live reasoning and reasoning before a reply keep a row.
+ * then stay one group. Brief finished reasoning right after a call reads its
+ * result and closes that row. Live and longer reasoning keep a row.
  */
 function processItems(timeline: readonly TimelineStep[]): ProcessItem[] {
   const items: ProcessItem[] = [];
-  let thought: string | undefined;
-  timeline.forEach((item, index) => {
-    if ("reasoning" in item) {
-      if (!item.step.streaming && timeline[index + 1]?.step.kind === "tool") {
-        thought = item.step.text.trim();
-        return;
-      }
-      items.push({ kind: "thinking", ...item });
+  let pending: ThinkingItem[] = [];
+  const settle = () => {
+    if (!pending.length) return;
+    const thought = joinThoughts(pending);
+    pending = [];
+    const text = thought.step.text.trim();
+    const last = items.at(-1);
+    const entry = last?.kind === "group" ? last.entries.at(-1) : undefined;
+    if (entry?.step.kind === "tool" && text.length <= BRIEF_THOUGHT_LENGTH) {
+      entry.followUp = entry.followUp ? `${entry.followUp}\n\n${text}` : text;
       return;
+    }
+    items.push(thought);
+  };
+  for (const item of timeline) {
+    if ("reasoning" in item) {
+      if (item.step.streaming) {
+        settle();
+        items.push({ kind: "thinking", ...item });
+      } else pending.push({ kind: "thinking", ...item });
+      continue;
     }
     if (item.step.kind === "note") {
+      settle();
       items.push({ kind: "note", step: item.step });
-      return;
+      continue;
     }
-    const entry: GroupEntry = thought
-      ? { step: item.step, thought }
-      : { step: item.step };
-    thought = undefined;
+    let entry: GroupEntry = { step: item.step };
+    if (item.step.kind === "tool" && pending.length) {
+      const thought = joinThoughts(pending).step.text.trim();
+      entry = { step: item.step, thought };
+      pending = [];
+    } else settle();
     const last = items.at(-1);
     if (last?.kind === "group") last.entries.push(entry);
     else items.push({ kind: "group", id: item.step.id, entries: [entry] });
-  });
+  }
+  settle();
   return items;
 }
 
@@ -327,9 +377,11 @@ function ToolTarget({ target }: { target: ToolStepTarget }) {
 function ConversationToolStep({
   step,
   thought,
+  followUp,
 }: {
   step: ToolStep;
   thought?: string;
+  followUp?: string;
 }) {
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
@@ -347,6 +399,10 @@ function ConversationToolStep({
     [toolName, input, patch],
   );
   const { kind, target, added, removed } = description;
+  const inputView = useMemo(
+    () => toolInputView(toolName, input),
+    [toolName, input],
+  );
   const running = step.status === "running" || step.status === "awaiting";
   const hasPatch = typeof patch === "string" && patch.length > 0;
   const action =
@@ -396,15 +452,18 @@ function ConversationToolStep({
       }
       details={
         thought ||
-        step.input !== undefined ||
+        followUp ||
+        inputView.kind !== "hidden" ||
         step.output !== undefined ||
         hasPatch ||
         step.errorText
           ? () => {
               const payload =
-                step.input === undefined
-                  ? undefined
-                  : formatPayload(step.input);
+                inputView.kind === "command"
+                  ? inputView.command
+                  : inputView.kind === "payload"
+                    ? formatPayload(step.input)
+                    : undefined;
               return (
                 <>
                   {thought ? (
@@ -424,9 +483,14 @@ function ConversationToolStep({
                           />
                         </span>
                       }
-                      language="json"
+                      language={inputView.kind === "command" ? "bash" : "json"}
                     >
                       {payload}
+                    </ToolPayload>
+                  ) : null}
+                  {inputView.kind === "command" && inputView.rest ? (
+                    <ToolPayload language="json">
+                      {formatPayload(inputView.rest)}
                     </ToolPayload>
                   ) : null}
                   {patch ? (
@@ -451,6 +515,11 @@ function ConversationToolStep({
                       {step.errorText}
                     </p>
                   ) : null}
+                  {followUp ? (
+                    <div className={reasoningTextClassName}>
+                      <ReasoningText text={followUp} />
+                    </div>
+                  ) : null}
                 </>
               );
             }
@@ -472,9 +541,14 @@ function ConversationStepGroup({
   const t = useTranslations("console.work");
   const summarize = useActionSummary();
   const [open, toggle] = useStepOpen(true);
-  const rows = entries.map(({ step, thought }) =>
+  const rows = entries.map(({ step, thought, followUp }) =>
     step.kind === "tool" ? (
-      <ConversationToolStep key={step.id} step={step} thought={thought} />
+      <ConversationToolStep
+        key={step.id}
+        step={step}
+        thought={thought}
+        followUp={followUp}
+      />
     ) : (
       <div key={step.id} className="min-w-0 py-0.5 text-[13px]">
         {dataStepContent(step, t)}
@@ -596,6 +670,17 @@ function ConversationProcessBlockView({
     !working &&
     items.length > 0 &&
     items.every((item) => item.kind === "thinking");
+  // One group needs no heading of its own under the process heading, and a
+  // finished stretch that is one tool call is simply that call's row.
+  const groups = items.filter(
+    (item): item is Extract<ProcessItem, { kind: "group" }> =>
+      item.kind === "group",
+  );
+  const lone =
+    block.status === "complete" &&
+    items.length === 1 &&
+    groups[0]?.entries.length === 1 &&
+    groups[0].entries[0].step.kind === "tool";
   const thoughtMs = thoughtsOnly
     ? items.reduce<number | undefined>(
         (sum, item) =>
@@ -660,14 +745,16 @@ function ConversationProcessBlockView({
         onToggle={toggle}
         tone={block.status === "failed" && !working ? "failed" : "muted"}
         label={
-          <>
-            {block.status === "failed" && !working ? (
-              <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
-            ) : null}
-            <span className="min-w-0 truncate first-letter:uppercase">
-              {working ? <ThinkingShimmer>{label}</ThinkingShimmer> : summary}
-            </span>
-          </>
+          lone ? undefined : (
+            <>
+              {block.status === "failed" && !working ? (
+                <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : null}
+              <span className="min-w-0 truncate first-letter:uppercase">
+                {working ? <ThinkingShimmer>{label}</ThinkingShimmer> : summary}
+              </span>
+            </>
+          )
         }
         details={() =>
           items.map((item) => {
@@ -698,7 +785,7 @@ function ConversationProcessBlockView({
                   <ConversationStepGroup
                     key={item.id}
                     entries={item.entries}
-                    headless={items.length === 1}
+                    headless={groups.length === 1}
                   />
                 );
               default:
