@@ -37,6 +37,7 @@ import {
   readRuntimeRecord,
   registryDiffersFromRuntime,
   registryFromLocalEntry,
+  orphanedRegistries,
   safeId,
   store,
   updateDetachedRuntime,
@@ -801,4 +802,42 @@ export async function shutdownOwnedProcesses(): Promise<void> {
       // entry.stopping suppresses exit-handler DB updates. Preserve desired state for restart.
     }),
   );
+}
+
+/**
+ * Startup only: stop children a killed server left behind, so their
+ * deployments launch again instead of deferring to an unreachable process.
+ * A failed stop leaves only that deployment blocked.
+ */
+export async function reapOrphanedProcesses(): Promise<void> {
+  assertRuntimeOwner();
+  const orphans = orphanedRegistries();
+  if (!orphans.length) return;
+  const results = await Promise.allSettled(
+    orphans.map((entry) =>
+      enqueueLifecycle(entry.deploymentId, async () => {
+        if (localLiveEntry(entry.deploymentId)) return;
+        await terminateRegisteredProcess(entry.pid, false);
+        deleteRegistry(entry.deploymentId, entry.pid);
+        updateDetachedRuntime(entry.deploymentId, {
+          status: "stopped",
+          phase: "stopped",
+        });
+      }),
+    ),
+  );
+  results.forEach((result, index) => {
+    if (result.status === "rejected")
+      logSystemEvent("runtime.orphan.stop_failed", {
+        domain: "runtime",
+        deploymentId: orphans[index].deploymentId,
+        error: result.reason,
+      });
+  });
+  logSystemEvent("runtime.orphans.stopped", {
+    domain: "runtime",
+    attributes: {
+      stopped: results.filter((result) => result.status === "fulfilled").length,
+    },
+  });
 }

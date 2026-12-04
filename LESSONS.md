@@ -140,6 +140,15 @@
 - **约束层（结构）**：[`src/lib/conversation/a2a-parts.ts`](src/lib/conversation/a2a-parts.ts) 中 `a2aDeliverableParts` 先执行 `a2aWireContentParts` 文件解析，再处理文本与 JSON 数据。
 - **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
 
+### TP-L077：服务端被杀后遗留的 MCP 子进程会让后续每次启动都绕开它，失败原因要查到底再判“无关”
+
+**规则**：supervisor 注册表里活着的条目会被当成“另一个 worker 正在负责”，新实例不再自己启动。所以条目必须记录启动它的服务端 PID（`ownerPid`），启动恢复时先清理父进程已不是登记服务端的子进程，再按数据库状态重建连接。回合在准备阶段失败时，要把失败复现到具体错误，不能凭“发生在我改的代码之前”判定与改动无关。
+
+- **错误与原因（2026-12-04）**：上一轮验收里 Assistant 回合两次在准备阶段约 65ms 失败，日志只有泛化的 `CHAT_RUN_FAILED`，当时判定与改动无关、没有继续查。用一次性脚本按回合的准备步骤逐个调用，`buildChatToolSet` 抛出 `MCP_CONNECTION_UNAVAILABLE`。原因是 DeepWiki 远程 MCP 有一个 11 月 10 日遗留的 `mcp-http-bridge.mjs`，父进程退出后被 PID 1 收养，注册表里仍是 `running`。`launchProcess` 因此每次都直接返回，本进程没有本地条目，`liveMcpRuntimeSnapshot` 为空。凡是授权了该 MCP 的 Assistant 都无法执行，直到有人手动结束这个进程。
+- **下次怎么验证**：`tests/unit/supervisor-readiness.test.ts` 用真实 procfs 父子关系断言：父进程不是登记服务端的子进程会被停止并移除注册表，仍由登记服务端作为父进程的条目会保留。接管或重启服务端后，真实跑一次带远程 MCP 授权的 Assistant 回合。
+- **约束层（结构＋检查）**：[`registry.ts`](src/lib/process/supervisor/registry.ts) 的 `ownerPid` 与 `orphanedRegistries`，[`supervisor.ts`](src/lib/process/supervisor.ts) 的 `reapOrphanedProcesses`，在 [`instrumentation.node.ts`](src/instrumentation.node.ts) 的启动恢复中先于 `reconcileDeployments` 执行。
+- **确认日期**：2026-12-04。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文

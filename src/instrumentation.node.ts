@@ -196,11 +196,14 @@ async function registerNodeOwned() {
       "@/lib/sandboxes/connector-broker"
     );
     await ensureConnectorBroker();
-    const { ensureSandboxNetwork } = await import("@/lib/process/supervisor");
+    const { ensureSandboxNetwork, reapOrphanedProcesses } = await import(
+      "@/lib/process/supervisor"
+    );
     await ensureSandboxNetwork();
     await reconcileDeploymentConfigHelpers();
     await reconcileSandboxCopies();
     await reconcileVms();
+    await reapOrphanedProcesses();
     const { reconcileDeployments } = await import("@/lib/process/reconcile");
     const n = await reconcileDeployments();
     if (n > 0)

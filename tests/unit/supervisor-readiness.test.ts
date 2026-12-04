@@ -2095,6 +2095,45 @@ describe("supervisor readiness races", () => {
     );
   });
 
+  it.runIf(existsSync("/proc/self/stat"))(
+    "stops a registered child its server no longer parents and keeps one it still does",
+    async () => {
+      mkdirSync(registryDir, { recursive: true });
+      const register = (deploymentId: string, pid: number, ownerPid: number) =>
+        writeFileSync(
+          path.join(registryDir, `${deploymentId}.json`),
+          JSON.stringify({
+            deploymentId,
+            name: deploymentId,
+            pid,
+            ownerPid,
+            status: "running",
+            port: 4321,
+            updatedAt: new Date().toISOString(),
+          }),
+        );
+      // Real procfs parentage: this worker is parented by process.ppid, which is
+      // not parented by the recorded owner of the second entry.
+      register("still-owned", process.pid, process.ppid);
+      register("orphaned", process.ppid, 2_147_483_000);
+      const stopped = new Set<number>();
+      vi.mocked(process.kill).mockImplementation((pid, signal) => {
+        if (stopped.has(pid))
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        if (signal === "SIGTERM") stopped.add(pid);
+        return true;
+      });
+
+      const reaped = supervisor.reapOrphanedProcesses();
+      await vi.advanceTimersByTimeAsync(100);
+      await reaped;
+
+      expect([...stopped]).toEqual([process.ppid]);
+      expect(existsSync(path.join(registryDir, "orphaned.json"))).toBe(false);
+      expect(existsSync(path.join(registryDir, "still-owned.json"))).toBe(true);
+    },
+  );
+
   it("recovers stale launch locks with invalid owners and refuses a live owner's lock", async () => {
     mkdirSync(registryDir, { recursive: true });
     const child = createChild();

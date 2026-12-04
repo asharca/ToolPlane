@@ -52,6 +52,8 @@ export type RegistryEntry = {
   deploymentId: string;
   name: string;
   pid: number;
+  /** The server process that spawned `pid`; absent on entries written before it was recorded. */
+  ownerPid?: number;
   port: number | null;
   status: string;
   updatedAt: string;
@@ -372,6 +374,7 @@ function syncRuntimeRegistry(entry: Entry): void {
     deploymentId: entry.runtime.deploymentId,
     name: entry.name,
     pid: entry.pid,
+    ownerPid: process.pid,
     port: entry.port,
     status: entry.status,
     updatedAt: new Date().toISOString(),
@@ -432,6 +435,49 @@ export function pidAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+/** The parent PID from procfs; null where procfs is unavailable or the process is gone. */
+function parentPid(pid: number): number | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // `comm` may contain spaces and parentheses; `state ppid …` follow the last ")".
+    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    return Number.isInteger(ppid) ? ppid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A registered child that outlived the server which spawned it. Nothing can
+ * reach it (its secrets lived in that server), yet its live entry makes every
+ * later launch defer to it. A reparented child no longer has its owner as
+ * parent, which also survives the owner's PID being reused.
+ */
+function registryOrphaned(entry: RegistryEntry): boolean {
+  const parent = parentPid(entry.pid);
+  if (entry.ownerPid === undefined) return parent === 1;
+  return parent === null
+    ? !pidAlive(entry.ownerPid)
+    : parent !== entry.ownerPid;
+}
+
+export function orphanedRegistries(): RegistryEntry[] {
+  return [...readRegistryFiles()].flatMap((file) => {
+    if (!file.endsWith(".json") || file.endsWith(".runtime.json")) return [];
+    let deploymentId: unknown;
+    try {
+      ({ deploymentId } = JSON.parse(
+        readFileSync(path.join(REGISTRY_DIR, file), "utf8"),
+      ) as Partial<RegistryEntry>);
+    } catch {
+      return [];
+    }
+    if (typeof deploymentId !== "string") return [];
+    const entry = readRegistry(deploymentId);
+    return entry && registryOrphaned(entry) ? [entry] : [];
+  });
 }
 
 export function childTerminated(child: ChildProcess): boolean {
