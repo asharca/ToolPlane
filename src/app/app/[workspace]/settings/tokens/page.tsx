@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
-import { ACCOUNT_SETTINGS_HREF } from "@/lib/workspace/navigation";
 
-// Keep old bookmarks working; personal tokens do not belong to a workspace.
-export default function TokensPage() {
-  redirect(ACCOUNT_SETTINGS_HREF);
+// Keep old bookmarks working; personal tokens live in account settings.
+export default async function TokensPage({
+  params,
+}: {
+  params: Promise<{ workspace: string }>;
+}) {
+  const { workspace } = await params;
+  redirect(
+    `/app/${encodeURIComponent(workspace)}/settings/account?section=tokens`,
+  );
 }
