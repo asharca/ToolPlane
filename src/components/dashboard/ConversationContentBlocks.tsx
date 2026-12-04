@@ -1,32 +1,29 @@
 "use client";
 
 import { useAgentUiLabels } from "./agent-ui-labels";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
-  Bot,
-  Brain,
   ChevronDown,
   FileText,
+  Folder,
   Undo2,
-  Wrench,
-  Zap,
 } from "lucide-react";
-import { useFormatter, useTranslations } from "next-intl";
+import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { AgentDisclosure } from "@/components/agents/agent-disclosure";
+import { ProcessStep, useStepOpen } from "@/components/agents/process-step";
 import { ThinkingShimmer } from "@/components/agents/loading-states/thinking-shimmer";
 import { MessageTyping } from "@/components/agents/message";
 import { TodoList } from "@/components/agents/todo-list";
-import { ToolResult } from "@/components/agents/tool-result";
 import { ConversationFilePreview } from "@/components/dashboard/ConversationComposer";
 import {
   AssistantMarkdown,
   assistantMarkdownComponents,
   StreamRuleNotice,
   ToolPayload,
-  toolResultUnboundedHeight,
 } from "@/components/dashboard/ConversationMessage";
 import { CopyButton } from "@/components/dashboard/CopyButton";
+import { FileCategoryGlyph } from "@/components/dashboard/FilePreviewDialog";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { ConversationToolDiff } from "./ConversationToolDiff";
 import { ConversationToolOutput } from "@/components/dashboard/ConversationToolOutput";
@@ -44,16 +41,19 @@ import {
 import {
   assertNever,
   contentProcessStatus,
+  describeToolStep,
   displayToolName,
   splitReasoning,
-  formatContentDuration,
-  toolInputSummary,
+  stepActionKinds,
   type ContentBlock,
   type ContentStep,
   type ReasoningOutline,
+  type StepActionKind,
   type ToolBlockStatus,
+  type ToolStepTarget,
 } from "@/lib/conversation/content-blocks";
 import { projectContent } from "@/lib/conversation/content-projection";
+import { fileVisualMeta } from "@/lib/file-preview";
 import { cn } from "@/lib/utils";
 
 export type ContentToolOverride = {
@@ -144,8 +144,6 @@ function formatPayload(value: unknown): string {
   }
 }
 
-export { toolInputSummary };
-
 type ThinkingStep = Extract<ContentStep, { kind: "thinking" }>;
 type TimelineStep =
   | { step: Exclude<ContentStep, ThinkingStep> }
@@ -171,6 +169,25 @@ function timelineSteps(steps: readonly ContentStep[]): TimelineStep[] {
   return shown.reverse();
 }
 
+/** Reasoning stands alone; consecutive tool and data steps form one group. */
+type ProcessItem =
+  | { kind: "thinking"; step: ThinkingStep; reasoning: ReasoningOutline }
+  | { kind: "group"; id: string; steps: Array<ToolStep | DataStep> };
+
+function processItems(timeline: readonly TimelineStep[]): ProcessItem[] {
+  const items: ProcessItem[] = [];
+  for (const item of timeline) {
+    if ("reasoning" in item) {
+      items.push({ kind: "thinking", ...item });
+      continue;
+    }
+    const last = items.at(-1);
+    if (last?.kind === "group") last.steps.push(item.step);
+    else items.push({ kind: "group", id: item.step.id, steps: [item.step] });
+  }
+  return items;
+}
+
 /** The newest reasoning heading stays the status while its tools run. */
 function liveReasoningTitle(steps: readonly ContentStep[]): string | undefined {
   for (let index = steps.length - 1; index >= 0; index--) {
@@ -183,176 +200,327 @@ function liveReasoningTitle(steps: readonly ContentStep[]): string | undefined {
   return;
 }
 
+/** "43 秒" / "3 分钟"; `precise` keeps one decimal below ten seconds. */
+function useProcessDuration(): (
+  durationMs: number,
+  precise?: boolean,
+) => string {
+  const p = useTranslations("console.work.process");
+  return (durationMs, precise = false) => {
+    const seconds = Math.max(0, durationMs) / 1_000;
+    if (precise && seconds < 9.95)
+      return p("seconds", {
+        count: Math.max(0.1, Math.round(seconds * 10) / 10),
+      });
+    const whole = Math.max(1, Math.round(seconds));
+    return whole < 60
+      ? p("seconds", { count: whole })
+      : p("minutes", { count: Math.round(whole / 60) });
+  };
+}
+
+/** "查看了文件、运行了命令": the locale's list of the distinct action kinds. */
+function useActionSummary(): (kinds: readonly StepActionKind[]) => string {
+  const p = useTranslations("console.work.process");
+  const locale = useLocale();
+  const list = useMemo(
+    () => new Intl.ListFormat(locale, { type: "conjunction" }),
+    [locale],
+  );
+  return (kinds) => list.format(kinds.map((kind) => p(`group.${kind}`)));
+}
+
 function ConversationThinkingStep({
-  reasoning: { title, body },
-  streaming,
-  durationMs,
+  step,
+  reasoning,
 }: {
+  step: ThinkingStep;
   reasoning: ReasoningOutline;
-  streaming: boolean;
-  durationMs?: number;
 }) {
   const t = useTranslations("console.work");
-  const [expanded, setExpanded] = useState(false);
-  const duration = formatContentDuration(durationMs);
-  const durationLabel = duration ? (
-    <span className="shrink-0 font-normal tabular-nums opacity-70">
-      {duration}
-    </span>
-  ) : null;
-  if (!body)
-    return (
-      <div className="flex items-baseline gap-2 py-1 text-xs font-medium leading-relaxed text-muted-foreground">
-        <span className="min-w-0">{title}</span>
-        {durationLabel}
-      </div>
-    );
-  const heading =
-    title ??
-    (expanded || duration ? t(streaming ? "thinking" : "thought") : undefined);
-  const previewText = body
-    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1");
+  const p = useTranslations("console.work.process");
+  const formatDuration = useProcessDuration();
+  const [open, toggle] = useStepOpen(false);
+  const text = step.text.trim();
   return (
-    <div className="min-w-0 text-xs leading-relaxed text-muted-foreground">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-        className="group flex w-full items-start justify-between gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="min-w-0 flex-1">
-          {heading ? (
-            <span className="flex items-baseline gap-2 font-medium">
-              <span className="min-w-0">{heading}</span>
-              {durationLabel}
-            </span>
-          ) : null}
-          {expanded ? null : (
-            <span className="line-clamp-2 whitespace-pre-wrap break-words">
-              {previewText}
-            </span>
+    <ProcessStep
+      open={open}
+      onToggle={toggle}
+      label={
+        <span className="min-w-0 truncate">
+          {step.streaming ? (
+            <ThinkingShimmer className="font-normal">
+              {reasoning.latestTitle ?? t("thinking")}
+            </ThinkingShimmer>
+          ) : step.durationMs !== undefined ? (
+            p("thoughtFor", {
+              duration: formatDuration(step.durationMs, true),
+            })
+          ) : (
+            t("thought")
           )}
         </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            "mt-0.5 size-3.5 shrink-0 opacity-70 transition-transform group-hover:opacity-100 motion-reduce:transition-none",
-            expanded && "rotate-180",
-          )}
+      }
+      details={
+        text
+          ? () => (
+              <SafeStreamdown
+                assistant
+                mode="static"
+                components={assistantMarkdownComponents}
+                preserveSoftBreaks
+                linkSafety={{ enabled: true }}
+              >
+                {text}
+              </SafeStreamdown>
+            )
+          : undefined
+      }
+      detailsClassName="min-w-0 break-words pb-2 pl-4 pt-0.5 text-xs leading-relaxed text-muted-foreground [&_:not(pre)>code]:text-[0.95em] [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p+p]:mt-2 [&_strong]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
+    />
+  );
+}
+
+function ToolTarget({ target }: { target: ToolStepTarget }) {
+  if (target.type === "text")
+    return (
+      <span
+        title={target.text}
+        className={cn(
+          "min-w-0 truncate",
+          target.code && "font-mono text-[12px]",
+        )}
+      >
+        {target.text}
+      </span>
+    );
+  return (
+    <span title={target.path} className="flex min-w-0 items-center gap-1">
+      {target.directory ? (
+        <Folder aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : (
+        <FileCategoryGlyph
+          category={fileVisualMeta(target.name).category}
+          className="size-3.5 shrink-0"
         />
-      </button>
-      {expanded ? (
-        <div className="min-w-0 break-words pb-1 [&_:not(pre)>code]:text-[0.95em] [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p+p]:mt-2 [&_strong]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
-          <SafeStreamdown
-            assistant
-            mode="static"
-            components={assistantMarkdownComponents}
-            preserveSoftBreaks
-            linkSafety={{ enabled: true }}
-          >
-            {body}
-          </SafeStreamdown>
-        </div>
+      )}
+      <span className="min-w-0 truncate">{target.name}</span>
+      {target.lines ? (
+        <span className="shrink-0 tabular-nums opacity-70">
+          #{target.lines}
+        </span>
       ) : null}
-    </div>
+    </span>
   );
 }
 
 function ConversationToolStep({ step }: { step: ToolStep }) {
-  const agentUi = useAgentUiLabels();
   const t = useTranslations("console.agents");
   const work = useTranslations("console.work");
+  const p = useTranslations("console.work.process");
   const common = useTranslations("common");
-  // Only the reader opens or closes a step; status changes never resize the transcript.
   // Model-visible tool errors are ordinary results, so only approvals and
-  // platform-level failures start open.
-  const [open, setOpen] = useState(
+  // platform-level failures start open; a reader's toggle always wins.
+  const [open, toggle] = useStepOpen(
     step.status === "awaiting" ||
       (step.status === "failed" && step.platformFailure === true),
   );
-  const hasPatch = typeof step.patch === "string" && step.patch.length > 0;
-  // Collapsed steps skip payload formatting and code highlighting entirely.
-  const input =
-    !open || step.input === undefined ? undefined : formatPayload(step.input);
+  const { toolName, input, patch } = step;
+  const description = useMemo(
+    () => describeToolStep({ toolName, input, patch }),
+    [toolName, input, patch],
+  );
+  const { kind, target, added, removed } = description;
+  const running = step.status === "running" || step.status === "awaiting";
+  const hasPatch = typeof patch === "string" && patch.length > 0;
+  const action =
+    kind === "unknown"
+      ? running
+        ? work("usingTool", { tool: description.name })
+        : description.name
+      : p(running ? `running.${kind}` : `done.${kind}`);
   return (
-    // ToolResult is controlled without onOpenChange, so its status-driven
-    // opens are ignored; only a click on its own header button toggles.
-    <div
-      onClickCapture={(event) => {
-        const trigger = (event.target as Element).closest("button");
-        if (trigger?.parentElement?.parentElement === event.currentTarget)
-          setOpen((value) => !value);
-      }}
-    >
-      <ToolResult
-        tool={toolInputSummary(step.input)}
-        title={displayToolName(step.toolName)}
-        icon={<Wrench className="size-4" />}
-        status={
-          step.status === "succeeded"
-            ? "success"
-            : step.status === "failed"
-              ? "error"
-              : step.status === "cancelled"
-                ? "cancelled"
-                : "running"
-        }
-        meta={
-          formatContentDuration(step.durationMs) ??
-          (step.status === "awaiting" ? work("toolAwaiting") : undefined)
-        }
-        open={open}
-        collapseOnComplete={false}
-        maxHeight={toolResultUnboundedHeight}
-        labels={agentUi.toolResult}
-      >
-        {open ? (
-          <div className="space-y-3">
-            {input !== undefined ? (
-              <ToolPayload
-                label={
-                  <span className="flex items-center justify-between gap-2">
-                    <span>{t("toolInput")}</span>
-                    <CopyButton text={input} label={common("copy")} iconOnly />
-                  </span>
-                }
-                language="json"
-              >
-                {input}
-              </ToolPayload>
-            ) : null}
-            {step.patch ? (
-              <ConversationToolDiff
-                patch={step.patch}
-                truncated={step.truncated}
-                firstChangedLine={step.firstChangedLine}
-              />
-            ) : null}
-            {step.output !== undefined &&
-            (!hasPatch || step.status === "failed") ? (
-              <ConversationToolOutput
-                value={step.output}
-                label={t("toolOutput")}
-              />
-            ) : null}
-            {step.errorText ? (
-              <p
-                role="alert"
-                className="whitespace-pre-wrap text-sm text-destructive"
-              >
-                {step.errorText}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-      </ToolResult>
-    </div>
+    <ProcessStep
+      open={open}
+      onToggle={toggle}
+      tone={step.status === "failed" ? "failed" : "muted"}
+      label={
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(kind === "unknown" ? "min-w-0 truncate" : "shrink-0")}
+          >
+            {running ? (
+              <ThinkingShimmer className="font-normal">
+                {action}
+              </ThinkingShimmer>
+            ) : (
+              action
+            )}
+          </span>
+          {target ? <ToolTarget target={target} /> : null}
+          {added !== undefined && removed !== undefined ? (
+            <span className="shrink-0 tabular-nums">
+              <span className="text-emerald-600 dark:text-emerald-400">
+                +{added}
+              </span>{" "}
+              <span className="text-rose-600 dark:text-rose-400">
+                −{removed}
+              </span>
+            </span>
+          ) : null}
+          {step.status === "awaiting" || step.status === "cancelled" ? (
+            <span className="shrink-0 opacity-70">
+              ·{" "}
+              {work(
+                step.status === "awaiting" ? "toolAwaiting" : "toolCancelled",
+              )}
+            </span>
+          ) : null}
+        </span>
+      }
+      details={
+        step.input !== undefined ||
+        step.output !== undefined ||
+        hasPatch ||
+        step.errorText
+          ? () => {
+              const payload =
+                step.input === undefined
+                  ? undefined
+                  : formatPayload(step.input);
+              return (
+                <>
+                  {payload !== undefined ? (
+                    <ToolPayload
+                      label={
+                        <span className="flex items-center justify-between gap-2">
+                          <span>{t("toolInput")}</span>
+                          <CopyButton
+                            text={payload}
+                            label={common("copy")}
+                            iconOnly
+                          />
+                        </span>
+                      }
+                      language="json"
+                    >
+                      {payload}
+                    </ToolPayload>
+                  ) : null}
+                  {patch ? (
+                    <ConversationToolDiff
+                      patch={patch}
+                      truncated={step.truncated}
+                      firstChangedLine={step.firstChangedLine}
+                    />
+                  ) : null}
+                  {step.output !== undefined &&
+                  (!hasPatch || step.status === "failed") ? (
+                    <ConversationToolOutput
+                      value={step.output}
+                      label={t("toolOutput")}
+                    />
+                  ) : null}
+                  {step.errorText ? (
+                    <p
+                      role="alert"
+                      className="whitespace-pre-wrap text-sm text-destructive"
+                    >
+                      {step.errorText}
+                    </p>
+                  ) : null}
+                </>
+              );
+            }
+          : undefined
+      }
+      detailsClassName="min-w-0 space-y-3 pb-2 pl-4 pt-1"
+    />
   );
 }
 
-function ConversationProcessBlock({
+function ConversationStepGroup({
+  steps,
+}: {
+  steps: ReadonlyArray<ToolStep | DataStep>;
+}) {
+  const t = useTranslations("console.work");
+  const summarize = useActionSummary();
+  const [open, toggle] = useStepOpen(true);
+  const rows = steps.map((step) =>
+    step.kind === "tool" ? (
+      <ConversationToolStep key={step.id} step={step} />
+    ) : (
+      <div key={step.id} className="min-w-0 py-0.5 text-[13px]">
+        {dataStepContent(step, t)}
+      </div>
+    ),
+  );
+  const single = steps.length === 1;
+  const running = steps.some(
+    (step) =>
+      step.kind === "tool" &&
+      (step.status === "running" || step.status === "awaiting"),
+  );
+  const summary = single ? "" : summarize(stepActionKinds(steps));
+  // A single step needs no heading; the tree stays put when a second arrives.
+  return (
+    <ProcessStep
+      open={open}
+      onToggle={toggle}
+      label={
+        single ? undefined : (
+          <span className="min-w-0 truncate first-letter:uppercase">
+            {running ? (
+              <ThinkingShimmer className="font-normal">
+                {summary}
+              </ThinkingShimmer>
+            ) : (
+              summary
+            )}
+          </span>
+        )
+      }
+      details={() => rows}
+      detailsClassName={single ? "min-w-0" : "min-w-0 pl-4"}
+    />
+  );
+}
+
+function shallowEqual(a: object, b: object): boolean {
+  const aKeys = Object.keys(a);
+  return (
+    aKeys.length === Object.keys(b).length &&
+    aKeys.every(
+      (key) =>
+        (a as Record<string, unknown>)[key] ===
+        (b as Record<string, unknown>)[key],
+    )
+  );
+}
+
+/**
+ * Streaming re-projects the whole message on every increment, so settled
+ * blocks arrive as new objects with the same content. Their motion layout and
+ * presence children measure the DOM on each render; skip them unless a field
+ * or step changed. Step payloads keep their references from the stored parts.
+ */
+const ConversationProcessBlock = memo(
+  ConversationProcessBlockView,
+  (prev, next) =>
+    prev.activeLabel === next.activeLabel &&
+    prev.suppressEmptyProcessFailure === next.suppressEmptyProcessFailure &&
+    shallowEqual(
+      { ...prev.block, steps: undefined },
+      { ...next.block, steps: undefined },
+    ) &&
+    prev.block.steps.length === next.block.steps.length &&
+    prev.block.steps.every((step, index) =>
+      shallowEqual(step, next.block.steps[index]),
+    ),
+);
+
+function ConversationProcessBlockView({
   block,
   activeLabel,
   suppressEmptyProcessFailure = false,
@@ -362,7 +530,9 @@ function ConversationProcessBlock({
   suppressEmptyProcessFailure?: boolean;
 }) {
   const t = useTranslations("console.work");
-  const id = useId();
+  const p = useTranslations("console.work.process");
+  const formatDuration = useProcessDuration();
+  const summarize = useActionSummary();
   const working = block.status === "working";
   const visibleTimeline = useMemo(
     () =>
@@ -371,13 +541,10 @@ function ConversationProcessBlock({
       ),
     [block.steps, t],
   );
-  const [open, setOpen] = useState(
-    (block.status === "failed" || block.status === "cancelled") &&
-      visibleTimeline.length > 0,
-  );
-  // Steps mount on first open and then keep their own disclosure state.
-  const [visited, setVisited] = useState(open);
-  const toolCount = block.steps.filter((step) => step.kind === "tool").length;
+  const items = useMemo(() => processItems(visibleTimeline), [visibleTimeline]);
+  // Running, awaiting, failed and stopped work stays open; finished work folds
+  // away. Once the reader toggles it, status changes no longer move it.
+  const [open, toggle] = useStepOpen(block.status !== "complete");
   const current = block.steps.at(-1);
   const currentRunning =
     working &&
@@ -393,16 +560,21 @@ function ConversationProcessBlock({
             ? t("usingTool", { tool: displayToolName(current.toolName) })
             : t("thinking")
           : (activeLabel ?? t("processing"))));
+  const kinds = stepActionKinds(visibleTimeline.map(({ step }) => step));
   const summary =
     block.status === "failed"
       ? t("processFailed")
       : block.status === "cancelled"
         ? t("processCancelled")
-        : toolCount
-          ? t("toolsUsed", { count: toolCount })
-          : block.steps.every((step) => step.kind === "thinking")
-            ? t("thought")
-            : t("processed");
+        : block.startedAt !== undefined && block.completedAt !== undefined
+          ? p("worked", {
+              duration: formatDuration(block.completedAt - block.startedAt),
+            })
+          : kinds.length
+            ? summarize(kinds)
+            : block.steps.every((step) => step.kind === "thinking")
+              ? t("thought")
+              : t("processed");
   // Advisor-only messages are visible records, not a collapsed execution summary.
   if (
     block.steps.every(
@@ -439,7 +611,7 @@ function ConversationProcessBlock({
       <div
         data-ui="conversation-process"
         data-state={block.status}
-        className="text-xs text-muted-foreground"
+        className="text-xs text-muted-foreground first-letter:uppercase"
       >
         {summary}
       </div>
@@ -452,92 +624,36 @@ function ConversationProcessBlock({
       aria-busy={working}
       className="w-full min-w-0"
     >
-      <button
-        id={`${id}-trigger`}
-        type="button"
-        aria-expanded={open}
-        aria-controls={`${id}-content`}
-        onClick={() => {
-          setOpen((value) => !value);
-          setVisited(true);
-        }}
-        className={cn(
-          "group flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg text-left text-sm font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-border",
-          block.status === "failed"
-            ? "text-destructive/90 hover:text-destructive"
-            : "text-muted-foreground hover:text-foreground",
-        )}
-      >
-        {block.status === "failed" && !working ? (
-          <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
-        ) : null}
-        <span className="min-w-0 truncate">
-          {working ? <ThinkingShimmer>{label}</ThinkingShimmer> : summary}
-        </span>
-        {visibleTimeline.length > 1 && (working || !toolCount) ? (
-          <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground/70">
-            ({visibleTimeline.length})
-          </span>
-        ) : null}
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            "size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
-            open && "rotate-180",
-          )}
-        />
-      </button>
-      <AgentDisclosure
-        id={`${id}-content`}
-        role="region"
-        aria-labelledby={`${id}-trigger`}
+      <ProcessStep
+        size="header"
         open={open}
-      >
-        {visited ? (
-          <ul className="m-0! list-none! space-y-1 p-0! py-2!">
-            {visibleTimeline.map((item) => {
-              const { step } = item;
-              const content =
-                step.kind === "data" ? dataStepContent(step, t) : undefined;
-              if (step.kind === "data" && content == null) return null;
-              return (
-                <li
-                  key={step.id}
-                  className="relative ml-2 min-w-0 list-none! border-l border-border/60 pb-2 pl-4 last:pb-0"
-                >
-                  {step.kind === "tool" ? (
-                    <ConversationToolStep step={step} />
-                  ) : (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="absolute -left-2 top-1.5 grid size-4 place-items-center bg-background text-muted-foreground"
-                      >
-                        {step.kind === "thinking" ? (
-                          <Brain className="size-3.5" />
-                        ) : step.type === "data-subagent-activity" ? (
-                          <Bot className="size-3.5" />
-                        ) : (
-                          <Zap className="size-3.5" />
-                        )}
-                      </span>
-                      {"reasoning" in item ? (
-                        <ConversationThinkingStep
-                          reasoning={item.reasoning}
-                          streaming={item.step.streaming}
-                          durationMs={item.step.durationMs}
-                        />
-                      ) : (
-                        content
-                      )}
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-      </AgentDisclosure>
+        onToggle={toggle}
+        tone={block.status === "failed" && !working ? "failed" : "muted"}
+        label={
+          <>
+            {block.status === "failed" && !working ? (
+              <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+            ) : null}
+            <span className="min-w-0 truncate first-letter:uppercase">
+              {working ? <ThinkingShimmer>{label}</ThinkingShimmer> : summary}
+            </span>
+          </>
+        }
+        details={() =>
+          items.map((item) =>
+            item.kind === "thinking" ? (
+              <ConversationThinkingStep
+                key={item.step.id}
+                step={item.step}
+                reasoning={item.reasoning}
+              />
+            ) : (
+              <ConversationStepGroup key={item.id} steps={item.steps} />
+            ),
+          )
+        }
+        detailsClassName="min-w-0 pb-1 pl-1 pt-0.5"
+      />
     </div>
   );
 }
@@ -612,7 +728,14 @@ function ContextMaintenanceBlock({
   );
 }
 
-function ConversationTodoBlock({
+const ConversationTodoBlock = memo(
+  ConversationTodoBlockView,
+  (prev, next) =>
+    prev.block.id === next.block.id &&
+    JSON.stringify(prev.block.todos) === JSON.stringify(next.block.todos),
+);
+
+function ConversationTodoBlockView({
   block,
 }: {
   block: Extract<ContentBlock, { kind: "todo-list" }>;
@@ -730,13 +853,18 @@ export function ConversationContentBlocks({
     (block) => block.kind !== "text" || block.text.length > 0,
   );
   if (!hasContent && streaming)
-    return (
+    return activeLabel ? (
+      // Stages such as sandbox preparation can take a while; name them.
       <div role="status" className="py-1 text-sm text-muted-foreground">
-        {activeLabel ? (
-          <ThinkingShimmer>{activeLabel}</ThinkingShimmer>
-        ) : (
-          <MessageTyping label={work("generatingReply")} />
-        )}
+        <ThinkingShimmer>{activeLabel}</ThinkingShimmer>
+      </div>
+    ) : (
+      <div
+        role="status"
+        aria-label={work("generatingReply")}
+        className="py-1 text-muted-foreground"
+      >
+        <MessageTyping label={work("generatingReply")} />
       </div>
     );
   const nonFileBlocks = blocks.filter((block) => block.kind !== "file");

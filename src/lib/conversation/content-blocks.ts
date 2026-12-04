@@ -4,6 +4,15 @@ import { ADVISOR_SUGGESTIONS_PART } from "@/lib/agents/advisor";
 
 export const TODO_LIST_PART = "data-todo-list" as const;
 
+/**
+ * Wall-clock span of one process segment (the reasoning and tool steps between
+ * two reply texts). Emitted where the segment begins and updated in place by
+ * `id` when it ends; never rendered on its own.
+ */
+export const PROCESS_TIMING_PART = "data-process-timing" as const;
+
+export type ProcessTiming = { startedAt: number; completedAt?: number };
+
 export type TodoBlockStatus =
   | "pending"
   | "in_progress"
@@ -274,6 +283,8 @@ export type ContentStep =
       text: string;
       streaming: boolean;
       durationMs?: number;
+      startedAt?: number;
+      completedAt?: number;
     }
   | {
       kind: "tool";
@@ -288,6 +299,8 @@ export type ContentStep =
       firstChangedLine?: number;
       errorText?: string;
       durationMs?: number;
+      startedAt?: number;
+      completedAt?: number;
       /** Failed outside the model's view (e.g. a confirmed execution receipt). */
       platformFailure?: boolean;
     }
@@ -309,6 +322,9 @@ export type ContentBlock =
       id: string;
       status: "working" | "complete" | "failed" | "cancelled";
       steps: ContentStep[];
+      /** Wall-clock span: its `data-process-timing`, else its steps' timestamps. */
+      startedAt?: number;
+      completedAt?: number;
     }
   | {
       kind: "file";
@@ -374,7 +390,10 @@ export function contentProcessStatus(
 }
 
 export function displayToolName(name: string): string {
-  return name.replace(/^(?:mcp__)?tp_\d+_[A-Za-z0-9_-]+__/, "");
+  return name.replace(
+    /^(?:(?:mcp__)?tp_\d+_[A-Za-z0-9_-]+__|mcp__s\d+_t\d+__)/,
+    "",
+  );
 }
 
 /** A Work tool record's label: the MCP server and its own tool name when known. */
@@ -545,4 +564,281 @@ export function toolInputSummary(value: unknown): string | undefined {
   return typeof text === "string"
     ? summaryText(text, key !== undefined && PATH_KEYS.has(key))
     : undefined;
+}
+
+export type ToolActionKind =
+  | "read"
+  | "list"
+  | "search"
+  | "edit"
+  | "write"
+  | "run"
+  | "browse"
+  | "delegate"
+  | "todo"
+  | "call"
+  | "unknown";
+
+/** Pi native and optional, desktop, sandbox and platform tool names. */
+const TOOL_ACTIONS: Readonly<Record<string, ToolActionKind>> = {
+  read: "read",
+  read_file: "read",
+  ls: "list",
+  list_dir: "list",
+  grep: "search",
+  find: "search",
+  glob: "search",
+  web_search: "search",
+  memory_recall: "search",
+  edit: "edit",
+  write: "write",
+  write_file: "write",
+  bash: "run",
+  shell_exec: "run",
+  process_exec: "run",
+  eval: "run",
+  browser: "browse",
+  web_fetch: "browse",
+  task: "delegate",
+  todo: "todo",
+};
+
+/** Pi MCP aliases, ToolPlane MCP aliases and Work's "server · tool" labels. */
+const MCP_TOOL = /^(?:mcp__|tp_\d+_)| · /;
+
+export function toolActionKind(toolName: string): ToolActionKind {
+  if (MCP_TOOL.test(toolName)) return "call";
+  return Object.hasOwn(TOOL_ACTIONS, toolName)
+    ? TOOL_ACTIONS[toolName]
+    : "unknown";
+}
+
+export type ToolStepTarget =
+  | {
+      type: "file";
+      /** Workspace-relative where the session root is known. */
+      path: string;
+      name: string;
+      /** `L1-34` for a read window. */
+      lines?: string;
+      directory?: boolean;
+    }
+  | { type: "text"; text: string; code?: boolean };
+
+export type ToolStepDescription = {
+  kind: ToolActionKind;
+  /** Display name for MCP calls and unknown tools. */
+  name: string;
+  target?: ToolStepTarget;
+  added?: number;
+  removed?: number;
+};
+
+function inputRecord(value: unknown): Record<string, unknown> | undefined {
+  let input = value;
+  if (typeof value === "string") {
+    try {
+      input = JSON.parse(value);
+    } catch {
+      return;
+    }
+  }
+  return input && typeof input === "object" && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : undefined;
+}
+
+function stringField(
+  record: Readonly<Record<string, unknown>> | undefined,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = record?.[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return;
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function fileTarget(
+  value: string,
+  lines?: string,
+): Extract<ToolStepTarget, { type: "file" }> {
+  const path =
+    value
+      .trim()
+      .replace(SESSION_ROOT, (root) => (root.endsWith("/") ? "" : "."))
+      .replace(RUNTIME_ROOT, "…/") || ".";
+  const trimmed = path.replace(/\/+$/, "");
+  return {
+    type: "file",
+    path,
+    name: trimmed.slice(trimmed.lastIndexOf("/") + 1) || path,
+    ...(lines ? { lines } : {}),
+  };
+}
+
+function textTarget(
+  value: string | undefined,
+  code = false,
+): ToolStepTarget | undefined {
+  const text = value === undefined ? undefined : summaryText(value, false);
+  return text ? { type: "text", text, ...(code ? { code } : {}) } : undefined;
+}
+
+/** Added and removed lines of a unified diff, counted in one pass without slicing. */
+function patchLineCounts(patch: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  let inHunk = false;
+  for (let start = 0; start < patch.length; ) {
+    let end = patch.indexOf("\n", start);
+    if (end < 0) end = patch.length;
+    switch (patch.charCodeAt(start)) {
+      case 64: // @
+        if (patch.startsWith("@@", start)) inHunk = true;
+        break;
+      case 100: // d
+        if (patch.startsWith("diff ", start)) inHunk = false;
+        break;
+      case 43: // +
+        if (inHunk) added++;
+        break;
+      case 45: // -
+        if (inHunk) removed++;
+        break;
+    }
+    start = end + 1;
+  }
+  return { added, removed };
+}
+
+/** A tool step as an action, its object and extra facts for one display line. */
+export function describeToolStep(step: {
+  toolName: string;
+  input?: unknown;
+  patch?: string;
+}): ToolStepDescription {
+  const kind = toolActionKind(step.toolName);
+  const name = displayToolName(step.toolName);
+  const input = inputRecord(step.input);
+  const path = stringField(input, "path", "file_path", "filePath");
+  const summary = stringField(input, "description", "summary", "title");
+  let target: ToolStepTarget | undefined;
+  switch (kind) {
+    case "read": {
+      const offset = positiveInteger(input?.offset);
+      const limit = positiveInteger(input?.limit);
+      const start = offset ?? 1;
+      const lines =
+        offset === undefined && limit === undefined
+          ? undefined
+          : limit === undefined
+            ? `L${start}`
+            : `L${start}-${start + limit - 1}`;
+      if (path) target = fileTarget(path, lines);
+      break;
+    }
+    case "edit":
+    case "write":
+      if (path) target = fileTarget(path);
+      break;
+    case "list":
+      if (path) target = { ...fileTarget(path), directory: true };
+      break;
+    case "search": {
+      const query = stringField(input, "query", "q");
+      target = query
+        ? textTarget(query)
+        : textTarget(stringField(input, "pattern", "glob"), true);
+      break;
+    }
+    case "run": {
+      const args = input?.args;
+      const argv = Array.isArray(args)
+        ? args.filter((arg) => typeof arg === "string").join(" ")
+        : "";
+      const runtime = stringField(input, "runtime");
+      target = summary
+        ? textTarget(summary)
+        : textTarget(
+            stringField(input, "command", "cmd", "code") ??
+              (argv ? (runtime ? `${runtime} ${argv}` : argv) : undefined),
+            true,
+          );
+      break;
+    }
+    case "delegate": {
+      const tasks = input?.tasks;
+      target = textTarget(
+        summary ??
+          (Array.isArray(tasks)
+            ? tasks
+                .map((task: unknown) =>
+                  task && typeof task === "object"
+                    ? stringField(
+                        task as Record<string, unknown>,
+                        "description",
+                      )
+                    : undefined,
+                )
+                .filter((task) => task !== undefined)
+                .join(", ")
+            : undefined),
+      );
+      break;
+    }
+    case "browse":
+      target = textTarget(stringField(input, "url", "action"));
+      break;
+    case "call":
+      target = textTarget(name);
+      break;
+    case "todo":
+      break;
+    case "unknown":
+      target = textTarget(toolInputSummary(step.input));
+      break;
+    default:
+      return assertNever(kind);
+  }
+  return {
+    kind,
+    name,
+    ...(target ? { target } : {}),
+    ...((kind === "edit" || kind === "write") && step.patch
+      ? patchLineCounts(step.patch)
+      : {}),
+  };
+}
+
+export type StepActionKind =
+  | ToolActionKind
+  | "subagent"
+  | "hook"
+  | "runtime"
+  | "advice";
+
+const DATA_ACTIONS: Readonly<Record<ProcessDataType, StepActionKind>> = {
+  "data-subagent-activity": "subagent",
+  "data-hook-activity": "hook",
+  "data-work-runtime": "runtime",
+  [ADVISOR_SUGGESTIONS_PART]: "advice",
+};
+
+/** Distinct action kinds of tool and data steps, in order of first appearance. */
+export function stepActionKinds(
+  steps: readonly ContentStep[],
+): StepActionKind[] {
+  const kinds = new Set<StepActionKind>();
+  for (const step of steps) {
+    if (step.kind === "tool") kinds.add(toolActionKind(step.toolName));
+    else if (step.kind === "data") kinds.add(DATA_ACTIONS[step.type]);
+  }
+  return [...kinds];
 }

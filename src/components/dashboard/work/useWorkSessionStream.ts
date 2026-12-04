@@ -14,6 +14,7 @@ import {
   type TodoBlockItem,
 } from "@/lib/conversation/content-blocks";
 import { createWorkCompletionTransition } from "./completion-transition";
+import { createLiveStore, useLiveStore, type LiveStore } from "./live-store";
 import type { WorkActivity } from "./work-types";
 
 function mergeStreamRuleTriggers(
@@ -30,11 +31,31 @@ function mergeStreamRuleTriggers(
 
 const EMPTY_WORK_ACTIVITIES: WorkActivity[] = [];
 const EMPTY_WORK_TODOS: TodoBlockItem[] = [];
+const EMPTY_STREAM_RULE_TRIGGERS: StreamRuleTrigger[] = [];
 
-/** The selected Work session's live turn, read from its SSE output stream. */
+export type WorkStreamOutput = {
+  workSessionId: string;
+  text: string;
+  activities: WorkActivity[];
+  todos?: TodoBlockItem[];
+  budgetWarning?: BudgetWarning;
+  streamRuleTriggers?: StreamRuleTrigger[];
+  startedAt?: number;
+  runtimeKind?: string;
+  modelName?: string;
+  executionStage?: AgentExecutionStage;
+};
+
+/** The live turn of the selected Work session; read it with `useLiveStore`. */
+export type WorkSessionStream = LiveStore<WorkStreamOutput>;
+
+/**
+ * The selected Work session's live turn, read from its SSE output stream.
+ * Increments land in a store, not in the caller's state: only components that
+ * select from `store` re-render while the turn streams.
+ */
 export function useWorkSessionStream({
   selectedWorkSessionId,
-  selectedStatus,
   creatingMode,
   selectedActive,
   refreshSelected,
@@ -42,64 +63,20 @@ export function useWorkSessionStream({
   observeMessageQueue,
 }: {
   selectedWorkSessionId: string | null;
-  selectedStatus: string | undefined;
   creatingMode: boolean;
   selectedActive: boolean;
   refreshSelected: () => Promise<boolean>;
   notifyCompletion: (workSessionId: string, startedAt: number) => void;
   observeMessageQueue: (queue: AgentMessageQueue) => void;
 }) {
-  const [streamOutput, setStreamOutput] = useState<{
-    workSessionId: string;
-    text: string;
-    activities: WorkActivity[];
-    todos?: TodoBlockItem[];
-    budgetWarning?: BudgetWarning;
-    streamRuleTriggers?: StreamRuleTrigger[];
-    startedAt?: number;
-    runtimeKind?: string;
-    modelName?: string;
-    executionStage?: AgentExecutionStage;
-  }>({ workSessionId: "", text: "", activities: [] });
-  const streamText =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.text
-      : "";
-  const streamActivities =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.activities
-      : EMPTY_WORK_ACTIVITIES;
-  const streamTodos =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? (streamOutput.todos ?? EMPTY_WORK_TODOS)
-      : EMPTY_WORK_TODOS;
-  const streamBudgetWarning =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.budgetWarning
-      : undefined;
-  const streamRuleTriggers =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? (streamOutput.streamRuleTriggers ?? [])
-      : [];
-  const streamStartedAt =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.startedAt
-      : undefined;
-  const streamRuntimeKind =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.runtimeKind
-      : undefined;
-  const streamModelName =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? streamOutput.modelName
-      : undefined;
-  const executionStage =
-    streamOutput.workSessionId === selectedWorkSessionId
-      ? (streamOutput.executionStage ??
-        (selectedStatus === "queued" ? "queued" : "preparing"))
-      : selectedStatus === "queued"
-        ? "queued"
-        : "preparing";
+  const [store] = useState(() =>
+    createLiveStore<WorkStreamOutput>({
+      workSessionId: "",
+      text: "",
+      activities: [],
+    }),
+  );
+  const setStreamOutput = store.set;
   const outputSubscription = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (creatingMode || !selectedWorkSessionId) return;
@@ -457,24 +434,42 @@ export function useWorkSessionStream({
     selectedWorkSessionId,
     notifyCompletion,
     observeMessageQueue,
+    setStreamOutput,
   ]);
 
   /** A queued retry or edit starts a fresh live turn for this session. */
   const resetStream = useCallback(
     (workSessionId: string) =>
       setStreamOutput({ workSessionId, text: "", activities: [] }),
-    [],
+    [setStreamOutput],
   );
+  return { store, resetStream };
+}
+
+/** The selected session's live turn; the caller re-renders on every increment. */
+export function useWorkStreamTurn(
+  store: WorkSessionStream,
+  selectedWorkSessionId: string | null,
+  selectedStatus: string | undefined,
+) {
+  const streamOutput = useLiveStore(store, (output) => output);
+  const current = streamOutput.workSessionId === selectedWorkSessionId;
+  const pendingStage = selectedStatus === "queued" ? "queued" : "preparing";
   return {
-    streamText,
-    streamActivities,
-    streamTodos,
-    streamBudgetWarning,
-    streamRuleTriggers,
-    streamStartedAt,
-    streamRuntimeKind,
-    streamModelName,
-    executionStage,
-    resetStream,
+    streamText: current ? streamOutput.text : "",
+    streamActivities: current ? streamOutput.activities : EMPTY_WORK_ACTIVITIES,
+    streamTodos: current
+      ? (streamOutput.todos ?? EMPTY_WORK_TODOS)
+      : EMPTY_WORK_TODOS,
+    streamBudgetWarning: current ? streamOutput.budgetWarning : undefined,
+    streamRuleTriggers: current
+      ? (streamOutput.streamRuleTriggers ?? EMPTY_STREAM_RULE_TRIGGERS)
+      : EMPTY_STREAM_RULE_TRIGGERS,
+    streamStartedAt: current ? streamOutput.startedAt : undefined,
+    streamRuntimeKind: current ? streamOutput.runtimeKind : undefined,
+    streamModelName: current ? streamOutput.modelName : undefined,
+    executionStage: current
+      ? (streamOutput.executionStage ?? pendingStage)
+      : pendingStage,
   };
 }

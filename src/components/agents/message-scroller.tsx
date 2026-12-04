@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 
 const PREVIEW_TITLE_LENGTH = 56;
 const PREVIEW_DESCRIPTION_LENGTH = 88;
+const NO_RAIL_ITEMS: PreviewRailItem[] = [];
 
 function truncateMessageText(text: string, limit: number) {
   if (text.length <= limit) return text;
@@ -40,16 +41,15 @@ function getMessagePreview(
   message: HTMLElement,
   assistantResponse?: HTMLElement,
   emptyLabel = "Message",
+  readText = getMessageText,
 ) {
-  const text = getMessageText(message);
+  const text = readText(message);
   if (!text) {
     return { label: emptyLabel, description: undefined };
   }
 
   if (text.length <= PREVIEW_TITLE_LENGTH) {
-    const responseText = assistantResponse
-      ? getMessageText(assistantResponse)
-      : "";
+    const responseText = assistantResponse ? readText(assistantResponse) : "";
     return {
       label: text,
       description: responseText
@@ -66,7 +66,7 @@ function getMessagePreview(
       : PREVIEW_TITLE_LENGTH;
   const label = `${text.slice(0, titleEnd).trim()}…`;
   const responseText = assistantResponse
-    ? getMessageText(assistantResponse)
+    ? readText(assistantResponse)
     : text.slice(titleEnd).trim();
   return {
     label,
@@ -142,6 +142,9 @@ export function MessageScroller({
   const railFrameRef = useRef<number | undefined>(undefined);
   const railIdRef = useRef(new WeakMap<HTMLElement, string>());
   const railIdCounterRef = useRef(0);
+  // Text per message row, dropped when a mutation lands inside the row, so a
+  // streamed frame rereads only the row it changed instead of the transcript.
+  const railTextRef = useRef(new WeakMap<HTMLElement, string>());
   const labelsRef = useRef(labels);
   labelsRef.current = labels;
   const railTargetsRef = useRef(new Map<string, HTMLElement>());
@@ -225,6 +228,15 @@ export function MessageScroller({
     const messages = Array.from(
       content.querySelectorAll<HTMLElement>('[data-slot="message"]'),
     );
+    const railText = railTextRef.current;
+    const readText = (message: HTMLElement) => {
+      let text = railText.get(message);
+      if (text === undefined) {
+        text = getMessageText(message);
+        railText.set(message, text);
+      }
+      return text;
+    };
     const targets = new Map<string, HTMLElement>();
     const nextItems = messages.map((message, index) => {
       let id = railIdRef.current.get(message);
@@ -245,6 +257,7 @@ export function MessageScroller({
         message,
         assistantResponse,
         labelsRef.current?.emptyMessage,
+        readText,
       );
 
       return {
@@ -356,11 +369,24 @@ export function MessageScroller({
     const viewport = viewportRef.current;
     if (!content || !viewport) return;
 
+    // The observer was detached, so cached row text may be stale.
+    railTextRef.current = new WeakMap();
     scheduleRailSync();
     const mutationObserver =
       typeof MutationObserver === "undefined"
         ? null
-        : new MutationObserver(scheduleRailSync);
+        : new MutationObserver((records) => {
+            for (const record of records) {
+              const node = record.target;
+              const element =
+                node instanceof Element ? node : node.parentElement;
+              const row = element?.closest<HTMLElement>(
+                '[data-slot="message"]',
+              );
+              if (row) railTextRef.current.delete(row);
+            }
+            scheduleRailSync();
+          });
     mutationObserver?.observe(content, {
       childList: true,
       characterData: true,
@@ -501,7 +527,7 @@ export function MessageScroller({
     >
       {navigation === "rail" ? (
         <PreviewRail
-          items={railOverflowing ? railItems : []}
+          items={railOverflowing ? railItems : NO_RAIL_ITEMS}
           label={navigationLabel}
           activeId={activeRailId}
           onItemSelect={scrollToRailItem}

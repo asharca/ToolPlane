@@ -10,7 +10,14 @@ import {
 } from "@/components/motion/alert";
 import { Button } from "@/components/motion/button";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { useTranslations } from "next-intl";
 import {
   Bot,
@@ -55,7 +62,12 @@ import {
 } from "@/components/dashboard/ConversationComposer";
 import { WorkComposer } from "./WorkComposer";
 import { ConversationExecution } from "./ConversationExecution";
-import { useLiveTaskOutput } from "./useLiveTaskOutput";
+import {
+  useLiveTaskOutputSource,
+  type LiveTaskOutputSource,
+  type LiveTaskOutputView,
+} from "./useLiveTaskOutput";
+import { createLiveStore, useLiveStore } from "./live-store";
 import { LiveOutputStatus } from "./LiveOutputView";
 import {
   AgentMessageQueueView,
@@ -122,7 +134,12 @@ import {
   useWorkspacePanels,
 } from "./WorkspacePanels";
 import { useWorkComposer } from "./useWorkComposer";
-import { useWorkSessionStream } from "./useWorkSessionStream";
+import {
+  useWorkSessionStream,
+  useWorkStreamTurn,
+  type WorkSessionStream,
+} from "./useWorkSessionStream";
+import type { StreamRuleTrigger } from "@/lib/agents/stream-rules";
 import {
   ACTIVE_STATUSES,
   MESSAGEABLE_STATUSES,
@@ -135,6 +152,144 @@ import {
 } from "./work-types";
 
 const EMPTY_EXPANDED_AGENTS: Record<string, boolean> = {};
+const EMPTY_STREAM_RULE_TRIGGERS: StreamRuleTrigger[] = [];
+const NO_LIVE_OUTPUT = createLiveStore<LiveTaskOutputView>({
+  scope: null,
+  output: null,
+  dataParts: null,
+  connection: "paused",
+});
+
+type LiveTurnProp =
+  | "streamText"
+  | "streamActivities"
+  | "streamTodos"
+  | "streamBudgetWarning"
+  | "streamRuleTriggers"
+  | "streamStartedAt"
+  | "streamRuntimeKind"
+  | "streamModelName"
+  | "executionStage"
+  | "streaming"
+  | "includeStreamTurn";
+
+/**
+ * The transcript and its live turn. The turn is read from the stores here, so
+ * an increment re-renders this subtree rather than the Work page around it.
+ */
+function WorkLiveTranscript({
+  stream,
+  workSessionId,
+  sessionStatus,
+  sessionActive,
+  channel,
+  pendingStartedAt,
+  fallbackRuntimeKind,
+  ...props
+}: Omit<ComponentProps<typeof WorkTranscript>, LiveTurnProp> & {
+  stream: WorkSessionStream;
+  workSessionId: string | null;
+  sessionStatus: string | undefined;
+  sessionActive: boolean;
+  /** An observed conversation's unpersisted output, shown instead of the Work stream. */
+  channel: LiveTaskOutputSource | null;
+  /** Start of a submitted turn that is not in the session yet. */
+  pendingStartedAt?: number;
+  fallbackRuntimeKind?: string;
+}) {
+  const turn = useWorkStreamTurn(stream, workSessionId, sessionStatus);
+  const channelOutput = useLiveStore(
+    channel ?? NO_LIVE_OUTPUT,
+    (view) => view.output,
+  );
+  const pending = pendingStartedAt !== undefined;
+  return (
+    <WorkTranscript
+      {...props}
+      streamText={channelOutput ? channelOutput.text : turn.streamText}
+      streamActivities={
+        channelOutput ? channelOutput.activities : turn.streamActivities
+      }
+      streamTodos={channelOutput ? channelOutput.todos : turn.streamTodos}
+      streamBudgetWarning={
+        channelOutput ? channelOutput.budgetWarning : turn.streamBudgetWarning
+      }
+      streamRuleTriggers={
+        channelOutput
+          ? (channelOutput.streamRuleTriggers ?? EMPTY_STREAM_RULE_TRIGGERS)
+          : turn.streamRuleTriggers
+      }
+      streamStartedAt={
+        pending
+          ? pendingStartedAt
+          : channelOutput
+            ? channelOutput.startedAt
+            : turn.streamStartedAt
+      }
+      streamRuntimeKind={
+        channelOutput
+          ? channelOutput.runtimeKind
+          : (turn.streamRuntimeKind ?? fallbackRuntimeKind)
+      }
+      streamModelName={
+        channelOutput ? channelOutput.modelName : turn.streamModelName
+      }
+      executionStage={
+        pending
+          ? "preparing"
+          : channelOutput
+            ? (channelOutput.executionStage ?? "generating")
+            : turn.executionStage
+      }
+      streaming={pending || sessionActive || Boolean(channelOutput?.active)}
+      includeStreamTurn={pending || sessionActive || Boolean(channelOutput)}
+    />
+  );
+}
+
+/** Context use including the streamed reply, recounted every 256 characters. */
+function WorkContextUsage({
+  stream,
+  workSessionId,
+  messages,
+  maxTokens,
+  modelName,
+  estimated,
+  busy,
+}: {
+  stream: WorkSessionStream;
+  workSessionId: string | null;
+  messages: Parameters<typeof resolveContextUsage>[0];
+  maxTokens?: number | null;
+  modelName?: string | null;
+  estimated?: boolean;
+  busy: boolean;
+}) {
+  const bucket = useLiveStore(stream, (output) => {
+    const length =
+      output.workSessionId === workSessionId ? output.text.length : 0;
+    return length === 0 ? 0 : Math.floor(length / 256) + 1;
+  });
+  const usage = useMemo(() => {
+    const output = stream.get();
+    return resolveContextUsage(messages, {
+      maxTokens,
+      modelName,
+      context:
+        bucket > 0 && output.workSessionId === workSessionId ? output.text : "",
+      estimated,
+    });
+  }, [
+    bucket,
+    estimated,
+    maxTokens,
+    messages,
+    modelName,
+    stream,
+    workSessionId,
+  ]);
+  return <ConversationContextUsage busy={busy} usage={usage} />;
+}
 
 export function WorkspaceWork({
   slug,
@@ -339,7 +494,9 @@ export function WorkspaceWork({
     : selected?.conversationId
       ? `/api/v1/agents/${encodeURIComponent(selected.agentId)}/conversations/${encodeURIComponent(selected.conversationId)}`
       : null;
-  const conversationLive = useLiveTaskOutput({
+  // Frames land in a store; this component selects only the fields it lays out,
+  // and the transcript subscribes to the rest.
+  const conversationLive = useLiveTaskOutputSource({
     // Conversation events currently exclude WorkSession-backed conversations.
     // Work approvals recover from the authenticated Work native UI projection.
     url:
@@ -350,23 +507,51 @@ export function WorkspaceWork({
     onTranscriptChange: () => router.refresh(),
     onRevoked: () => router.refresh(),
   });
+  const conversationConnection = useLiveStore(
+    conversationLive,
+    (view) => view.connection,
+  );
+  const conversationDataParts = useLiveStore(
+    conversationLive,
+    (view) => view.dataParts,
+  );
+  const liveTaskId = useLiveStore(
+    conversationLive,
+    (view) => view.output?.taskId,
+  );
+  const liveStartedAt = useLiveStore(
+    conversationLive,
+    (view) => view.output?.startedAt,
+  );
+  const liveActive = useLiveStore(
+    conversationLive,
+    (view) => view.output?.active === true,
+  );
+  const liveDesktopTools = useLiveStore(
+    conversationLive,
+    (view) => desktopActivity(view.output?.activities ?? [], true).aiActive,
+  );
+  const liveDesktopActing = useLiveStore(
+    conversationLive,
+    (view) => desktopActivity(view.output?.activities ?? [], true).aiActing,
+  );
   const approvalParts =
-    conversation && conversationLive.connection === "revoked"
+    conversation && conversationConnection === "revoked"
       ? []
-      : conversation && conversationLive.connection === "live"
-        ? conversationLive.dataParts
+      : conversation && conversationConnection === "live"
+        ? conversationDataParts
         : null;
   const approvalEndpoint =
     approvalConversationBase &&
-    (!conversation || conversationLive.connection !== "revoked")
+    (!conversation || conversationConnection !== "revoked")
       ? `${approvalConversationBase}/tool-approvals`
       : undefined;
-  const conversationOutput = observingConversation
-    ? conversationLive.output
-    : null;
+  const observedTaskId = observingConversation ? liveTaskId : undefined;
+  const observedStartedAt = observingConversation ? liveStartedAt : undefined;
+  const conversationOutputActive = observingConversation && liveActive;
   const conversationOutputPersisted = Boolean(
-    conversationOutput &&
-      !conversationOutput.active &&
+    observedTaskId !== undefined &&
+      !conversationOutputActive &&
       conversation?.messages.some((message) =>
         message.parts.some(
           (part) =>
@@ -374,17 +559,15 @@ export function WorkspaceWork({
             part.data &&
             typeof part.data === "object" &&
             "taskId" in part.data &&
-            part.data.taskId === conversationOutput.taskId &&
-            (conversationOutput.startedAt === undefined ||
+            part.data.taskId === observedTaskId &&
+            (observedStartedAt === undefined ||
               ("startedAt" in part.data &&
-                part.data.startedAt === conversationOutput.startedAt)),
+                part.data.startedAt === observedStartedAt)),
         ),
       ),
   );
   const conversationAccessRevoked =
-    observingConversation && conversationLive.connection === "revoked";
-  const observedTaskId = conversationOutput?.taskId;
-  const observedStartedAt = conversationOutput?.startedAt;
+    observingConversation && conversationConnection === "revoked";
   useEffect(() => {
     // Pick up the incoming channel message once per turn, not once per token.
     if (observedTaskId && observedStartedAt !== undefined) router.refresh();
@@ -487,13 +670,25 @@ export function WorkspaceWork({
   });
   const stream = useWorkSessionStream({
     selectedWorkSessionId: effectiveWorkSessionId,
-    selectedStatus,
     creatingMode,
     selectedActive,
     refreshSelected,
     notifyCompletion,
     observeMessageQueue: messageQueue.observe,
   });
+  // Only the desktop switch state, not each increment, reaches this component.
+  const streamDesktopTools = useLiveStore(
+    stream.store,
+    (output) =>
+      output.workSessionId === effectiveWorkSessionId &&
+      desktopActivity(output.activities, true).aiActive,
+  );
+  const streamDesktopActing = useLiveStore(
+    stream.store,
+    (output) =>
+      output.workSessionId === effectiveWorkSessionId &&
+      desktopActivity(output.activities, true).aiActing,
+  );
   const running = Boolean(selected && ACTIVE_STATUSES.has(selected.status));
   const canSend =
     !sessionReadOnly &&
@@ -603,11 +798,14 @@ export function WorkspaceWork({
     },
     // Server-selected conversations stream through the conversation events; Work sessions through their own stream.
     desktopActivity: conversation
-      ? desktopActivity(
-          conversationLive.output?.activities ?? [],
-          conversationLive.output?.active === true,
-        )
-      : desktopActivity(stream.streamActivities, running),
+      ? {
+          aiActive: liveActive && liveDesktopTools,
+          aiActing: liveDesktopActing,
+        }
+      : {
+          aiActive: running && streamDesktopTools,
+          aiActing: streamDesktopActing,
+        },
     controlSandbox,
     sandboxApiBase: sessionReadOnly
       ? undefined
@@ -806,28 +1004,6 @@ export function WorkspaceWork({
       })),
     [conversation?.messages, selected?.messages],
   );
-  const latestStreamTextRef = useRef(stream.streamText);
-  latestStreamTextRef.current = stream.streamText;
-  const streamContextBucket =
-    stream.streamText.length === 0
-      ? 0
-      : Math.floor(stream.streamText.length / 256) + 1;
-  const contextUsage = useMemo(
-    () =>
-      resolveContextUsage(activeUsageMessages, {
-        maxTokens: sessionContextWindow,
-        modelName: sessionModelName,
-        context: streamContextBucket > 0 ? latestStreamTextRef.current : "",
-        estimated: sessionContextEstimated,
-      }),
-    [
-      activeUsageMessages,
-      sessionContextWindow,
-      sessionContextEstimated,
-      sessionModelName,
-      streamContextBucket,
-    ],
-  );
 
   useEffect(() => {
     if (!selected?.titlePending) return;
@@ -996,18 +1172,27 @@ export function WorkspaceWork({
     }),
     [inspectorArtifactId, panels.openArtifact],
   );
-  const unpersistedChannelOutput =
+  const scopeAgentId = controlAgent?.id ?? agentId;
+  const subagentScope = useMemo(
+    () => ({ slug, agentId: scopeAgentId }),
+    [slug, scopeAgentId],
+  );
+  const conversationMessages = conversation?.messages;
+  const agentInitialMessages = useMemo(
+    () =>
+      (conversationMessages ?? []).filter(
+        (message) => !messageCompaction(message),
+      ) as AgentUIMessage[],
+    [conversationMessages],
+  );
+  const channelOutputShown =
     observingConversation &&
     !conversationAccessRevoked &&
-    conversationOutput &&
-    !conversationOutputPersisted
-      ? conversationOutput
-      : null;
+    observedTaskId !== undefined &&
+    !conversationOutputPersisted;
 
   return (
-    <SubagentConversationScope.Provider
-      value={{ slug, agentId: controlAgent?.id ?? agentId }}
-    >
+    <SubagentConversationScope.Provider value={subagentScope}>
       <ArtifactInspectorContext.Provider value={inspectorValue}>
         <ChatApp
           open={sidebarOpen}
@@ -1283,12 +1468,10 @@ export function WorkspaceWork({
 
                 {observingConversation &&
                 ["reconnecting", "disconnected", "revoked"].includes(
-                  conversationLive.connection,
+                  conversationConnection,
                 ) ? (
                   <div className="mx-auto w-full max-w-3xl px-4 py-2 sm:px-6">
-                    <LiveOutputStatus
-                      connection={conversationLive.connection}
-                    />
+                    <LiveOutputStatus connection={conversationConnection} />
                   </div>
                 ) : null}
                 {viewingA2A ? (
@@ -1383,11 +1566,7 @@ export function WorkspaceWork({
                         onChange={composer.setModelChoice}
                       />
                     }
-                    initialMessages={
-                      conversation.messages.filter(
-                        (message) => !messageCompaction(message),
-                      ) as AgentUIMessage[]
-                    }
+                    initialMessages={agentInitialMessages}
                     initialReasoningEffort={
                       conversation.reasoningEffort ?? "default"
                     }
@@ -1411,7 +1590,7 @@ export function WorkspaceWork({
                     busy={
                       selectedActive ||
                       Boolean(composer.pendingTurn) ||
-                      Boolean(conversationOutput?.active)
+                      conversationOutputActive
                     }
                     followOutput={followingOutput}
                     onFollowChange={setFollowingOutput}
@@ -1425,7 +1604,14 @@ export function WorkspaceWork({
                   >
                     {selected || conversation || composer.pendingTurn ? (
                       <>
-                        <WorkTranscript
+                        <WorkLiveTranscript
+                          stream={stream.store}
+                          workSessionId={effectiveWorkSessionId}
+                          sessionStatus={selectedStatus}
+                          sessionActive={selectedActive}
+                          channel={channelOutputShown ? conversationLive : null}
+                          pendingStartedAt={composer.pendingTurn?.startedAt}
+                          fallbackRuntimeKind={commandRuntimeKind}
                           workspaceSlug={slug}
                           submitterName={selected?.a2aActor?.name ?? undefined}
                           treeActionsEnabled={Boolean(
@@ -1473,71 +1659,8 @@ export function WorkspaceWork({
                                   selected?.messages ??
                                   [])
                           }
-                          streamText={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.text
-                              : stream.streamText
-                          }
-                          streamActivities={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.activities
-                              : stream.streamActivities
-                          }
-                          streamTodos={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.todos
-                              : stream.streamTodos
-                          }
-                          streamBudgetWarning={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.budgetWarning
-                              : stream.streamBudgetWarning
-                          }
-                          streamRuleTriggers={
-                            unpersistedChannelOutput
-                              ? (unpersistedChannelOutput.streamRuleTriggers ??
-                                [])
-                              : stream.streamRuleTriggers
-                          }
-                          streamStartedAt={
-                            composer.pendingTurn
-                              ? composer.pendingTurn.startedAt
-                              : unpersistedChannelOutput
-                                ? unpersistedChannelOutput.startedAt
-                                : stream.streamStartedAt
-                          }
-                          streamRuntimeKind={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.runtimeKind
-                              : (stream.streamRuntimeKind ??
-                                commandRuntimeKind ??
-                                undefined)
-                          }
-                          streamModelName={
-                            unpersistedChannelOutput
-                              ? unpersistedChannelOutput.modelName
-                              : stream.streamModelName
-                          }
-                          executionStage={
-                            composer.pendingTurn
-                              ? "preparing"
-                              : unpersistedChannelOutput
-                                ? (unpersistedChannelOutput.executionStage ??
-                                  "generating")
-                                : stream.executionStage
-                          }
                           sessionStartedAt={selected?.startedAt}
                           sessionCompletedAt={selected?.completedAt}
-                          streaming={
-                            Boolean(composer.pendingTurn) ||
-                            selectedActive ||
-                            Boolean(unpersistedChannelOutput?.active)
-                          }
-                          includeStreamTurn={
-                            Boolean(composer.pendingTurn) ||
-                            selectedActive ||
-                            Boolean(unpersistedChannelOutput)
-                          }
                           turnErrorCard={errorCard}
                         />
                         {selected?.artifacts.length &&
@@ -1800,9 +1923,14 @@ export function WorkspaceWork({
                           onSubmit={() => void composer.sendMessage()}
                           toolbarEnd={
                             <>
-                              <ConversationContextUsage
+                              <WorkContextUsage
+                                stream={stream.store}
+                                workSessionId={effectiveWorkSessionId}
+                                messages={activeUsageMessages}
+                                maxTokens={sessionContextWindow}
+                                modelName={sessionModelName}
+                                estimated={sessionContextEstimated}
                                 busy={running}
-                                usage={contextUsage}
                               />
                               <ComposerModelSelect
                                 providers={providers}

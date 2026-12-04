@@ -1,6 +1,10 @@
 import "server-only";
 
 import type { AssistantMessageEvent, ToolCall } from "@earendil-works/pi-ai";
+import {
+  PROCESS_TIMING_PART,
+  type ProcessTiming,
+} from "@/lib/conversation/content-blocks";
 import type { SandboxRuntimeActivity } from "./sandbox-runtime";
 import type { AgentMessageQueue } from "./execution/message-queue";
 type ChildRuntimeActivity = SandboxRuntimeActivity & {
@@ -25,7 +29,8 @@ type AgentUiChunk =
   | { type: "tool-output-available"; toolCallId: string; output: unknown }
   | { type: "tool-output-error"; toolCallId: string; errorText: string }
   | { type: "data-subagent-activity"; id: string; data: ChildRuntimeActivity }
-  | { type: "data-agent-message-queue"; id: string; data: AgentMessageQueue };
+  | { type: "data-agent-message-queue"; id: string; data: AgentMessageQueue }
+  | { type: typeof PROCESS_TIMING_PART; id: string; data: ProcessTiming };
 
 type AgentUiWriter = { write(chunk: AgentUiChunk): void };
 type NativeUiWriter = {
@@ -51,8 +56,39 @@ export function createNativeUiStreamBridge(
   const textIds = new Map<number, string>();
   const reasoningIds = new Map<number, string>();
   let sequence = 0;
+  // A process segment spans from bridge creation or the previous reply text's
+  // end to the next reply text's start; it is announced only once a reasoning
+  // or tool event occurs in it.
+  let segmentStartedAt = Date.now();
+  let segment: { id: string; startedAt: number } | null = null;
+  let segmentSequence = 0;
+
+  function openProcess() {
+    if (segment) return;
+    segment = {
+      id: `${prefix}-process-${segmentSequence++}`,
+      startedAt: segmentStartedAt,
+    };
+    writer.write({
+      type: PROCESS_TIMING_PART,
+      id: segment.id,
+      data: { startedAt: segment.startedAt },
+    });
+  }
+
+  function closeProcess() {
+    if (!segment) return;
+    writer.write({
+      type: PROCESS_TIMING_PART,
+      id: segment.id,
+      data: { startedAt: segment.startedAt, completedAt: Date.now() },
+    });
+    segment = null;
+  }
 
   function start(kind: "text" | "reasoning", contentIndex: number) {
+    if (kind === "text") closeProcess();
+    else openProcess();
     const ids = kind === "text" ? textIds : reasoningIds;
     const id = `${prefix}-${kind}-${sequence++}`;
     ids.set(contentIndex, id);
@@ -78,6 +114,7 @@ export function createNativeUiStreamBridge(
         const id = textIds.get(event.contentIndex);
         if (id) writer.write({ type: "text-end", id });
         textIds.delete(event.contentIndex);
+        segmentStartedAt = Date.now();
       } else if (event.type === "thinking_start") {
         start("reasoning", event.contentIndex);
       } else if (event.type === "thinking_delta") {
@@ -90,6 +127,7 @@ export function createNativeUiStreamBridge(
         if (id) writer.write({ type: "reasoning-end", id });
         reasoningIds.delete(event.contentIndex);
       } else if (event.type === "toolcall_end") {
+        openProcess();
         writer.write({
           type: "tool-input-start",
           toolCallId: event.toolCall.id,
@@ -117,6 +155,7 @@ export function createNativeUiStreamBridge(
     finish() {
       finishParts("reasoning");
       finishParts("text");
+      closeProcess();
     },
   };
 }

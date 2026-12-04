@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type {
   LiveTaskActivity,
   LiveTaskDeltaEvent,
@@ -10,6 +10,7 @@ import type {
   ToolApprovalDataPart,
 } from "@/lib/agents/execution/live-output-types";
 import { ToolApprovalDataPartsSchema } from "./ToolApprovalRequest";
+import { createLiveStore, useLiveStore, type LiveStore } from "./live-store";
 
 export type LiveOutputConnection =
   | "connecting"
@@ -19,17 +20,33 @@ export type LiveOutputConnection =
   | "paused"
   | "revoked";
 
-type StreamState = {
+export type LiveTaskOutputView = {
   scope: string | null;
   output: LiveTaskOutput | null;
   dataParts: ToolApprovalDataPart[] | null;
   connection: LiveOutputConnection;
 };
 
+/**
+ * The observed task's output for the current resource. Select from it with
+ * `useLiveStore`, so only the parts a component shows re-render it per frame.
+ */
+export type LiveTaskOutputSource = Pick<
+  LiveStore<LiveTaskOutputView>,
+  "get" | "subscribe"
+>;
+
 const MAX_FRAME_LENGTH = 2 * 1024 * 1024;
 
 /** Observation only: reconnects replace snapshots and never submit execution. */
-export function useLiveTaskOutput({
+export function useLiveTaskOutput(
+  options: Parameters<typeof useLiveTaskOutputSource>[0],
+) {
+  return useLiveStore(useLiveTaskOutputSource(options), (view) => view);
+}
+
+/** `useLiveTaskOutput` without subscribing the caller to every frame. */
+export function useLiveTaskOutputSource({
   url,
   paused = false,
   onSettled,
@@ -43,13 +60,16 @@ export function useLiveTaskOutput({
   onRevoked?: () => void;
   onSnapshot?: (output: LiveTaskOutput | null) => void;
   onTranscriptChange?: () => void;
-}) {
-  const [state, setState] = useState<StreamState>({
-    scope: url,
-    output: null,
-    dataParts: null,
-    connection: "connecting",
-  });
+}): LiveTaskOutputSource {
+  const [store] = useState(() =>
+    createLiveStore<LiveTaskOutputView>({
+      scope: url,
+      output: null,
+      dataParts: null,
+      connection: "connecting",
+    }),
+  );
+  const setState = store.set;
   const settled = useEffectEvent((taskId: string) => onSettled?.(taskId));
   const revoked = useEffectEvent(() => onRevoked?.());
   const deniedScope = useRef<string | null>(null);
@@ -69,15 +89,24 @@ export function useLiveTaskOutput({
     let previousParts: ToolApprovalDataPart[] = [];
     // Last frame applied on this connection; null until its snapshot arrives.
     let seq: number | null = null;
-    const update = (patch: Partial<StreamState>) => {
+    const update = (patch: Partial<LiveTaskOutputView>) => {
       if (!alive) return;
-      setState((previous) => ({
-        scope: url,
-        output: previous.scope === url ? previous.output : null,
-        dataParts: previous.scope === url ? previous.dataParts : null,
-        connection: "connecting",
-        ...patch,
-      }));
+      setState((previous) => {
+        const next: LiveTaskOutputView = {
+          scope: url,
+          output: previous.scope === url ? previous.output : null,
+          dataParts: previous.scope === url ? previous.dataParts : null,
+          connection: "connecting",
+          ...patch,
+        };
+        // Connection notices repeat; an unchanged view keeps subscribers idle.
+        return next.scope === previous.scope &&
+          next.output === previous.output &&
+          next.dataParts === previous.dataParts &&
+          next.connection === previous.connection
+          ? previous
+          : next;
+      });
     };
     if (url && deniedScope.current === url) {
       update({ output: null, dataParts: null, connection: "revoked" });
@@ -307,21 +336,35 @@ export function useLiveTaskOutput({
       clearTimeout(watchdog);
       controller?.abort();
     };
-  }, [url, paused]);
+  }, [url, paused, setState]);
 
-  // Do not render the previous resource even for the render before effect cleanup.
-  return state.scope === url
-    ? {
-        ...state,
-        connection:
-          paused && state.connection !== "revoked"
-            ? ("paused" as const)
-            : state.connection,
-      }
-    : {
-        scope: url,
-        output: null,
-        dataParts: null,
-        connection: "connecting" as const,
-      };
+  // Do not expose the previous resource even for the render before effect cleanup.
+  return useMemo(() => {
+    const idle: LiveTaskOutputView = {
+      scope: url,
+      output: null,
+      dataParts: null,
+      connection: "connecting",
+    };
+    let state: LiveTaskOutputView | undefined;
+    let view = idle;
+    return {
+      subscribe: store.subscribe,
+      get() {
+        const current = store.get();
+        if (current !== state) {
+          state = current;
+          view =
+            current.scope !== url
+              ? idle
+              : paused &&
+                  current.connection !== "revoked" &&
+                  current.connection !== "paused"
+                ? { ...current, connection: "paused" }
+                : current;
+        }
+        return view;
+      },
+    };
+  }, [store, url, paused]);
 }

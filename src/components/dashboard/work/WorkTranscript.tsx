@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   Bot,
@@ -261,7 +268,11 @@ function formatWorkMessageTime(
   };
 }
 
-function CompactionNote({ message }: { message: WorkMessage }) {
+const CompactionNote = memo(function CompactionNote({
+  message,
+}: {
+  message: WorkMessage;
+}) {
   const t = useTranslations("console.conversationOperations");
   const data = messageCompaction(message);
   if (!data) return null;
@@ -283,7 +294,424 @@ function CompactionNote({ message }: { message: WorkMessage }) {
       </pre>
     </details>
   );
-}
+});
+
+const messageActionClassName =
+  "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
+const hoverActionClassName =
+  "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
+
+/**
+ * One transcript entry. Memoized so a streamed increment re-renders only the
+ * live turn: the transcript keeps every prop of a finished message stable.
+ */
+const WorkTranscriptMessage = memo(function WorkTranscriptMessage({
+  message,
+  workspaceSlug,
+  agentName,
+  submitterName,
+  agentId,
+  conversationId,
+  fallbackModelName,
+  sessionTiming,
+  showIdentity,
+  last,
+  streaming: isStreamingMessage,
+  activeLabel,
+  turnErrorCard,
+  treeActionsEnabled,
+  treeActionBlocked,
+  retryMessageId,
+  onTreeAction,
+}: {
+  message: WorkMessage;
+  workspaceSlug: string;
+  agentName: string;
+  submitterName?: string;
+  agentId?: string;
+  conversationId?: string;
+  fallbackModelName?: string | null;
+  /** The session span, standing in for a lone reply without its own timing. */
+  sessionTiming: WorkTiming | null;
+  showIdentity: boolean;
+  last: boolean;
+  streaming: boolean;
+  activeLabel?: string;
+  /** Given only to the failed reply the turn error attaches to. */
+  turnErrorCard?: ReactNode;
+  treeActionsEnabled: boolean;
+  treeActionBlocked: boolean;
+  /** The user turn a retry from this message runs again. */
+  retryMessageId?: string;
+  onTreeAction: (action: WorkTreeAction) => void;
+}) {
+  const t = useTranslations("console.work");
+  const agentsT = useTranslations("console.agents");
+  const composerT = useTranslations("console.workComposer");
+  const common = useTranslations("common");
+  const locale = useLocale();
+  const advisorPart = message.parts.find(
+    (part) => part.type === ADVISOR_SUGGESTIONS_PART,
+  );
+  const advisorResult = AdvisorSuggestionsSchema.safeParse(advisorPart?.data);
+  const advisory = advisorResult.success ? advisorResult.data : null;
+  const advisorOnly =
+    advisorPart !== undefined &&
+    message.parts.every(
+      (part) =>
+        part.type === ADVISOR_SUGGESTIONS_PART ||
+        (part.type === "text" && !part.text),
+    );
+  const actionVisibility = last ? "" : hoverActionClassName;
+  const messageTime = formatWorkMessageTime(message.createdAt, locale);
+  const persistedTiming = messageWorkTiming(message);
+  const fallbackTiming =
+    !persistedTiming &&
+    !advisorOnly &&
+    !isStreamingMessage &&
+    message.role === "assistant"
+      ? sessionTiming
+      : null;
+  const messageTiming = persistedTiming ?? fallbackTiming;
+  // Entry replies keep their process in the timeline; the trace reads it as steps.
+  const traceParts = agentTimelineDisplayParts(message.parts);
+  const turnModelData = message.parts.find(
+    (part) => part.type === "data-agent-turn-model",
+  )?.data;
+  const turnModel =
+    turnModelData &&
+    typeof turnModelData === "object" &&
+    "model" in turnModelData &&
+    typeof turnModelData.model === "string"
+      ? turnModelData.model
+      : null;
+  const messageModelName =
+    advisory?.model ??
+    turnModel ??
+    messageTiming?.modelName ??
+    resolveContextUsage([message])?.modelName ??
+    fallbackModelName;
+  const commandResult = message.parts.find(
+    (part) => part.type === COMMAND_RESULT_PART,
+  )?.data as { text?: string } | undefined;
+  const rawText =
+    message.parts
+      .filter(
+        (part) =>
+          part.type === "text" &&
+          typeof part.text === "string" &&
+          !part.reference,
+      )
+      .map((part) => part.text)
+      .join("\n\n") ||
+    (typeof commandResult?.text === "string" ? commandResult.text : "");
+  const text =
+    message.role === "user"
+      ? displayMessagingUserText(rawText)
+      : isStreamingMessage
+        ? rawText
+        : rawText.trim();
+  // Tool errors are results the model handles; only the runtime outcome fails a turn.
+  const processFailed = message.parts.some(
+    (part) => part.type === "work-runtime" && part.status === "failed",
+  );
+  const attachTurnErrorHere = Boolean(turnErrorCard);
+  const emptyFailedReply =
+    processFailed &&
+    !text &&
+    !message.parts.some((part) => part.type === "file");
+  const source =
+    message.role === "user"
+      ? parseMessagingPromptSource(
+          message.parts.find((part) => part.type === "text")?.text ?? "",
+        )
+      : null;
+  const submitter = source
+    ? [source.userName, getMessagingPlatform(source.platform)?.label]
+        .filter(Boolean)
+        .join(" · ")
+    : submitterName;
+  const messageBody = (
+    <>
+      {message.role === "user" ? (
+        <AgentPromptProvenance parts={message.parts} />
+      ) : null}
+      {message.parts
+        .filter((part) => part.reference)
+        .map((part, index) =>
+          part.reference ? (
+            // biome-ignore lint/suspicious/noArrayIndexKey: Streamed reference parts are append-only and can repeat the same reference; preserve existing disclosure identity.
+            <details key={index} className="my-1 text-xs">
+              <summary className="cursor-pointer break-words">
+                {part.reference.kind === "agent" ? (
+                  <Bot
+                    aria-hidden="true"
+                    className="mr-1 inline size-3.5 align-text-bottom"
+                  />
+                ) : null}
+                @{part.reference.label}
+                {part.reference.kind === "agent" ? (
+                  <span className="ml-2 text-muted-foreground">
+                    {composerT(
+                      part.reference.targetKind === "remote"
+                        ? "remoteAgent"
+                        : "localAgent",
+                    )}
+                  </span>
+                ) : null}
+              </summary>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">
+                {part.text}
+              </pre>
+            </details>
+          ) : null,
+        )}
+      {message.role === "user" ? (
+        message.parts.map((part, index) => {
+          const key = `${message.id}:part:${index}`;
+          if (
+            part.type === "text" &&
+            !part.reference &&
+            typeof part.text === "string"
+          )
+            return (
+              <span key={key} className="whitespace-pre-wrap">
+                {displayMessagingUserText(part.text)}
+              </span>
+            );
+          if (part.type === "file" && allowedFileUrl(part.url))
+            return (
+              <ConversationFilePreview
+                key={key}
+                display="inline"
+                url={part.url}
+                name={part.filename ?? agentsT("attachment")}
+                mimeType={part.mediaType}
+              />
+            );
+          return null;
+        })
+      ) : (
+        <>
+          <div data-ui="work-process" className="w-full empty:hidden">
+            <ConversationContentBlocks
+              messageId={message.id}
+              parts={message.parts}
+              streaming={isStreamingMessage}
+              activeLabel={activeLabel}
+              suppressEmptyProcessFailure={attachTurnErrorHere}
+            />
+          </div>
+          {!rawText ||
+          message.parts.some(
+            (part) => part.type === "text" && !part.reference && part.text,
+          ) ? null : (
+            <AssistantMarkdown text={text} streaming={isStreamingMessage} />
+          )}
+        </>
+      )}
+    </>
+  );
+  const messageDuration = workTimingDuration(messageTiming);
+  const replyMetadata =
+    message.role !== "user" ? (
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
+        {messageModelName ? (
+          <span
+            data-ui="assistant-reply-model"
+            title={messageModelName}
+            className="truncate"
+          >
+            {messageModelName}
+          </span>
+        ) : null}
+        {messageTime ? (
+          <time
+            data-ui="work-message-time"
+            dateTime={message.createdAt}
+            title={messageTime.title}
+          >
+            {messageTime.label}
+          </time>
+        ) : null}
+        {messageTiming &&
+        !isStreamingMessage &&
+        messageDuration !== undefined ? (
+          <WorkTurnTrace
+            messageId={message.id}
+            timing={messageTiming}
+            durationMs={messageDuration}
+            parts={traceParts}
+            modelName={messageModelName}
+            status={
+              processFailed
+                ? "failed"
+                : message.parts.some(
+                      (part) =>
+                        part.type === "work-runtime" &&
+                        part.status === "cancelled",
+                    )
+                  ? "cancelled"
+                  : "completed"
+            }
+          >
+            <WorkElapsed
+              timing={messageTiming}
+              dataUi="work-message-duration"
+            />
+          </WorkTurnTrace>
+        ) : (
+          <WorkElapsed
+            timing={messageTiming}
+            live={isStreamingMessage}
+            dataUi="work-message-duration"
+          />
+        )}
+      </div>
+    ) : null;
+  const treeActions =
+    treeActionsEnabled && !isStreamingMessage ? (
+      <>
+        {message.role === "user" && message.piEntryId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={messageActionClassName}
+            disabled={treeActionBlocked}
+            aria-label={t("tree.edit")}
+            title={t("tree.edit")}
+            onClick={() =>
+              onTreeAction({
+                kind: "edit",
+                messageId: message.id,
+                text: rawText,
+              })
+            }
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+        ) : null}
+        {retryMessageId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={messageActionClassName}
+            disabled={treeActionBlocked}
+            aria-label={t("tree.retry")}
+            title={t("tree.retry")}
+            onClick={() =>
+              onTreeAction({ kind: "retry", messageId: retryMessageId })
+            }
+          >
+            <RotateCcw className="size-3.5" />
+          </Button>
+        ) : null}
+        {message.piEntryId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={messageActionClassName}
+            disabled={treeActionBlocked}
+            aria-label={t("tree.branch")}
+            title={t("tree.branch")}
+            onClick={() =>
+              onTreeAction({ kind: "branch", messageId: message.id })
+            }
+          >
+            <GitBranch className="size-3.5" />
+          </Button>
+        ) : null}
+      </>
+    ) : null;
+  return (
+    <ConversationMessageShell
+      from={message.role === "user" ? "user" : "assistant"}
+      name={agentName}
+      showIdentity={showIdentity}
+      metadata={replyMetadata}
+      data-message-id={message.id}
+      aria-busy={isStreamingMessage || undefined}
+    >
+      {showIdentity ? null : replyMetadata}
+      {message.role === "user" && submitter ? (
+        <div
+          data-ui="work-message-submitter"
+          className="mb-1 text-xs text-muted-foreground"
+        >
+          {submitter}
+        </div>
+      ) : null}
+      {message.role === "user" ? (
+        <MessageBubble
+          variant="soft"
+          className={conversationUserBubbleClassName}
+        >
+          <MessageBubbleContent>{messageBody}</MessageBubbleContent>
+        </MessageBubble>
+      ) : (
+        messageBody
+      )}
+      {attachTurnErrorHere ? (
+        <div className="mt-1 w-full">{turnErrorCard}</div>
+      ) : null}
+      {message.role === "assistant" ? (
+        <ConversationBudgetWarnings
+          parts={message.parts}
+          workspaceSlug={workspaceSlug}
+          live={isStreamingMessage}
+        />
+      ) : null}
+      {message.role === "assistant" &&
+      !isStreamingMessage &&
+      !advisorOnly &&
+      !(attachTurnErrorHere && emptyFailedReply) ? (
+        <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
+          {text ? (
+            <CopyButton
+              text={text}
+              label={common("copy")}
+              iconOnly
+              className={messageActionClassName}
+            />
+          ) : null}
+          {agentId && conversationId && !emptyFailedReply ? (
+            <AgentMessageFeedback
+              agentId={agentId}
+              conversationId={conversationId}
+              messageId={message.id}
+            />
+          ) : null}
+          {treeActions}
+        </MessageFooter>
+      ) : null}
+      {message.role === "user" ? (
+        <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
+          {messageTime ? (
+            <time
+              data-ui="work-message-time"
+              dateTime={message.createdAt}
+              title={messageTime.title}
+            >
+              {messageTime.label}
+            </time>
+          ) : null}
+          {text ? (
+            <CopyButton
+              text={text}
+              label={common("copy")}
+              iconOnly
+              className={messageActionClassName}
+            />
+          ) : null}
+          {treeActions}
+        </MessageFooter>
+      ) : null}
+    </ConversationMessageShell>
+  );
+});
 
 export function WorkTranscript({
   workspaceSlug,
@@ -340,11 +768,12 @@ export function WorkTranscript({
 }) {
   const t = useTranslations("console.work");
   const agentsT = useTranslations("console.agents");
-  const composerT = useTranslations("console.workComposer");
-  const common = useTranslations("common");
-  const locale = useLocale();
   const [treeAction, setTreeAction] = useState<WorkTreeAction | null>(null);
   const [editText, setEditText] = useState("");
+  const openTreeAction = useCallback(({ text, ...action }: WorkTreeAction) => {
+    if (text !== undefined) setEditText(text);
+    setTreeAction(action);
+  }, []);
   const lastUserMessage = messages.findLast(
     (message) => message.role === "user",
   );
@@ -394,8 +823,6 @@ export function WorkTranscript({
     )
       setTreeAction(null);
   };
-  const messageActionClassName =
-    "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
   const streamPersisted =
     streamStartedAt !== undefined &&
     messages.some(
@@ -403,11 +830,11 @@ export function WorkTranscript({
         (message.role === "assistant" || isConversationControl(message)) &&
         messageWorkTiming(message)?.startedAt === streamStartedAt,
     );
-  const transcript: WorkMessage[] =
-    includeStreamTurn && !streamPersisted
-      ? [
-          ...messages,
-          {
+  const liveTurn = includeStreamTurn && !streamPersisted;
+  const streamMessage = useMemo<WorkMessage | null>(
+    () =>
+      liveTurn
+        ? {
             id: "work-stream",
             role: "assistant",
             ...(streamStartedAt
@@ -424,9 +851,37 @@ export function WorkTranscript({
               runtimeKind: streamRuntimeKind,
               modelName: streamModelName,
             }) as WorkPart[],
-          },
-        ]
-      : messages;
+          }
+        : null,
+    [
+      liveTurn,
+      streamText,
+      streamActivities,
+      streamTodos,
+      streamBudgetWarning,
+      streamRuleTriggers,
+      streamStartedAt,
+      streamRuntimeKind,
+      streamModelName,
+    ],
+  );
+  const transcript = streamMessage ? [...messages, streamMessage] : messages;
+  const singleReply =
+    messages.filter((message) => message.role === "assistant").length === 1;
+  const sessionTiming = useMemo<WorkTiming | null>(() => {
+    if (!singleReply) return null;
+    const sessionStart = Date.parse(sessionStartedAt ?? "");
+    const sessionEnd = Date.parse(sessionCompletedAt ?? "");
+    return Number.isFinite(sessionStart) &&
+      Number.isFinite(sessionEnd) &&
+      sessionEnd >= sessionStart
+      ? {
+          startedAt: sessionStart,
+          completedAt: sessionEnd,
+          durationMs: sessionEnd - sessionStart,
+        }
+      : null;
+  }, [singleReply, sessionStartedAt, sessionCompletedAt]);
 
   if (!transcript.length) {
     return (
@@ -454,6 +909,8 @@ export function WorkTranscript({
         (part) => part.type === "work-runtime" && part.status === "failed",
       ),
   );
+  const activeLabel = t(executionStageKeys[executionStage]);
+  const messageTreeActions = treeActionsEnabled && Boolean(onTreeAction);
 
   return (
     <>
@@ -465,393 +922,37 @@ export function WorkTranscript({
           if (messageCompaction(message))
             return <CompactionNote key={message.id} message={message} />;
           const isStreamingMessage = message.id === "work-stream" && streaming;
-          const advisorPart = message.parts.find(
-            (part) => part.type === ADVISOR_SUGGESTIONS_PART,
-          );
-          const advisorResult = AdvisorSuggestionsSchema.safeParse(
-            advisorPart?.data,
-          );
-          const advisory = advisorResult.success ? advisorResult.data : null;
-          const advisorOnly =
-            advisorPart !== undefined &&
-            message.parts.every(
-              (part) =>
-                part.type === ADVISOR_SUGGESTIONS_PART ||
-                (part.type === "text" && !part.text),
-            );
-          const actionVisibility =
-            messageIndex === transcript.length - 1
-              ? ""
-              : "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
-          const messageTime = formatWorkMessageTime(message.createdAt, locale);
-          const persistedTiming = messageWorkTiming(message);
-          const sessionStart = Date.parse(sessionStartedAt ?? "");
-          const sessionEnd = Date.parse(sessionCompletedAt ?? "");
-          const fallbackTiming: WorkTiming | null =
-            !persistedTiming &&
-            !advisorOnly &&
-            !isStreamingMessage &&
-            message.role === "assistant" &&
-            messages.filter((item) => item.role === "assistant").length === 1 &&
-            Number.isFinite(sessionStart) &&
-            Number.isFinite(sessionEnd) &&
-            sessionEnd >= sessionStart
-              ? {
-                  startedAt: sessionStart,
-                  completedAt: sessionEnd,
-                  durationMs: sessionEnd - sessionStart,
-                }
-              : null;
-          const messageTiming = persistedTiming ?? fallbackTiming;
-          // Entry replies keep their process in the timeline; the trace reads it as steps.
-          const traceParts = agentTimelineDisplayParts(message.parts);
-          const turnModelData = message.parts.find(
-            (part) => part.type === "data-agent-turn-model",
-          )?.data;
-          const turnModel =
-            turnModelData &&
-            typeof turnModelData === "object" &&
-            "model" in turnModelData &&
-            typeof turnModelData.model === "string"
-              ? turnModelData.model
-              : null;
-          const messageModelName =
-            advisory?.model ??
-            turnModel ??
-            messageTiming?.modelName ??
-            resolveContextUsage([message])?.modelName ??
-            fallbackModelName;
-          const commandResult = message.parts.find(
-            (part) => part.type === COMMAND_RESULT_PART,
-          )?.data as { text?: string } | undefined;
-          const rawText =
-            message.parts
-              .filter(
-                (part) =>
-                  part.type === "text" &&
-                  typeof part.text === "string" &&
-                  !part.reference,
-              )
-              .map((part) => part.text)
-              .join("\n\n") ||
-            (typeof commandResult?.text === "string" ? commandResult.text : "");
-          const text =
-            message.role === "user"
-              ? displayMessagingUserText(rawText)
-              : isStreamingMessage
-                ? rawText
-                : rawText.trim();
-          // Tool errors are results the model handles; only the runtime outcome fails a turn.
-          const processFailed = message.parts.some(
-            (part) => part.type === "work-runtime" && part.status === "failed",
-          );
-          const attachTurnErrorHere =
-            errorAttachedToLastAssistant &&
-            messageIndex === transcript.length - 1;
-          const emptyFailedReply =
-            processFailed &&
-            !text &&
-            !message.parts.some((part) => part.type === "file");
-          const source =
-            message.role === "user"
-              ? parseMessagingPromptSource(
-                  message.parts.find((part) => part.type === "text")?.text ??
-                    "",
-                )
-              : null;
-          const submitter = source
-            ? [source.userName, getMessagingPlatform(source.platform)?.label]
-                .filter(Boolean)
-                .join(" · ")
-            : submitterName;
-          const messageBody = (
-            <>
-              {message.role === "user" ? (
-                <AgentPromptProvenance parts={message.parts} />
-              ) : null}
-              {message.parts
-                .filter((part) => part.reference)
-                .map((part, index) =>
-                  part.reference ? (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: Streamed reference parts are append-only and can repeat the same reference; preserve existing disclosure identity.
-                    <details key={index} className="my-1 text-xs">
-                      <summary className="cursor-pointer break-words">
-                        {part.reference.kind === "agent" ? (
-                          <Bot
-                            aria-hidden="true"
-                            className="mr-1 inline size-3.5 align-text-bottom"
-                          />
-                        ) : null}
-                        @{part.reference.label}
-                        {part.reference.kind === "agent" ? (
-                          <span className="ml-2 text-muted-foreground">
-                            {composerT(
-                              part.reference.targetKind === "remote"
-                                ? "remoteAgent"
-                                : "localAgent",
-                            )}
-                          </span>
-                        ) : null}
-                      </summary>
-                      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">
-                        {part.text}
-                      </pre>
-                    </details>
-                  ) : null,
-                )}
-              {message.role === "user" ? (
-                message.parts.map((part, index) => {
-                  const key = `${message.id}:part:${index}`;
-                  if (
-                    part.type === "text" &&
-                    !part.reference &&
-                    typeof part.text === "string"
-                  )
-                    return (
-                      <span key={key} className="whitespace-pre-wrap">
-                        {displayMessagingUserText(part.text)}
-                      </span>
-                    );
-                  if (part.type === "file" && allowedFileUrl(part.url))
-                    return (
-                      <ConversationFilePreview
-                        key={key}
-                        display="inline"
-                        url={part.url}
-                        name={part.filename ?? agentsT("attachment")}
-                        mimeType={part.mediaType}
-                      />
-                    );
-                  return null;
-                })
-              ) : (
-                <>
-                  <div data-ui="work-process" className="w-full empty:hidden">
-                    <ConversationContentBlocks
-                      messageId={message.id}
-                      parts={message.parts}
-                      streaming={isStreamingMessage}
-                      activeLabel={t(executionStageKeys[executionStage])}
-                      suppressEmptyProcessFailure={attachTurnErrorHere}
-                    />
-                  </div>
-                  {!rawText ||
-                  message.parts.some(
-                    (part) =>
-                      part.type === "text" && !part.reference && part.text,
-                  ) ? null : (
-                    <AssistantMarkdown
-                      text={text}
-                      streaming={isStreamingMessage}
-                    />
-                  )}
-                </>
-              )}
-            </>
-          );
-          const showIdentity =
-            messageIndex === 0 ||
-            transcript[messageIndex - 1]?.role !== "assistant";
-          const messageDuration = workTimingDuration(messageTiming);
-          const replyMetadata =
-            message.role !== "user" ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
-                {messageModelName ? (
-                  <span
-                    data-ui="assistant-reply-model"
-                    title={messageModelName}
-                    className="truncate"
-                  >
-                    {messageModelName}
-                  </span>
-                ) : null}
-                {messageTime ? (
-                  <time
-                    data-ui="work-message-time"
-                    dateTime={message.createdAt}
-                    title={messageTime.title}
-                  >
-                    {messageTime.label}
-                  </time>
-                ) : null}
-                {messageTiming &&
-                !isStreamingMessage &&
-                messageDuration !== undefined ? (
-                  <WorkTurnTrace
-                    messageId={message.id}
-                    timing={messageTiming}
-                    durationMs={messageDuration}
-                    parts={traceParts}
-                    modelName={messageModelName}
-                    status={
-                      processFailed
-                        ? "failed"
-                        : message.parts.some(
-                              (part) =>
-                                part.type === "work-runtime" &&
-                                part.status === "cancelled",
-                            )
-                          ? "cancelled"
-                          : "completed"
-                    }
-                  >
-                    <WorkElapsed
-                      timing={messageTiming}
-                      dataUi="work-message-duration"
-                    />
-                  </WorkTurnTrace>
-                ) : (
-                  <WorkElapsed
-                    timing={messageTiming}
-                    live={isStreamingMessage}
-                    dataUi="work-message-duration"
-                  />
-                )}
-              </div>
-            ) : null;
-          const treeActions =
-            treeActionsEnabled && onTreeAction && !isStreamingMessage ? (
-              <>
-                {message.role === "user" && message.piEntryId ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={messageActionClassName}
-                    disabled={treeActionBlocked}
-                    aria-label={t("tree.edit")}
-                    title={t("tree.edit")}
-                    onClick={() => {
-                      setEditText(rawText);
-                      setTreeAction({ kind: "edit", messageId: message.id });
-                    }}
-                  >
-                    <Pencil className="size-3.5" />
-                  </Button>
-                ) : null}
-                {message.id === lastTurnMessage?.id &&
-                lastUserMessage?.piEntryId ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={messageActionClassName}
-                    disabled={treeActionBlocked}
-                    aria-label={t("tree.retry")}
-                    title={t("tree.retry")}
-                    onClick={() =>
-                      setTreeAction({
-                        kind: "retry",
-                        messageId: lastUserMessage.id,
-                      })
-                    }
-                  >
-                    <RotateCcw className="size-3.5" />
-                  </Button>
-                ) : null}
-                {message.piEntryId ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={messageActionClassName}
-                    disabled={treeActionBlocked}
-                    aria-label={t("tree.branch")}
-                    title={t("tree.branch")}
-                    onClick={() =>
-                      setTreeAction({ kind: "branch", messageId: message.id })
-                    }
-                  >
-                    <GitBranch className="size-3.5" />
-                  </Button>
-                ) : null}
-              </>
-            ) : null;
+          const last = messageIndex === transcript.length - 1;
           return (
-            <ConversationMessageShell
+            <WorkTranscriptMessage
               key={message.id}
-              from={message.role === "user" ? "user" : "assistant"}
-              name={agentName}
-              showIdentity={showIdentity}
-              metadata={replyMetadata}
-              data-message-id={message.id}
-              aria-busy={isStreamingMessage || undefined}
-            >
-              {showIdentity ? null : replyMetadata}
-              {message.role === "user" && submitter ? (
-                <div
-                  data-ui="work-message-submitter"
-                  className="mb-1 text-xs text-muted-foreground"
-                >
-                  {submitter}
-                </div>
-              ) : null}
-              {message.role === "user" ? (
-                <MessageBubble
-                  variant="soft"
-                  className={conversationUserBubbleClassName}
-                >
-                  <MessageBubbleContent>{messageBody}</MessageBubbleContent>
-                </MessageBubble>
-              ) : (
-                messageBody
-              )}
-              {attachTurnErrorHere ? (
-                <div className="mt-1 w-full">{turnErrorCard}</div>
-              ) : null}
-              {message.role === "assistant" ? (
-                <ConversationBudgetWarnings
-                  parts={message.parts}
-                  workspaceSlug={workspaceSlug}
-                  live={isStreamingMessage}
-                />
-              ) : null}
-              {message.role === "assistant" &&
-              !isStreamingMessage &&
-              !advisorOnly &&
-              !(attachTurnErrorHere && emptyFailedReply) ? (
-                <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
-                  {text ? (
-                    <CopyButton
-                      text={text}
-                      label={common("copy")}
-                      iconOnly
-                      className={messageActionClassName}
-                    />
-                  ) : null}
-                  {agentId && conversationId && !emptyFailedReply ? (
-                    <AgentMessageFeedback
-                      agentId={agentId}
-                      conversationId={conversationId}
-                      messageId={message.id}
-                    />
-                  ) : null}
-                  {treeActions}
-                </MessageFooter>
-              ) : null}
-              {message.role === "user" ? (
-                <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
-                  {messageTime ? (
-                    <time
-                      data-ui="work-message-time"
-                      dateTime={message.createdAt}
-                      title={messageTime.title}
-                    >
-                      {messageTime.label}
-                    </time>
-                  ) : null}
-                  {text ? (
-                    <CopyButton
-                      text={text}
-                      label={common("copy")}
-                      iconOnly
-                      className={messageActionClassName}
-                    />
-                  ) : null}
-                  {treeActions}
-                </MessageFooter>
-              ) : null}
-            </ConversationMessageShell>
+              message={message}
+              workspaceSlug={workspaceSlug}
+              agentName={agentName}
+              submitterName={submitterName}
+              agentId={agentId}
+              conversationId={conversationId}
+              fallbackModelName={fallbackModelName}
+              sessionTiming={sessionTiming}
+              showIdentity={
+                messageIndex === 0 ||
+                transcript[messageIndex - 1]?.role !== "assistant"
+              }
+              last={last}
+              streaming={isStreamingMessage}
+              activeLabel={isStreamingMessage ? activeLabel : undefined}
+              turnErrorCard={
+                errorAttachedToLastAssistant && last ? turnErrorCard : undefined
+              }
+              treeActionsEnabled={messageTreeActions}
+              treeActionBlocked={treeActionBlocked}
+              retryMessageId={
+                message.id === lastTurnMessage?.id && lastUserMessage?.piEntryId
+                  ? lastUserMessage.id
+                  : undefined
+              }
+              onTreeAction={openTreeAction}
+            />
           );
         })}
         {turnErrorCard && !errorAttachedToLastAssistant ? (

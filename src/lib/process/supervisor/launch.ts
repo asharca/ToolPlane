@@ -631,6 +631,7 @@ export async function launchProcess(
         deploymentId,
         name: managedSpec.name,
         pid: child.pid,
+        ownerPid: process.pid,
         port: null,
         status: "provisioning",
         updatedAt: new Date().toISOString(),

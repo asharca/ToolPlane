@@ -140,6 +140,15 @@
 - **约束层（结构）**：[`src/lib/conversation/a2a-parts.ts`](src/lib/conversation/a2a-parts.ts) 中 `a2aDeliverableParts` 先执行 `a2aWireContentParts` 文件解析，再处理文本与 JSON 数据。
 - **确认日期**：2026-12-02（线上 `v0.47.1` 现场确认）。
 
+### TP-L077：服务端被杀后遗留的 MCP 子进程会让后续每次启动都绕开它，失败原因要查到底再判“无关”
+
+**规则**：supervisor 注册表里活着的条目会被当成“另一个 worker 正在负责”，新实例不再自己启动。所以条目必须记录启动它的服务端 PID（`ownerPid`），启动恢复时先清理父进程已不是登记服务端的子进程，再按数据库状态重建连接。回合在准备阶段失败时，要把失败复现到具体错误，不能凭“发生在我改的代码之前”判定与改动无关。
+
+- **错误与原因（2026-12-04）**：上一轮验收里 Assistant 回合两次在准备阶段约 65ms 失败，日志只有泛化的 `CHAT_RUN_FAILED`，当时判定与改动无关、没有继续查。用一次性脚本按回合的准备步骤逐个调用，`buildChatToolSet` 抛出 `MCP_CONNECTION_UNAVAILABLE`。原因是 DeepWiki 远程 MCP 有一个 11 月 10 日遗留的 `mcp-http-bridge.mjs`，父进程退出后被 PID 1 收养，注册表里仍是 `running`。`launchProcess` 因此每次都直接返回，本进程没有本地条目，`liveMcpRuntimeSnapshot` 为空。凡是授权了该 MCP 的 Assistant 都无法执行，直到有人手动结束这个进程。
+- **下次怎么验证**：`tests/unit/supervisor-readiness.test.ts` 用真实 procfs 父子关系断言：父进程不是登记服务端的子进程会被停止并移除注册表，仍由登记服务端作为父进程的条目会保留。接管或重启服务端后，真实跑一次带远程 MCP 授权的 Assistant 回合。
+- **约束层（结构＋检查）**：[`registry.ts`](src/lib/process/supervisor/registry.ts) 的 `ownerPid` 与 `orphanedRegistries`，[`supervisor.ts`](src/lib/process/supervisor.ts) 的 `reapOrphanedProcesses`，在 [`instrumentation.node.ts`](src/instrumentation.node.ts) 的启动恢复中先于 `reconcileDeployments` 执行。
+- **确认日期**：2026-12-04。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文
@@ -797,3 +806,13 @@
 - **下次怎么验证**：在运行中的浏览器点击侧栏“反馈”或报错条“反馈此问题”，拖拽框选局部区域并确认，检查反馈表单中预览图像与原页面局部 UI 排版一致，且点击“重新选择位置”可在原快照上重新裁剪。
 - **约束层（结构＋检查）**：[`error-capture.ts`](src/lib/feedback/error-capture.ts)、[`FeedbackScreenshotCapture.tsx`](src/components/dashboard/FeedbackScreenshotCapture.tsx)、[`FeedbackClient.tsx`](src/components/dashboard/FeedbackClient.tsx)；单元回归见 [`feedback-capture.test.ts`](tests/unit/feedback-capture.test.ts)。
 - **确认日期**：2026-11-27（用户反馈）。
+
+### TP-L076：逐帧追加的正文不能交给 Streamdown 的 transition 提交，要在真实浏览器里逐帧测 DOM 增长
+
+**规则**：正文按帧平滑输出时，Streamdown 必须同步提交块。它在 `mode="streaming"` 下默认用 transition 提交块，每帧的更新和每次增量引发的整段转写重渲染都会打断这个 transition，结果文字停住，直到输出暂停才整段跳出。判断是否平滑，要在真实浏览器里逐帧记录正文 DOM 的长度，并同时记录 SSE 增量到达的时间；单测里 hook 返回值逐帧增长，不代表页面真的在逐帧变化。
+
+- **错误与原因（2026-12-03）**：`useSmoothText` 的单元探针显示 210 字在约 18 帧内均匀放出，但真实 Work 页面每次都整段跳出约 200 字。逐帧记录发现：hook 每帧都在调用 `setShown`，Streamdown 的块却一直停在旧内容。改用 `startTransition` 提交后问题更严重：生产构建中 SSE 每约 80ms 到一次增量，正文 DOM 却从 2 字直接跳到 587 字。后来改为传 `animated` 让 Streamdown 走同步路径，同时 `isAnimating={false}`，不启用它自带的动画插件（它会在每次渲染时把已显示字符的动画时长改成 0）。之后生产构建中同一类回合的 DOM 共变化 108 次，每次中位 6 字、最多 15 字。此外，块已经不是最后一个、`streaming` 变为 false 之后仍可能继续增长，平滑开关因此必须一旦开启就保持开启。
+- **下次怎么验证**：在生产构建上，用 rAF 记录最后一条消息内各个 `[aria-live]` 区域的文本长度变化，同时包装 `EventSource` 记录增量到达时间。正文的增长步长应明显小于增量的突发量，并在增量到达后的几百毫秒内跟上。开发模式下整段转写每次重渲染约 150–300ms，用它衡量流畅度会失真。
+- **约束层（结构）**：[`ConversationMessage.tsx`](src/components/dashboard/ConversationMessage.tsx) 的 `AssistantMarkdown` 是唯一的流式 Streamdown 入口，同步提交的原因写在它的注释里；未闭合代码块的状态由同文件的 `OpenFenceContext` 提供。[`use-smooth-text.ts`](src/lib/hooks/use-smooth-text.ts) 中 `paced` 一旦开启就不再关闭。
+- **重渲染补充（2026-12-04）**：上一轮遗留的流式卡顿，jsdom 测量里历史消息和侧栏的渲染次数都降到 0，可生产构建里 Work 帧时长 p95 仍约 100ms。真实浏览器 CPU profile 显示主要开销是 motion 的 `measureScroll`：流式消息每次重新投影，已结束的待办和过程块拿到新对象后跟着重渲染，它们带 `layout` 的 motion 子节点在每次渲染时都会让整棵 projection 树重新测量 DOM。`ConversationTodoBlock` 和 `ConversationProcessBlock` 改为内容不变就跳过渲染之后，`measureScroll` 在 15 秒采样中从约 3.5 秒降到 83ms。剩下的开销是浏览器自身的 Paint 和 Layerize，与页面 DOM 规模有关。下次要先在生产构建里用 CPU profile 和 React 提交记录找出每次增量实际重渲染的组件，再决定改哪里；jsdom 没有布局，测不到 motion 的测量开销。
+- **确认日期**：2026-12-03。

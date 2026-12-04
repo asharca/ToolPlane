@@ -47,6 +47,12 @@ function DraftConversation({
   );
 }
 
+/** Streaming replies wrap freshly revealed characters in fade-in spans. */
+function streamedText(text: string) {
+  return (_: string, element: Element | null) =>
+    element?.tagName === "P" && element.textContent === text;
+}
+
 describe("WorkspaceAssistantChat", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -152,7 +158,7 @@ describe("WorkspaceAssistantChat", () => {
       await userEvent.click(
         screen.getByRole("button", { name: "Send message" }),
       );
-      await screen.findByText("New Run is active");
+      await screen.findByText(streamedText("New Run is active"));
       const composer = screen.getByRole("textbox", { name: "Send message" });
       expect(composer).toHaveValue("");
       await userEvent.type(composer, "Keep the next unsent draft");
@@ -318,7 +324,7 @@ describe("WorkspaceAssistantChat", () => {
       await act(async () => {
         poll();
       });
-      await screen.findByText("Other tab B is generating");
+      await screen.findByText(streamedText("Other tab B is generating"));
       await userEvent.click(
         screen.getByRole("button", { name: "Request stop" }),
       );
@@ -327,7 +333,9 @@ describe("WorkspaceAssistantChat", () => {
         await screen.findByText(/Stop requested · awaiting confirmation/),
       ).toBeInTheDocument();
       expect(screen.getAllByText("Local A completed")).toHaveLength(1);
-      expect(screen.getAllByText("Other tab B is generating")).toHaveLength(1);
+      expect(
+        screen.getAllByText(streamedText("Other tab B is generating")),
+      ).toHaveLength(1);
       expect(submissions).toHaveLength(1);
       expect(
         requests.mock.calls.some(([url]) =>
