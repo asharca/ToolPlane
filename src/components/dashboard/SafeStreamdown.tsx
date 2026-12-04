@@ -15,6 +15,7 @@ import rehypeSanitize, {
   type Options as SanitizeSchema,
 } from "rehype-sanitize";
 import { graphemes } from "@/lib/graphemes";
+import { remarkCjkAutolinkLiteral } from "@/lib/markdown/remark-cjk-autolink-literal";
 
 // Untrusted assistant and marketplace markdown must never mount executable HTML,
 // even when a caller supplies extra allowed tags or custom renderers.
@@ -41,7 +42,11 @@ const blockedTags: Record<string, true> = {
 const blockedComponents = Object.fromEntries(
   BLOCKED_HTML.map((tag) => [tag, () => null]),
 ) as NonNullable<StreamdownProps["components"]>;
-const softBreakPlugins = [...Object.values(defaultRemarkPlugins), remarkBreaks];
+const markdownRemarkPlugins: NonNullable<StreamdownProps["remarkPlugins"]> = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkCjkAutolinkLiteral,
+];
+const softBreakPlugins = [...markdownRemarkPlugins, remarkBreaks];
 const sanitizeEntry: unknown = defaultRehypePlugins.sanitize;
 const markdownSchema = (
   Array.isArray(sanitizeEntry) && sanitizeEntry[1]
@@ -208,15 +213,13 @@ export function SafeStreamdown({
     },
     [allowElement],
   );
-  const effectiveRemarkPlugins = useMemo(
-    () =>
-      preserveSoftBreaks
-        ? remarkPlugins
-          ? [...remarkPlugins, remarkBreaks]
-          : softBreakPlugins
-        : remarkPlugins,
-    [preserveSoftBreaks, remarkPlugins],
-  );
+  const effectiveRemarkPlugins = useMemo(() => {
+    if (!remarkPlugins)
+      return preserveSoftBreaks ? softBreakPlugins : markdownRemarkPlugins;
+    return preserveSoftBreaks
+      ? [...remarkPlugins, remarkCjkAutolinkLiteral, remarkBreaks]
+      : [...remarkPlugins, remarkCjkAutolinkLiteral];
+  }, [preserveSoftBreaks, remarkPlugins]);
 
   return (
     <Streamdown
