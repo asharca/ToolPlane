@@ -16,16 +16,13 @@ import type { AgentRunDetail as AgentRunDetailView } from "@/lib/observability/v
 import { A2ATaskConversation } from "./A2ATaskDetail";
 import { A2ATaskTable } from "./A2ATaskTable";
 import { McpCallTable } from "./McpCallTable";
-import { Duration, RelativeTime, StatusBadge } from "./LogPrimitives";
+import {
+  Duration,
+  RelativeTime,
+  StatusBadge,
+  traceStatus,
+} from "./LogPrimitives";
 import { Timeline } from "./Timeline";
-
-function toTraceStatus(state: string): AgentTraceSpan["status"] {
-  if (state === "completed" || state === "success") return "completed";
-  if (state === "failed" || state === "rejected" || state === "error")
-    return "failed";
-  if (state === "canceled" || state === "cancelled") return "cancelled";
-  return "running";
-}
 
 export function AgentRunDetail({
   detail,
@@ -110,7 +107,7 @@ export function AgentRunDetail({
     if (!hasSpans) return null;
     const runStartMs = Date.parse(summary.startedAt);
     if (!Number.isFinite(runStartMs)) return null;
-    const rootStatus = toTraceStatus(summary.state);
+    const rootStatus = traceStatus(summary.state);
     const childSpans: AgentTraceSpan[] = [];
     const seenIds = new Set<string>([summary.taskId]);
     for (const call of [...detail.toolCalls, ...detail.mcpCalls]) {
@@ -133,7 +130,7 @@ export function AgentRunDetail({
         kind: "tool",
         startMs,
         durationMs: dur,
-        status: toTraceStatus(call.outcome),
+        status: traceStatus(call.outcome),
         error: call.error ?? undefined,
       });
     }
@@ -158,7 +155,7 @@ export function AgentRunDetail({
         kind: "agent",
         startMs,
         durationMs: dur,
-        status: toTraceStatus(del.state),
+        status: traceStatus(del.state),
         error: del.error
           ? (describeRuntimeError(del.error)?.text ?? del.error)
           : undefined,

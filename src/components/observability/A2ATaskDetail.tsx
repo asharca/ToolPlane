@@ -31,6 +31,7 @@ import {
   EmptyState,
   RelativeTime,
   StatusBadge,
+  traceStatus,
 } from "./LogPrimitives";
 import { BodyNotice, ContentBlocks, JsonPanel } from "./ProtocolContent";
 import { Timeline } from "./Timeline";
@@ -289,12 +290,6 @@ export function A2ATaskDetail({ detail }: { detail: A2ATaskDetailView }) {
   );
   const traceRun = useMemo<AgentTraceRun | null>(() => {
     if (detail.tree.length <= 1) return null;
-    const toStatus = (state: string): AgentTraceSpan["status"] => {
-      if (state === "completed") return "completed";
-      if (state === "failed" || state === "rejected") return "failed";
-      if (state === "canceled") return "cancelled";
-      return "running";
-    };
     const starts = detail.tree
       .map((node) => Date.parse(node.startedAt))
       .filter((ms) => Number.isFinite(ms));
@@ -328,7 +323,7 @@ export function A2ATaskDetail({ detail }: { detail: A2ATaskDetailView }) {
         kind: "agent",
         startMs,
         durationMs,
-        status: toStatus(node.state),
+        status: traceStatus(node.state),
       };
     });
     const totalDuration = Math.max(
@@ -338,7 +333,7 @@ export function A2ATaskDetail({ detail }: { detail: A2ATaskDetailView }) {
     return {
       id: summary.taskId,
       name: `${summary.from.name} → ${summary.to.name}`,
-      status: toStatus(summary.state),
+      status: traceStatus(summary.state),
       startedAt: summary.startedAt,
       durationMs: totalDuration,
       spans,

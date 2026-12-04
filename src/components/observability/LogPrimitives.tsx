@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import type { AgentTraceSpan } from "@/components/agents/agent-traces";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { PanelRightOpen, ScrollText } from "lucide-react";
@@ -104,12 +105,32 @@ export function Duration({ ms }: { ms: number | null }) {
   );
 }
 
-export function StatusBadge({ status }: { status: string }) {
-  const t = useTranslations("console.observability.viewer");
-  const normalized = status
+/** Task, run and call states arrive as `TASK_STATE_COMPLETED`, `completed` or `success`. */
+function normalizeRunState(status: string): string {
+  return status
     .replace(/^TASK_STATE_/, "")
     .toLowerCase()
     .replace(/_/g, "-");
+}
+
+export function traceStatus(status: string): AgentTraceSpan["status"] {
+  const normalized = normalizeRunState(status);
+  if (normalized === "completed" || normalized === "success")
+    return "completed";
+  if (
+    normalized === "failed" ||
+    normalized === "rejected" ||
+    normalized === "error"
+  )
+    return "failed";
+  if (normalized === "canceled" || normalized === "cancelled")
+    return "cancelled";
+  return "running";
+}
+
+export function StatusBadge({ status }: { status: string }) {
+  const t = useTranslations("console.observability.viewer");
+  const normalized = normalizeRunState(status);
   const success = ["success", "completed"].includes(normalized);
   const error = [
     "error",
