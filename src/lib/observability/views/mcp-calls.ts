@@ -218,7 +218,7 @@ async function summaries(rows: CallRow[]): Promise<McpCallSummary[]> {
     error:
       row.outcome === "success" || row.outcome === "cancelled"
         ? null
-        : row.message,
+        : (row.errorCode ?? row.message),
   }));
 }
 

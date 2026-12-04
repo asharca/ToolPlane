@@ -3126,8 +3126,7 @@
       "descriptionColumn": "Description",
       "curated": "Curated",
       "github": "GitHub",
-      "installed": "Installed",
-      "skills": "skills"
+      "installed": "Installed"
     },
     "toolkits": {
       "historyTitle": "Toolkit history",
@@ -4694,7 +4693,7 @@
       "createOneAboveToConnectAnAgentOrCli": "Create one above to connect an agent or CLI.",
       "untitledToken": "Untitled token",
       "neverUsed": "never used",
-      "created": "· created"
+      "created": "created"
     },
     "sandboxes": {
       "image": "Image",

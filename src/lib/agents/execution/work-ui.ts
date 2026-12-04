@@ -222,7 +222,6 @@ export async function handleWorkUi(
             grant.workspaceId !== work.workspaceId ||
             grant.agentId !== work.agentId ||
             grant.actorId !== principal.user.id ||
-            grant.agentRevisionId !== work.agentRevisionId ||
             grant.ancestorTaskIds.length ||
             task.parentTaskId ||
             task.rootTaskId !== task.id ||
@@ -232,9 +231,13 @@ export async function handleWorkUi(
         )
           throw new TaskNotFoundError();
         const live = work.status === "running" && !work.cancelRequestedAt;
+        // Applying a new revision keeps the Work session; the task from its
+        // previous turn stays pinned to the old revision and is history only.
         const taskLive =
           !task ||
-          (task.leaseToken === work.uiLease &&
+          (isLocalGrant(grant) &&
+            grant.agentRevisionId === work.agentRevisionId &&
+            task.leaseToken === work.uiLease &&
             task.phase === "executing" &&
             task.state === TaskState.TASK_STATE_WORKING &&
             !task.cancelRequestedAt &&
