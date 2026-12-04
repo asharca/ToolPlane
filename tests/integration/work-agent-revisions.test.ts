@@ -1168,7 +1168,7 @@ describe.sequential("Work and local A2A owner revisions", () => {
     });
   });
   it("answers admitted Work dialogs through the current task lease and rejects stale replies", async () => {
-    const { agent, revision } = await fixture();
+    const { agent, config, revision } = await fixture();
     const work = await createWorkSession({
       workspaceId,
       agentId: agent.id,
@@ -1269,6 +1269,25 @@ describe.sequential("Work and local A2A owner revisions", () => {
     });
     expect((await view({ ...response, id: "stale-dialog" })).status).toBe(404);
     expect((await (await view()).json()).execution.uiRequests).toEqual([]);
+    await db.workSession.update({
+      where: { id: work.id },
+      data: { status: "idle" },
+    });
+    const upgraded = await publishAgentRevision(workspaceId, agent.id, {
+      expectedRevisionId: revision.id,
+      config: { ...config, systemPrompt: "upgraded prompt" },
+    });
+    await db.workSession.update({
+      where: { id: work.id },
+      data: { agentRevisionId: upgraded.id },
+    });
+    const afterUpgrade = await view();
+    expect(afterUpgrade.status).toBe(200);
+    expect((await afterUpgrade.json()).execution).toMatchObject({
+      status: "completed",
+      uiRequests: [],
+      toolApprovals: [],
+    });
   });
   it("stores a Work override only on its user turn and keeps the pinned runtime snapshot unchanged", async () => {
     const { agent, revision } = await fixture();

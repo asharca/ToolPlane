@@ -4692,7 +4692,7 @@
       "createOneAboveToConnectAnAgentOrCli": "在上方创建一个以连接智能体或 CLI。",
       "untitledToken": "未命名令牌",
       "neverUsed": "从未使用",
-      "created": "· 创建于"
+      "created": "创建于"
     },
     "sandboxes": {
       "image": "镜像",
