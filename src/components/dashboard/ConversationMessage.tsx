@@ -131,6 +131,8 @@ export const toolResultUnboundedHeight = Number.MAX_SAFE_INTEGER;
 /**
  * Pi/MCP results wrap plain output as `{content:[{type:"text",text}]}`. Show
  * that text as-is instead of an escaped JSON string; anything else stays JSON.
+ * `details`, `structuredContent` and `isError` restate the text for renderers
+ * and status, which the row already shows.
  */
 export function toolOutputText(value: unknown): string | undefined {
   if (typeof value === "string") {
@@ -143,16 +145,8 @@ export function toolOutputText(value: unknown): string | undefined {
     }
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { content, details, ...rest } = value as Record<string, unknown>;
-  if (
-    Object.keys(rest).length ||
-    (details !== undefined &&
-      details !== null &&
-      !(typeof details === "object" && !Object.keys(details).length)) ||
-    !Array.isArray(content) ||
-    !content.length
-  )
-    return;
+  const { content } = value as Record<string, unknown>;
+  if (!Array.isArray(content) || !content.length) return;
   const texts: string[] = [];
   for (const part of content) {
     if (
@@ -164,7 +158,8 @@ export function toolOutputText(value: unknown): string | undefined {
       return;
     texts.push((part as { text: string }).text);
   }
-  return texts.join("\n");
+  // A result can carry another serialized result as its text.
+  return toolOutputText(texts.join("\n"));
 }
 
 /**

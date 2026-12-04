@@ -53,6 +53,7 @@ import {
   conversationUserBubbleClassName,
 } from "@/components/dashboard/ConversationMessage";
 import { ConversationContentBlocks } from "@/components/dashboard/ConversationContentBlocks";
+import { replyText } from "@/lib/conversation/content-projection";
 import type {
   ContentStep,
   ContentToolOverride,
@@ -324,10 +325,14 @@ const AssistantConversationMessage = memo(
     const composerT = useTranslations("console.agents");
     const common = useTranslations("common");
     const assistant = message.role === "assistant";
-    const text = message.parts
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n\n");
+    const text = !assistant
+      ? message.parts
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n\n")
+      : streaming
+        ? ""
+        : replyText(message.parts);
     const actionVisibility = last || branchNav ? "" : hoverActionClassName;
     const inlineBranchPager =
       branchNav && onSwitchBranch ? (

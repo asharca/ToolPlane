@@ -19,6 +19,7 @@ import {
   extractTodoItemsFromSteps,
   interleaveLiveText,
   isProcessDataType,
+  isTodoStep,
   parseTodoBlockItems,
   workToolName,
   type ContentBlock,
@@ -342,13 +343,33 @@ export function projectContent(
         steps: [...extraSteps],
       });
   }
+  const todos =
+    explicitTodos !== null
+      ? explicitTodos
+      : extractTodoItemsFromSteps(
+          bodyBlocks.flatMap((block) =>
+            block.kind === "process" ? block.steps : [],
+          ),
+        );
+  // The checklist shows what each todo call changed, so those calls take no
+  // row of their own; a failed one changed nothing and stays visible.
+  const segments: ContentBlock[] = [];
+  for (const block of bodyBlocks) {
+    if (block.kind === "process" && todos.length) {
+      block.steps = block.steps.filter(
+        (step) => !isTodoStep(step) || step.status === "failed",
+      );
+      if (!block.steps.length) continue;
+    }
+    segments.push(block);
+  }
   // Interim remarks join the steps around them, so one stretch of work stays
   // one process segment instead of a header per remark.
   const body: ContentBlock[] = [];
-  for (let index = 0; index < bodyBlocks.length; index++) {
-    const block = bodyBlocks[index];
+  for (let index = 0; index < segments.length; index++) {
+    const block = segments[index];
     const previous = body.at(-1);
-    const next = bodyBlocks[index + 1];
+    const next = segments[index + 1];
     if (
       block.kind === "text" &&
       previous?.kind === "process" &&
@@ -363,13 +384,6 @@ export function projectContent(
     }
     body.push(block);
   }
-  const allSteps = body.flatMap((block) =>
-    block.kind === "process" ? block.steps : [],
-  );
-  const todos =
-    explicitTodos !== null
-      ? explicitTodos
-      : extractTodoItemsFromSteps(allSteps);
 
   // Canonical turn order across Agent, Channel, and A2A:
   // 1) Todo step checklist -> 2) Thinking & tool process + text -> 3) Deliverables -> 4) Context maintenance.
@@ -402,6 +416,16 @@ export function projectContent(
     block.status = contentProcessStatus(block.steps, streaming, last);
   });
   return blocks;
+}
+
+/** A reply's text as displayed, without the remarks folded into its process. */
+export function replyText(parts: readonly Part[]): string {
+  return projectContent("", parts, { streaming: false })
+    .flatMap((block) => {
+      const text = block.kind === "text" ? block.text.trim() : "";
+      return text ? [text] : [];
+    })
+    .join("\n\n");
 }
 
 type LiveActivity = {

@@ -822,6 +822,7 @@
 **规则**：会话级状态（如待办清单）跨轮保留，回合落库时只记录本轮改动过的版本，不能用会话快照兜底填进每一轮。过程标题与其下方的步骤行只说一次：展开时步骤行已显示当前活动，标题不再重复；折叠时标题才代替步骤行显示当前活动。
 
 - **错误与原因（2026-12-04，用户反馈“上面和下面都是一样的”）**：Work 运行中过程块默认展开，标题取最新思考标题或“正在思考”，最后一行步骤显示同一句话；同时协调器在本轮未产生待办时读取 `WorkSession.uiProjection.todos` 兜底，把首轮 5/5 清单原样写进之后每一轮，实测某会话 33 条回复都带同一份清单。
-- **下次怎么验证**：在含多轮的真实会话中数同屏重复的清单与标题；运行中的过程块分别检查展开和折叠时标题与最后一行是否相同。
-- **约束层（结构）**：[`coordinator.ts`](src/lib/work/coordinator.ts) 只在本轮会话清单与开始时不同才落库；[`WorkTranscript.tsx`](src/components/dashboard/work/WorkTranscript.tsx) 隐藏与上一轮相同的清单（覆盖既有记录）；[`ConversationContentBlocks.tsx`](src/components/dashboard/ConversationContentBlocks.tsx) 展开时标题固定为“正在处理”。
+- **同日复查（2026-12-04，用户要求继续优化）**：上一轮修复后，在已有会话里仍数到三处重复。① 过程段只含一组工具、后面再跟一段思考时，展开后组标题与过程标题是同一句动作摘要，原因是判断条件按条目总数计，而不是按组数计。② 回复顶部已有「待办事项 5/5」，过程里又有 5 行「更新了待办」。③ 只有一次工具调用的过程段先显示「运行了命令」，点开后又是「运行了 …」（最近 30 天有工具调用的 94 条回复里，63 条只调用了一次）。另有 90/334 次工具调用的输出以 MCP/Pi 外壳 JSON 显示，同一段文本在 `content` 和 `structuredContent` 中各出现一次。
+- **下次怎么验证**：在含多轮的真实会话中数同屏重复的清单与标题；运行中的过程块分别检查展开和折叠时标题与最后一行是否相同。改动过程分组后，再分别展开「一组工具＋末尾思考」「只有一次调用」「带待办」这三种过程段，检查相邻两行是否说同一件事；按工具统计持久化输出的形状，确认没有工具以外壳 JSON 显示。
+- **约束层（结构）**：[`coordinator.ts`](src/lib/work/coordinator.ts) 只在本轮会话清单与开始时不同才落库；[`WorkTranscript.tsx`](src/components/dashboard/work/WorkTranscript.tsx) 隐藏与上一轮相同的清单（覆盖既有记录）；[`ConversationContentBlocks.tsx`](src/components/dashboard/ConversationContentBlocks.tsx) 展开时标题固定为“正在处理”，组标题按组数省略，单次调用的过程段直接显示该调用一行；[`projectContent`](src/lib/conversation/content-projection.ts) 在显示清单时去掉 `todo` 调用行；[`toolOutputText`](src/components/dashboard/ConversationMessage.tsx) 对纯文本外壳只取文本。
 - **确认日期**：2026-12-04（用户反馈）。
