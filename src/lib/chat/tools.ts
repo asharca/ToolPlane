@@ -16,6 +16,7 @@ import { liveStatus } from "@/lib/process/supervisor";
 import { loadMcpToolPolicies } from "@/lib/workspace/mcp-tool-exposure";
 import { logRequest } from "@/lib/observability/log";
 import type { ChatAssistantRevisionConfig } from "./revision-types";
+import { chatRunFailures } from "./run-failures";
 import { ChatServiceError, requireChatRemoteDeployment } from "./shared";
 // Revision authority is an upper bound. Live grants can only narrow it, and are
 // checked again immediately before every remote invocation.
@@ -96,6 +97,8 @@ export async function buildChatToolSet(scope: {
             403,
             "Assistant MCP deployment was not approved",
           );
+        // Any granted connection that cannot start or list tools fails the turn
+        // with a reason the user can act on.
         return listPinnedRemoteMcpTools(
           {
             workspaceId: scope.workspace.id,
@@ -103,7 +106,12 @@ export async function buildChatToolSet(scope: {
             definitionChecksum: pinned.definitionChecksum,
           },
           { signal: scope.signal },
-        );
+        ).catch((error: unknown) => {
+          if (scope.signal?.aborted) throw error;
+          throw new Error(chatRunFailures.text("CHAT_RUN_MCP_UNAVAILABLE"), {
+            cause: error,
+          });
+        });
       },
       mcpRpc: async (deploymentId, method, params) => {
         const pinned = scope.config.mcpGrants.find(

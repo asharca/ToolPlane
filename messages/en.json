@@ -4032,6 +4032,7 @@
         "CHAT_RUN_OUTCOME_UNKNOWN": "Chat execution was interrupted; remote effect outcome is unknown. Do not replay.",
         "CHAT_RUN_CANCELLED": "Chat turn cancelled.",
         "CHAT_RUN_TIMED_OUT": "Chat turn timed out.",
+        "CHAT_RUN_MCP_UNAVAILABLE": "An MCP connection used by this Assistant is unavailable. Check its status on the MCP page, then try again.",
         "CHAT_RUN_FAILED": "Chat turn failed."
       },
       "mcpEnabled": "Enable MCP tools",

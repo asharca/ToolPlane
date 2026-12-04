@@ -12,7 +12,7 @@ import {
   runtimeAbortSignal,
 } from "@/lib/runtime/ownership-state";
 import { logSystemEvent } from "@/lib/observability/system";
-import { defineFailures } from "@/lib/errors/registry";
+import { chatRunFailures, isChatMcpUnavailable } from "./run-failures";
 import { CHAT_TURN_STALE_AFTER_MS } from "./admission";
 import { completeChatTurn, finishChatTurn } from "./history";
 import {
@@ -20,14 +20,6 @@ import {
   readChatExecutionProgress,
   type ChatExecutionStage,
 } from "./execution-stage";
-
-const chatRunFailures = defineFailures({
-  CHAT_RUN_OUTCOME_UNKNOWN:
-    "Chat execution interrupted; remote effect outcome unknown. Do not replay.",
-  CHAT_RUN_CANCELLED: "Chat turn cancelled.",
-  CHAT_RUN_TIMED_OUT: "Chat turn timed out.",
-  CHAT_RUN_FAILED: "Chat turn failed.",
-});
 
 export type ChatRunFence = { leaseToken: string; generation: number };
 export type ChatRunScope = {
@@ -442,7 +434,9 @@ export async function startChatRun(
             ? "CHAT_RUN_CANCELLED"
             : error?.name === "TimeoutError"
               ? "CHAT_RUN_TIMED_OUT"
-              : "CHAT_RUN_FAILED";
+              : isChatMcpUnavailable(error)
+                ? "CHAT_RUN_MCP_UNAVAILABLE"
+                : "CHAT_RUN_FAILED";
         logSystemEvent("chat.run.execution_failed", {
           domain: "agent",
           workspaceId: scope.workspace.id,
@@ -518,7 +512,9 @@ export async function startChatRun(
                   : settlement.error instanceof Error &&
                       settlement.error.name === "TimeoutError"
                     ? "CHAT_RUN_TIMEOUT"
-                    : "CHAT_RUN_FAILED",
+                    : isChatMcpUnavailable(settlement.error)
+                      ? "CHAT_RUN_MCP_UNAVAILABLE"
+                      : "CHAT_RUN_FAILED",
           });
         } catch (error) {
           logSystemEvent("chat.run.settlement_read_failed", {

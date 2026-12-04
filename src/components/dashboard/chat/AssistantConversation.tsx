@@ -2,6 +2,7 @@
 
 import { useAgentUiLabels } from "../agent-ui-labels";
 import { apiRequest } from "@/lib/client/api";
+import { chatRunFailures } from "@/lib/chat/run-failures";
 import {
   DisplayError,
   displayErrorText,
@@ -122,13 +123,9 @@ export type AssistantAutoSubmitPayload = {
   webSearchEnabled: boolean;
 };
 
-const CHAT_RUN_FAILURE_BY_TEXT: Record<string, string> = {
-  "Chat execution interrupted; remote effect outcome unknown. Do not replay.":
-    "CHAT_RUN_OUTCOME_UNKNOWN",
-  "Chat turn cancelled.": "CHAT_RUN_CANCELLED",
-  "Chat turn timed out.": "CHAT_RUN_TIMED_OUT",
-  "Chat turn failed.": "CHAT_RUN_FAILED",
-};
+const CHAT_RUN_FAILURE_BY_TEXT = new Map(
+  chatRunFailures.codes.map((code) => [chatRunFailures.text(code), code]),
+);
 
 const TOOLBAR_KEY = "toolplane.chat.composer.toolbar";
 const TOOLBAR_EVENT = "toolplane:chat-composer-toolbar";
@@ -1683,7 +1680,7 @@ export function AssistantConversation({
         >
           {(() => {
             const code =
-              CHAT_RUN_FAILURE_BY_TEXT[snapshot.error] ?? snapshot.error;
+              CHAT_RUN_FAILURE_BY_TEXT.get(snapshot.error) ?? snapshot.error;
             return t.has(`runFailures.${code}`)
               ? t(`runFailures.${code}`)
               : snapshot.error;

@@ -4,6 +4,7 @@ import { assertDefined } from "../assert-defined";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Prisma } from "@prisma/client";
+import type { UIMessageChunk } from "ai";
 import { beginChatTurn, getChatThreadForExecution } from "@/lib/chat/admission";
 import {
   createChatAssistant,
@@ -25,8 +26,10 @@ import {
   appendChatRunEvent,
   getChatRunSnapshot,
   recoverStaleChatRuns,
+  startChatRun,
   subscribeChatRun,
 } from "@/lib/chat/run-control";
+import { chatRunFailures } from "@/lib/chat/run-failures";
 import { readChatExecutionProgress } from "@/lib/chat/execution-stage";
 import { wrapChatTools } from "@/lib/chat/durable-tools";
 import { jsonSchema } from "@/lib/agents/agent-tool";
@@ -1139,6 +1142,58 @@ describe("assistant background execution with real persistence", () => {
     expect(
       await db.chatThread.findUnique({ where: { id: scope.threadId } }),
     ).toBeNull();
+  });
+
+  it("persists an MCP-unavailable reason when tool discovery fails the turn", async () => {
+    const chat = await thread();
+    const turn = await db.chatTurn.create({
+      data: { threadId: chat.id, actorUserId: userId },
+    });
+    const message = await db.chatMessage.create({
+      data: {
+        threadId: chat.id,
+        turnId: turn.id,
+        role: "assistant",
+        status: "pending",
+        parts: [],
+      },
+    });
+    const unavailable = chatRunFailures.text("CHAT_RUN_MCP_UNAVAILABLE");
+    await startChatRun(
+      {
+        threadId: chat.id,
+        turnId: turn.id,
+        assistantMessageId: message.id,
+        workspace: await testWorkspaceScope(workspaceId, userId, "read"),
+      },
+      () =>
+        new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "error", errorText: unavailable });
+            controller.close();
+          },
+        }),
+    );
+    await until(
+      async () =>
+        (await db.chatTurn.findUniqueOrThrow({ where: { id: turn.id } }))
+          .status === "failed",
+    );
+    expect(
+      await db.chatTurn.findUniqueOrThrow({ where: { id: turn.id } }),
+    ).toMatchObject({ status: "failed", error: unavailable });
+    await until(async () =>
+      Boolean(
+        await db.logEvent.findFirst({
+          where: { runId: turn.id, eventName: "chat.run.execution_failed" },
+        }),
+      ),
+    );
+    expect(
+      await db.logEvent.findFirst({
+        where: { runId: turn.id, eventName: "chat.run.execution_failed" },
+      }),
+    ).toMatchObject({ errorCode: "CHAT_RUN_MCP_UNAVAILABLE" });
   });
 
   it("commits an automatic claim before dispatch, rejects duplicates, and settles after cancellation", async () => {
