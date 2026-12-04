@@ -218,10 +218,13 @@ describe("Assistant revision-bounded remote tools", () => {
 
   it("reports stopped remote preparation failures instead of returning an empty tool set", async () => {
     state.status.mockReturnValue("stopped");
-    state.tools.mockRejectedValue(new Error("MCP_CONNECTION_UNAVAILABLE"));
-    await expect(buildChatToolSet(scope)).rejects.toThrow(
-      "MCP_CONNECTION_UNAVAILABLE",
+    const cause = new Error("MCP_CONNECTION_UNAVAILABLE");
+    state.tools.mockRejectedValue(cause);
+    const failure = buildChatToolSet(scope);
+    await expect(failure).rejects.toThrow(
+      "An MCP connection used by this Assistant is unavailable.",
     );
+    await expect(failure).rejects.toMatchObject({ cause });
     expect(state.tools).toHaveBeenCalledOnce();
     expect(state.execute).not.toHaveBeenCalled();
   });
@@ -298,7 +301,9 @@ describe("Assistant revision-bounded remote tools", () => {
         expect(settled).toBe(false);
         expect(state.execute).not.toHaveBeenCalled();
         first.reject(firstError);
-        expect((await outcome).error).toBe(firstError);
+        const { error } = await outcome;
+        if (kind === "cancellation") expect(error).toBe(firstError);
+        else expect(error).toMatchObject({ cause: firstError });
       } finally {
         first.resolve([]);
         second.resolve([]);

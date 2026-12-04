@@ -4033,6 +4033,7 @@
         "CHAT_RUN_OUTCOME_UNKNOWN": "对话执行已中断，外部调用结果未知，请勿盲目重试。",
         "CHAT_RUN_CANCELLED": "本轮对话已停止。",
         "CHAT_RUN_TIMED_OUT": "本轮对话已超时。",
+        "CHAT_RUN_MCP_UNAVAILABLE": "此助手使用的 MCP 连接当前不可用，请在 MCP 页面检查其状态后重试。",
         "CHAT_RUN_FAILED": "本轮对话执行失败。"
       },
       "mcpEnabled": "启用 MCP 工具",
