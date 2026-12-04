@@ -5,6 +5,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  memo,
   useCallback,
   useId,
   useRef,
@@ -70,6 +71,308 @@ function DefaultPreview({ item }: { item: PreviewRailItem }) {
   );
 }
 
+type PreviewRailNavProps = {
+  items: PreviewRailItem[];
+  label: string;
+  isHorizontal: boolean;
+  itemSize: number;
+  rowTemplate?: string;
+  railClassName?: string;
+  selectedId: string;
+  highlightedId: string;
+  displayedIndex: number;
+  pinnedId: string | null;
+  setHoveredId: (id: string | null) => void;
+  setPinnedId: (id: string | null) => void;
+  setFocusedId: (id: string | null) => void;
+  selectItem: (id: string) => void;
+  onItemSelect?: (item: PreviewRailItem) => void;
+};
+
+// The ticks and cards are memoized apart from the root, so a host that
+// re-renders its `children` on every streamed frame leaves the rail alone.
+const PreviewRailNav = memo(function PreviewRailNav({
+  items,
+  label,
+  isHorizontal,
+  itemSize,
+  rowTemplate,
+  railClassName,
+  selectedId,
+  highlightedId,
+  displayedIndex,
+  pinnedId,
+  setHoveredId,
+  setPinnedId,
+  setFocusedId,
+  selectItem,
+  onItemSelect,
+}: PreviewRailNavProps) {
+  const reduce = useReducedMotion();
+  // A click carries no pointerType, so the pointerdown before it is what says
+  // whether the activation was a tap. Keyboard activation has none at all.
+  const tap = useTapGesture<boolean>();
+  const hover = useHoverGesture();
+  return (
+    <nav
+      aria-label={label}
+      onPointerLeave={(event) => {
+        // A touch pointer leaves on lift, which would clear the tick the tap
+        // just chose — that one is cleared by the outside tap instead.
+        if (hover.leave(event)) setHoveredId(null);
+      }}
+      style={
+        isHorizontal
+          ? { gridTemplateColumns: rowTemplate }
+          : { gridTemplateRows: rowTemplate }
+      }
+      className={cn(
+        "relative z-10 grid shrink-0",
+        isHorizontal
+          ? "h-12 w-fit max-w-full self-center justify-center"
+          : "w-12 content-center",
+        railClassName,
+      )}
+    >
+      {items.map((item, index) => {
+        const selected = item.id === selectedId;
+        const highlighted = item.id === highlightedId;
+        const distance =
+          displayedIndex < 0
+            ? Number.POSITIVE_INFINITY
+            : Math.abs(index - displayedIndex);
+        const scale = highlighted
+          ? 1
+          : distance === 1
+            ? 0.68
+            : distance === 2
+              ? 0.44
+              : 0.25;
+
+        const itemContent = (
+          <>
+            <motion.span
+              data-slot="preview-rail-tick"
+              aria-hidden="true"
+              animate={isHorizontal ? { scaleY: scale } : { scaleX: scale }}
+              transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
+              className={cn(
+                "block bg-current",
+                isHorizontal
+                  ? "h-12 w-0.5 origin-bottom"
+                  : "h-0.5 w-12 origin-left",
+                highlighted ? "text-foreground" : undefined,
+              )}
+            />
+          </>
+        );
+
+        const sharedClassName = cn(
+          "relative flex text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          isHorizontal
+            ? "h-12 w-6 items-end justify-center"
+            : "h-6 w-12 items-center",
+        );
+        const sharedStyle = isHorizontal
+          ? { width: itemSize }
+          : { height: itemSize };
+        const handlePointerEnter = (event: PointerEvent<HTMLElement>) => {
+          if (hover.enter(event)) setHoveredId(item.id);
+        };
+        const handlePointerDown = (event: PointerEvent<HTMLElement>) => {
+          tap.start(event, pinnedId === item.id);
+          setFocusedId(null);
+        };
+        // A gesture the platform takes away sends no click, and a key press
+        // starts an activation that never had a pointer behind it: either
+        // one leaves a record the next click would read as a tap of its own.
+        const dropGesture = () => tap.drop();
+        const handleFocus = (currentTarget: HTMLElement) => {
+          if (currentTarget.matches(":focus-visible")) {
+            setFocusedId(item.id);
+          }
+        };
+        const handleSelect = (event: MouseEvent<HTMLElement>) => {
+          const gesture = tap.take();
+          const tapped = gesture !== null && gesture.pointerType !== "mouse";
+
+          if (tapped) {
+            // A link would otherwise show its preview and leave the page in
+            // the same tap, so the card is never read: the first tap lights
+            // the tick, the second follows the link.
+            if (item.href && !gesture.state) {
+              event.preventDefault();
+              setPinnedId(item.id);
+              return;
+            }
+            setPinnedId(item.id);
+          }
+
+          selectItem(item.id);
+          onItemSelect?.(item);
+        };
+
+        return item.href ? (
+          <a
+            key={item.id}
+            data-slot="preview-rail-item"
+            href={item.href}
+            target={item.target}
+            rel={
+              item.rel ??
+              (item.target === "_blank" ? "noreferrer noopener" : undefined)
+            }
+            aria-label={item.ariaLabel ?? item.label}
+            aria-current={selected ? "page" : undefined}
+            onPointerEnter={handlePointerEnter}
+            onPointerDown={handlePointerDown}
+            onPointerCancel={dropGesture}
+            onKeyDown={dropGesture}
+            onFocus={(event) => handleFocus(event.currentTarget)}
+            onClick={handleSelect}
+            style={sharedStyle}
+            className={sharedClassName}
+          >
+            {itemContent}
+          </a>
+        ) : (
+          <button
+            key={item.id}
+            data-slot="preview-rail-item"
+            type="button"
+            aria-label={item.ariaLabel ?? item.label}
+            aria-current={selected ? "location" : undefined}
+            onPointerEnter={handlePointerEnter}
+            onPointerDown={handlePointerDown}
+            onPointerCancel={dropGesture}
+            onKeyDown={dropGesture}
+            onFocus={(event) => handleFocus(event.currentTarget)}
+            onClick={handleSelect}
+            style={sharedStyle}
+            className={sharedClassName}
+          >
+            {itemContent}
+          </button>
+        );
+      })}
+    </nav>
+  );
+});
+
+const PreviewRailCards = memo(function PreviewRailCards({
+  items,
+  uid,
+  isHorizontal,
+  itemSize,
+  rowTemplate,
+  displayedId,
+  previewSide,
+  renderPreview,
+  previewContainerClassName,
+  previewClassName,
+}: {
+  items: PreviewRailItem[];
+  uid: string;
+  isHorizontal: boolean;
+  itemSize: number;
+  rowTemplate?: string;
+  displayedId: string;
+  previewSide: "before" | "after";
+  renderPreview?: (item: PreviewRailItem) => ReactNode;
+  previewContainerClassName?: string;
+  previewClassName?: string;
+}) {
+  const reduce = useReducedMotion();
+  return (
+    <div
+      aria-hidden="true"
+      style={
+        isHorizontal
+          ? { gridTemplateColumns: rowTemplate }
+          : { gridTemplateRows: rowTemplate }
+      }
+      className={cn(
+        "pointer-events-none absolute z-50 grid",
+        isHorizontal
+          ? "top-1/2 left-1/2 h-5 w-fit max-w-full -translate-x-1/2 -translate-y-1/2 justify-center"
+          : previewSide === "before"
+            ? "inset-y-0 right-16 left-4 content-center"
+            : "inset-y-0 right-4 left-16 content-center",
+        previewContainerClassName,
+      )}
+    >
+      {items.map((item) => (
+        <div
+          key={item.id}
+          style={isHorizontal ? { width: itemSize } : { height: itemSize }}
+          className={cn(
+            "relative flex items-center",
+            isHorizontal ? "justify-center" : undefined,
+          )}
+        >
+          {item.id === displayedId ? (
+            <div
+              className={cn(
+                isHorizontal
+                  ? "absolute bottom-12 left-1/2 w-72 -translate-x-1/2"
+                  : cn(
+                      "w-full max-w-sm",
+                      previewSide === "before" && "ml-auto",
+                    ),
+                previewClassName,
+              )}
+            >
+              <motion.div
+                layoutId={`preview-rail-card-${uid}`}
+                transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
+              >
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={item.id}
+                    initial={
+                      reduce
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: 4, filter: "blur(6px)" }
+                    }
+                    animate={
+                      reduce
+                        ? { opacity: 1 }
+                        : { opacity: 1, y: 0, filter: "blur(0px)" }
+                    }
+                    exit={
+                      reduce
+                        ? { opacity: 0 }
+                        : {
+                            opacity: 0,
+                            y: -2,
+                            filter: "blur(4px)",
+                            transition: {
+                              duration: 0.12,
+                              ease: EASE_OUT,
+                            },
+                          }
+                    }
+                    transition={{
+                      duration: reduce ? 0 : 0.18,
+                      ease: EASE_OUT,
+                    }}
+                  >
+                    {renderPreview ? (
+                      renderPreview(item)
+                    ) : (
+                      <DefaultPreview item={item} />
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+              </motion.div>
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+});
+
 export function PreviewRail({
   items,
   label = "Section navigation",
@@ -90,7 +393,6 @@ export function PreviewRail({
   previewClassName,
 }: PreviewRailProps) {
   const uid = useId();
-  const reduce = useReducedMotion();
   const rootRef = useRef<HTMLDivElement>(null);
   const [internalActiveId, setInternalActiveId] = useState(
     defaultActiveId ?? items[0]?.id ?? "",
@@ -101,10 +403,6 @@ export function PreviewRail({
   // not clear a tick the keyboard or a tap chose.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  // A click carries no pointerType, so the pointerdown before it is what says
-  // whether the activation was a tap. Keyboard activation has none at all.
-  const tap = useTapGesture<boolean>();
-  const hover = useHoverGesture();
 
   const clearPinned = useCallback(() => setPinnedId(null), []);
 
@@ -124,10 +422,13 @@ export function PreviewRail({
     : undefined;
   const isHorizontal = orientation === "horizontal";
 
-  const selectItem = (id: string) => {
-    if (activeId === undefined) setInternalActiveId(id);
-    onActiveChange?.(id);
-  };
+  const selectItem = useCallback(
+    (id: string) => {
+      if (activeId === undefined) setInternalActiveId(id);
+      onActiveChange?.(id);
+    },
+    [activeId, onActiveChange],
+  );
 
   return (
     <motion.div
@@ -149,236 +450,37 @@ export function PreviewRail({
         className,
       )}
     >
-      <nav
-        aria-label={label}
-        onPointerLeave={(event) => {
-          // A touch pointer leaves on lift, which would clear the tick the tap
-          // just chose — that one is cleared by the outside tap instead.
-          if (hover.leave(event)) setHoveredId(null);
-        }}
-        style={
-          isHorizontal
-            ? { gridTemplateColumns: rowTemplate }
-            : { gridTemplateRows: rowTemplate }
-        }
-        className={cn(
-          "relative z-10 grid shrink-0",
-          isHorizontal
-            ? "h-12 w-fit max-w-full self-center justify-center"
-            : "w-12 content-center",
-          railClassName,
-        )}
-      >
-        {items.map((item, index) => {
-          const selected = item.id === selectedId;
-          const highlighted = item.id === highlightedId;
-          const distance =
-            displayedIndex < 0
-              ? Number.POSITIVE_INFINITY
-              : Math.abs(index - displayedIndex);
-          const scale = highlighted
-            ? 1
-            : distance === 1
-              ? 0.68
-              : distance === 2
-                ? 0.44
-                : 0.25;
-
-          const itemContent = (
-            <>
-              <motion.span
-                data-slot="preview-rail-tick"
-                aria-hidden="true"
-                animate={isHorizontal ? { scaleY: scale } : { scaleX: scale }}
-                transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-                className={cn(
-                  "block bg-current",
-                  isHorizontal
-                    ? "h-12 w-0.5 origin-bottom"
-                    : "h-0.5 w-12 origin-left",
-                  highlighted ? "text-foreground" : undefined,
-                )}
-              />
-            </>
-          );
-
-          const sharedClassName = cn(
-            "relative flex text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-            isHorizontal
-              ? "h-12 w-6 items-end justify-center"
-              : "h-6 w-12 items-center",
-          );
-          const sharedStyle = isHorizontal
-            ? { width: itemSize }
-            : { height: itemSize };
-          const handlePointerEnter = (event: PointerEvent<HTMLElement>) => {
-            if (hover.enter(event)) setHoveredId(item.id);
-          };
-          const handlePointerDown = (event: PointerEvent<HTMLElement>) => {
-            tap.start(event, pinnedId === item.id);
-            setFocusedId(null);
-          };
-          // A gesture the platform takes away sends no click, and a key press
-          // starts an activation that never had a pointer behind it: either
-          // one leaves a record the next click would read as a tap of its own.
-          const dropGesture = () => tap.drop();
-          const handleFocus = (currentTarget: HTMLElement) => {
-            if (currentTarget.matches(":focus-visible")) {
-              setFocusedId(item.id);
-            }
-          };
-          const handleSelect = (event: MouseEvent<HTMLElement>) => {
-            const gesture = tap.take();
-            const tapped = gesture !== null && gesture.pointerType !== "mouse";
-
-            if (tapped) {
-              // A link would otherwise show its preview and leave the page in
-              // the same tap, so the card is never read: the first tap lights
-              // the tick, the second follows the link.
-              if (item.href && !gesture.state) {
-                event.preventDefault();
-                setPinnedId(item.id);
-                return;
-              }
-              setPinnedId(item.id);
-            }
-
-            selectItem(item.id);
-            onItemSelect?.(item);
-          };
-
-          return item.href ? (
-            <a
-              key={item.id}
-              data-slot="preview-rail-item"
-              href={item.href}
-              target={item.target}
-              rel={
-                item.rel ??
-                (item.target === "_blank" ? "noreferrer noopener" : undefined)
-              }
-              aria-label={item.ariaLabel ?? item.label}
-              aria-current={selected ? "page" : undefined}
-              onPointerEnter={handlePointerEnter}
-              onPointerDown={handlePointerDown}
-              onPointerCancel={dropGesture}
-              onKeyDown={dropGesture}
-              onFocus={(event) => handleFocus(event.currentTarget)}
-              onClick={handleSelect}
-              style={sharedStyle}
-              className={sharedClassName}
-            >
-              {itemContent}
-            </a>
-          ) : (
-            <button
-              key={item.id}
-              data-slot="preview-rail-item"
-              type="button"
-              aria-label={item.ariaLabel ?? item.label}
-              aria-current={selected ? "location" : undefined}
-              onPointerEnter={handlePointerEnter}
-              onPointerDown={handlePointerDown}
-              onPointerCancel={dropGesture}
-              onKeyDown={dropGesture}
-              onFocus={(event) => handleFocus(event.currentTarget)}
-              onClick={handleSelect}
-              style={sharedStyle}
-              className={sharedClassName}
-            >
-              {itemContent}
-            </button>
-          );
-        })}
-      </nav>
+      <PreviewRailNav
+        items={items}
+        label={label}
+        isHorizontal={isHorizontal}
+        itemSize={itemSize}
+        rowTemplate={rowTemplate}
+        railClassName={railClassName}
+        selectedId={selectedId}
+        highlightedId={highlightedId}
+        displayedIndex={displayedIndex}
+        pinnedId={pinnedId}
+        setHoveredId={setHoveredId}
+        setPinnedId={setPinnedId}
+        setFocusedId={setFocusedId}
+        selectItem={selectItem}
+        onItemSelect={onItemSelect}
+      />
 
       {showPreview ? (
-        <div
-          aria-hidden="true"
-          style={
-            isHorizontal
-              ? { gridTemplateColumns: rowTemplate }
-              : { gridTemplateRows: rowTemplate }
-          }
-          className={cn(
-            "pointer-events-none absolute z-50 grid",
-            isHorizontal
-              ? "top-1/2 left-1/2 h-5 w-fit max-w-full -translate-x-1/2 -translate-y-1/2 justify-center"
-              : previewSide === "before"
-                ? "inset-y-0 right-16 left-4 content-center"
-                : "inset-y-0 right-4 left-16 content-center",
-            previewContainerClassName,
-          )}
-        >
-          {items.map((item) => (
-            <div
-              key={item.id}
-              style={isHorizontal ? { width: itemSize } : { height: itemSize }}
-              className={cn(
-                "relative flex items-center",
-                isHorizontal ? "justify-center" : undefined,
-              )}
-            >
-              {item.id === displayedId ? (
-                <div
-                  className={cn(
-                    isHorizontal
-                      ? "absolute bottom-12 left-1/2 w-72 -translate-x-1/2"
-                      : cn(
-                          "w-full max-w-sm",
-                          previewSide === "before" && "ml-auto",
-                        ),
-                    previewClassName,
-                  )}
-                >
-                  <motion.div
-                    layoutId={`preview-rail-card-${uid}`}
-                    transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-                  >
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.div
-                        key={item.id}
-                        initial={
-                          reduce
-                            ? { opacity: 0 }
-                            : { opacity: 0, y: 4, filter: "blur(6px)" }
-                        }
-                        animate={
-                          reduce
-                            ? { opacity: 1 }
-                            : { opacity: 1, y: 0, filter: "blur(0px)" }
-                        }
-                        exit={
-                          reduce
-                            ? { opacity: 0 }
-                            : {
-                                opacity: 0,
-                                y: -2,
-                                filter: "blur(4px)",
-                                transition: {
-                                  duration: 0.12,
-                                  ease: EASE_OUT,
-                                },
-                              }
-                        }
-                        transition={{
-                          duration: reduce ? 0 : 0.18,
-                          ease: EASE_OUT,
-                        }}
-                      >
-                        {renderPreview ? (
-                          renderPreview(item)
-                        ) : (
-                          <DefaultPreview item={item} />
-                        )}
-                      </motion.div>
-                    </AnimatePresence>
-                  </motion.div>
-                </div>
-              ) : null}
-            </div>
-          ))}
-        </div>
+        <PreviewRailCards
+          items={items}
+          uid={uid}
+          isHorizontal={isHorizontal}
+          itemSize={itemSize}
+          rowTemplate={rowTemplate}
+          displayedId={displayedId}
+          previewSide={previewSide}
+          renderPreview={renderPreview}
+          previewContainerClassName={previewContainerClassName}
+          previewClassName={previewClassName}
+        />
       ) : null}
 
       {children ? (

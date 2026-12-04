@@ -72,6 +72,7 @@ import { CopyButton } from "@/components/dashboard/CopyButton";
 
 import { AgentPromptProvenance } from "@/components/dashboard/agents/AgentPromptProvenance";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -122,6 +123,347 @@ function mergeDraftText(current: string, restored: string) {
     return current;
   return `${restored}\n${current}`;
 }
+
+const messageActionClassName =
+  "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
+const hoverActionClassName =
+  "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
+
+/** Display segments per source message, so history keeps its identity while a reply streams. */
+const displaySegments = new WeakMap<AgentUIMessage, AgentUIMessage[]>();
+
+/**
+ * One displayed message. Memoized so a streamed increment re-renders only the
+ * live reply: the conversation keeps every prop of a finished message stable.
+ */
+const AgentConversationMessage = memo(function AgentConversationMessage({
+  message,
+  sourceMessage,
+  agentId,
+  agentName,
+  feedbackConversationId,
+  showIdentity,
+  last,
+  live,
+  branch,
+  blocked,
+  allowEdit,
+  allowRegenerate,
+  editing,
+  editText,
+  onEditTextChange,
+  onEditingChange,
+  onSubmitEdit,
+  runAction,
+  regenerate,
+  onBranchChange,
+  onStartBranch,
+}: {
+  message: AgentUIMessage;
+  sourceMessage: AgentUIMessage;
+  agentId: string;
+  agentName: string;
+  /** Set once the reply is persisted and can take feedback. */
+  feedbackConversationId?: string;
+  showIdentity: boolean;
+  last: boolean;
+  /** The newest message while the chat streams. */
+  live: boolean;
+  branch?: ChatBranchNavigation;
+  blocked: boolean;
+  allowEdit: boolean;
+  allowRegenerate: boolean;
+  editing: boolean;
+  editText: string;
+  onEditTextChange: (text: string) => void;
+  onEditingChange: (messageId: string | null) => void;
+  /** Given only to the message being edited. */
+  onSubmitEdit?: (message: AgentUIMessage) => Promise<void>;
+  runAction: (action: () => void | Promise<void>) => Promise<void>;
+  regenerate: (options: { messageId: string }) => Promise<void>;
+  onBranchChange?: (messageId: string) => void | Promise<void>;
+  onStartBranch?: (messageId: string) => void | Promise<void>;
+}) {
+  const t = useTranslations("console.agents");
+  const common = useTranslations("common");
+  const chatAssistants = useTranslations("console.chatAssistants");
+  const from = message.role === "user" ? "user" : "assistant";
+  const turnModelPart = sourceMessage.parts.find(
+    (part) => part.type === "data-agent-turn-model",
+  );
+  const turnModelData =
+    turnModelPart && "data" in turnModelPart ? turnModelPart.data : null;
+  const turnModel =
+    turnModelData &&
+    typeof turnModelData === "object" &&
+    "model" in turnModelData &&
+    typeof turnModelData.model === "string"
+      ? turnModelData.model
+      : null;
+  const timelinePart = sourceMessage.parts.find(
+    (part) => part.type === AGENT_TURN_TIMELINE_PART,
+  );
+  const timeline =
+    timelinePart && "data" in timelinePart
+      ? parseAgentTurnTimeline(timelinePart.data)
+      : null;
+  const advisorOnly =
+    sourceMessage.parts.some(
+      (part) => part.type === ADVISOR_SUGGESTIONS_PART,
+    ) &&
+    sourceMessage.parts.every(
+      (part) =>
+        part.type === ADVISOR_SUGGESTIONS_PART ||
+        (part.type === "text" && !part.text),
+    );
+  const streaming = message.role === "assistant" && !advisorOnly && live;
+  const text = message.parts
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n");
+  const actionVisibility = last ? "" : hoverActionClassName;
+  const branchActions =
+    branch && onBranchChange ? (
+      <fieldset
+        aria-label={t("conversationBranch")}
+        className="m-0 flex min-w-0 items-center gap-0.5 border-0 p-0 text-xs text-muted-foreground"
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={messageActionClassName}
+          disabled={blocked}
+          aria-label={common("previous")}
+          onClick={() =>
+            void runAction(() => onBranchChange(branch.previousMessageId))
+          }
+        >
+          <ChevronLeft className="size-3.5" />
+        </Button>
+        <span>
+          {branch.position}/{branch.total}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={messageActionClassName}
+          disabled={blocked}
+          aria-label={common("next")}
+          onClick={() =>
+            void runAction(() => onBranchChange(branch.nextMessageId))
+          }
+        >
+          <ChevronRight className="size-3.5" />
+        </Button>
+      </fieldset>
+    ) : null;
+  const replyMetadata =
+    from === "assistant" && (turnModel || timeline) ? (
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
+        {turnModel ? (
+          <span
+            data-ui="assistant-reply-model"
+            title={turnModel}
+            className="truncate"
+          >
+            {turnModel}
+          </span>
+        ) : null}
+        {timeline ? (
+          <WorkTurnTrace
+            messageId={sourceMessage.id}
+            timing={timeline}
+            durationMs={timeline.completedAt - timeline.startedAt}
+            parts={[
+              ...(sourceMessage.parts as readonly {
+                type: string;
+              }[]),
+              ...timeline.steps,
+            ]}
+            modelName={turnModel ?? timeline.modelName}
+            status="completed"
+          >
+            <span data-ui="agent-message-duration">
+              {formatContentDuration(timeline.completedAt - timeline.startedAt)}
+            </span>
+          </WorkTurnTrace>
+        ) : null}
+      </div>
+    ) : null;
+  const messageBody = (
+    <>
+      {from === "user" ? (
+        <>
+          <AgentPromptProvenance parts={sourceMessage.parts} />
+          {message.parts.map((part, index) => {
+            if (part.type === "text")
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: Message parts occupy stable stream slots, including duplicate text.
+                <span key={index} className="whitespace-pre-wrap">
+                  {displayMessagingUserText(part.text)}
+                </span>
+              );
+            if (part.type === "file")
+              return (
+                <ConversationFilePreview
+                  // biome-ignore lint/suspicious/noArrayIndexKey: Duplicate attachment URLs occupy independent persistent part slots.
+                  key={index}
+                  name={part.filename ?? t("attachment")}
+                  url={part.url}
+                  mimeType={part.mediaType}
+                  display="inline"
+                />
+              );
+            return null;
+          })}
+        </>
+      ) : (
+        <ConversationContentBlocks
+          messageId={message.id}
+          parts={message.parts}
+          streaming={streaming}
+        />
+      )}
+    </>
+  );
+  return (
+    <ConversationMessageShell
+      id={`chat-message-${message.id}`}
+      from={from}
+      name={agentName}
+      showIdentity={showIdentity}
+      metadata={replyMetadata}
+      aria-busy={streaming || undefined}
+    >
+      {showIdentity ? null : replyMetadata}
+      {editing ? (
+        <div className="w-full">
+          <PromptInput
+            value={editText}
+            autoFocus
+            disabled={blocked}
+            aria-label={t("messageThisAgent")}
+            onValueChange={onEditTextChange}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                onEditingChange(null);
+                onEditTextChange("");
+              }
+            }}
+            onSubmit={() => void onSubmitEdit?.(sourceMessage)}
+            leadingAction={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onEditingChange(null);
+                  onEditTextChange("");
+                }}
+              >
+                {common("cancel")}
+              </Button>
+            }
+          />
+        </div>
+      ) : from === "assistant" ? (
+        <>
+          {messageBody}
+          {!streaming && !advisorOnly ? (
+            <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
+              {feedbackConversationId ? (
+                <AgentMessageFeedback
+                  agentId={agentId}
+                  conversationId={feedbackConversationId}
+                  messageId={sourceMessage.id}
+                />
+              ) : null}
+              {text ? (
+                <CopyButton
+                  text={text}
+                  label={common("copy")}
+                  className={messageActionClassName}
+                  iconOnly
+                />
+              ) : null}
+              {allowRegenerate ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={messageActionClassName}
+                  disabled={blocked}
+                  aria-label={t("retryResponse")}
+                  onClick={() =>
+                    void runAction(() =>
+                      regenerate({ messageId: sourceMessage.id }),
+                    )
+                  }
+                >
+                  <RotateCcw className="size-3.5" />
+                </Button>
+              ) : null}
+              {branchActions}
+              {onStartBranch ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={messageActionClassName}
+                  disabled={blocked}
+                  aria-label={chatAssistants("newBranch")}
+                  onClick={() =>
+                    void runAction(() => onStartBranch(sourceMessage.id))
+                  }
+                >
+                  <GitBranch className="size-3.5" />
+                </Button>
+              ) : null}
+            </MessageFooter>
+          ) : null}
+        </>
+      ) : (
+        <MessageBubble
+          variant="soft"
+          className={conversationUserBubbleClassName}
+        >
+          <MessageBubbleContent>{messageBody}</MessageBubbleContent>
+        </MessageBubble>
+      )}
+      {from === "user" && !editing ? (
+        <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
+          {branchActions}
+          {text ? (
+            <CopyButton
+              text={displayMessagingUserText(text)}
+              label={common("copy")}
+              className={messageActionClassName}
+              iconOnly
+            />
+          ) : null}
+          {allowEdit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={messageActionClassName}
+              disabled={blocked}
+              aria-label={common("edit")}
+              onClick={() => {
+                onEditTextChange(text);
+                onEditingChange(message.id);
+              }}
+            >
+              <Pencil className="size-3.5" />
+            </Button>
+          ) : null}
+        </MessageFooter>
+      ) : null}
+    </ConversationMessageShell>
+  );
+});
 
 export function AgentConversation({
   workspaceSlug,
@@ -223,9 +565,7 @@ export function AgentConversation({
   const router = useRouter();
   const t = useTranslations("console.agents");
   const agentUi = useAgentUiLabels();
-  const common = useTranslations("common");
   const work = useTranslations("console.work");
-  const chatAssistants = useTranslations("console.chatAssistants");
   const commandsT = useTranslations("console.runtimeCommands");
   const readOnly = configuredReadOnly || runtimeKind === "omp";
   const ready =
@@ -476,7 +816,11 @@ export function AgentConversation({
         ]
       : transcriptMessages;
     const messages = combined.flatMap((message) => {
-      const expanded = expandAssistantMessages([message]);
+      let expanded = displaySegments.get(message);
+      if (!expanded) {
+        expanded = expandAssistantMessages([message]);
+        displaySegments.set(message, expanded);
+      }
       for (const displayed of expanded) sources.set(displayed.id, message);
       return expanded;
     });
@@ -706,13 +1050,17 @@ export function AgentConversation({
         void runAction(() => addAttachment(file));
     },
   });
-  const runAction = async (action: () => void | Promise<void>) => {
-    try {
-      await action();
-    } catch (cause) {
-      setSubmitError(displayErrorText(cause, work("processFailed")));
-    }
-  };
+  const processFailedText = work("processFailed");
+  const runAction = useCallback(
+    async (action: () => void | Promise<void>) => {
+      try {
+        await action();
+      } catch (cause) {
+        setSubmitError(displayErrorText(cause, processFailedText));
+      }
+    },
+    [processFailedText],
+  );
   const submitQueuedDraft = async (mode: QueueMode) => {
     if (
       !ready ||
@@ -819,9 +1167,6 @@ export function AgentConversation({
       setSubmitting(false);
     }
   };
-  const messageActionClassName =
-    "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!readOnly &&
@@ -857,310 +1202,45 @@ export function AgentConversation({
         {displayMessages.length ? (
           <MessageGroup spacing="default" className="gap-6">
             {displayMessages.map((message, messageIndex) => {
-              const from = message.role === "user" ? "user" : "assistant";
               const sourceMessage =
                 sourceMessagesById.get(message.id) ?? message;
-              const turnModelPart = sourceMessage.parts.find(
-                (part) => part.type === "data-agent-turn-model",
-              );
-              const turnModelData =
-                turnModelPart && "data" in turnModelPart
-                  ? turnModelPart.data
-                  : null;
-              const turnModel =
-                turnModelData &&
-                typeof turnModelData === "object" &&
-                "model" in turnModelData &&
-                typeof turnModelData.model === "string"
-                  ? turnModelData.model
-                  : null;
-              const timelinePart = sourceMessage.parts.find(
-                (part) => part.type === AGENT_TURN_TIMELINE_PART,
-              );
-              const timeline =
-                timelinePart && "data" in timelinePart
-                  ? parseAgentTurnTimeline(timelinePart.data)
-                  : null;
-              const advisorOnly =
-                sourceMessage.parts.some(
-                  (part) => part.type === ADVISOR_SUGGESTIONS_PART,
-                ) &&
-                sourceMessage.parts.every(
-                  (part) =>
-                    part.type === ADVISOR_SUGGESTIONS_PART ||
-                    (part.type === "text" && !part.text),
-                );
-              const streaming =
-                message.role === "assistant" &&
-                !advisorOnly &&
-                chat.status === "streaming" &&
-                messageIndex === displayMessages.length - 1;
-              const text = message.parts
-                .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                .join("\n");
-              const branch = branchNavigation.find(
-                (item) => item.messageId === sourceMessage.id,
-              );
-              const actionVisibility =
-                messageIndex === displayMessages.length - 1
-                  ? ""
-                  : "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
-              const branchActions =
-                branch && onBranchChange ? (
-                  <fieldset
-                    aria-label={t("conversationBranch")}
-                    className="m-0 flex min-w-0 items-center gap-0.5 border-0 p-0 text-xs text-muted-foreground"
-                  >
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className={messageActionClassName}
-                      disabled={blocked}
-                      aria-label={common("previous")}
-                      onClick={() =>
-                        void runAction(() =>
-                          onBranchChange(branch.previousMessageId),
-                        )
-                      }
-                    >
-                      <ChevronLeft className="size-3.5" />
-                    </Button>
-                    <span>
-                      {branch.position}/{branch.total}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className={messageActionClassName}
-                      disabled={blocked}
-                      aria-label={common("next")}
-                      onClick={() =>
-                        void runAction(() =>
-                          onBranchChange(branch.nextMessageId),
-                        )
-                      }
-                    >
-                      <ChevronRight className="size-3.5" />
-                    </Button>
-                  </fieldset>
-                ) : null;
-              const showIdentity =
-                messageIndex === 0 ||
-                displayMessages[messageIndex - 1]?.role !== "assistant";
-              const replyMetadata =
-                from === "assistant" && (turnModel || timeline) ? (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
-                    {turnModel ? (
-                      <span
-                        data-ui="assistant-reply-model"
-                        title={turnModel}
-                        className="truncate"
-                      >
-                        {turnModel}
-                      </span>
-                    ) : null}
-                    {timeline ? (
-                      <WorkTurnTrace
-                        messageId={sourceMessage.id}
-                        timing={timeline}
-                        durationMs={timeline.completedAt - timeline.startedAt}
-                        parts={[
-                          ...(sourceMessage.parts as readonly {
-                            type: string;
-                          }[]),
-                          ...timeline.steps,
-                        ]}
-                        modelName={turnModel ?? timeline.modelName}
-                        status="completed"
-                      >
-                        <span data-ui="agent-message-duration">
-                          {formatContentDuration(
-                            timeline.completedAt - timeline.startedAt,
-                          )}
-                        </span>
-                      </WorkTurnTrace>
-                    ) : null}
-                  </div>
-                ) : null;
-              const messageBody = (
-                <>
-                  {from === "user" ? (
-                    <>
-                      <AgentPromptProvenance parts={sourceMessage.parts} />
-                      {message.parts.map((part, index) => {
-                        if (part.type === "text")
-                          return (
-                            // biome-ignore lint/suspicious/noArrayIndexKey: Message parts occupy stable stream slots, including duplicate text.
-                            <span key={index} className="whitespace-pre-wrap">
-                              {displayMessagingUserText(part.text)}
-                            </span>
-                          );
-                        if (part.type === "file")
-                          return (
-                            <ConversationFilePreview
-                              // biome-ignore lint/suspicious/noArrayIndexKey: Duplicate attachment URLs occupy independent persistent part slots.
-                              key={index}
-                              name={part.filename ?? t("attachment")}
-                              url={part.url}
-                              mimeType={part.mediaType}
-                              display="inline"
-                            />
-                          );
-                        return null;
-                      })}
-                    </>
-                  ) : (
-                    <ConversationContentBlocks
-                      messageId={message.id}
-                      parts={message.parts}
-                      streaming={streaming}
-                    />
-                  )}
-                </>
-              );
+              const last = messageIndex === displayMessages.length - 1;
+              const editing = editingId === message.id;
               return (
-                <ConversationMessageShell
+                <AgentConversationMessage
                   key={message.id}
-                  id={`chat-message-${message.id}`}
-                  from={from}
-                  name={agentName}
-                  showIdentity={showIdentity}
-                  metadata={replyMetadata}
-                  aria-busy={streaming || undefined}
-                >
-                  {showIdentity ? null : replyMetadata}
-                  {editingId === message.id ? (
-                    <div className="w-full">
-                      <PromptInput
-                        value={editText}
-                        autoFocus
-                        disabled={blocked}
-                        aria-label={t("messageThisAgent")}
-                        onValueChange={setEditText}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") {
-                            event.preventDefault();
-                            setEditingId(null);
-                            setEditText("");
-                          }
-                        }}
-                        onSubmit={() => void submitEdit(sourceMessage)}
-                        leadingAction={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setEditingId(null);
-                              setEditText("");
-                            }}
-                          >
-                            {common("cancel")}
-                          </Button>
-                        }
-                      />
-                    </div>
-                  ) : from === "assistant" ? (
-                    <>
-                      {messageBody}
-                      {!streaming && !advisorOnly ? (
-                        <MessageFooter
-                          className={`gap-0.5 ${actionVisibility}`}
-                        >
-                          {activeConversationId &&
-                          persistedMessageIds.has(sourceMessage.id) ? (
-                            <AgentMessageFeedback
-                              agentId={agentId}
-                              conversationId={activeConversationId}
-                              messageId={sourceMessage.id}
-                            />
-                          ) : null}
-                          {text ? (
-                            <CopyButton
-                              text={text}
-                              label={common("copy")}
-                              className={messageActionClassName}
-                              iconOnly
-                            />
-                          ) : null}
-                          {allowRegenerate ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className={messageActionClassName}
-                              disabled={blocked}
-                              aria-label={t("retryResponse")}
-                              onClick={() =>
-                                void runAction(() =>
-                                  regenerate({ messageId: sourceMessage.id }),
-                                )
-                              }
-                            >
-                              <RotateCcw className="size-3.5" />
-                            </Button>
-                          ) : null}
-                          {branchActions}
-                          {onStartBranch ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className={messageActionClassName}
-                              disabled={blocked}
-                              aria-label={chatAssistants("newBranch")}
-                              onClick={() =>
-                                void runAction(() =>
-                                  onStartBranch(sourceMessage.id),
-                                )
-                              }
-                            >
-                              <GitBranch className="size-3.5" />
-                            </Button>
-                          ) : null}
-                        </MessageFooter>
-                      ) : null}
-                    </>
-                  ) : (
-                    <MessageBubble
-                      variant="soft"
-                      className={conversationUserBubbleClassName}
-                    >
-                      <MessageBubbleContent>{messageBody}</MessageBubbleContent>
-                    </MessageBubble>
+                  message={message}
+                  sourceMessage={sourceMessage}
+                  agentId={agentId}
+                  agentName={agentName}
+                  feedbackConversationId={
+                    activeConversationId &&
+                    persistedMessageIds.has(sourceMessage.id)
+                      ? activeConversationId
+                      : undefined
+                  }
+                  showIdentity={
+                    messageIndex === 0 ||
+                    displayMessages[messageIndex - 1]?.role !== "assistant"
+                  }
+                  last={last}
+                  live={last && chat.status === "streaming"}
+                  branch={branchNavigation.find(
+                    (item) => item.messageId === sourceMessage.id,
                   )}
-                  {from === "user" && editingId !== message.id ? (
-                    <MessageFooter className={`gap-0.5 ${actionVisibility}`}>
-                      {branchActions}
-                      {text ? (
-                        <CopyButton
-                          text={displayMessagingUserText(text)}
-                          label={common("copy")}
-                          className={messageActionClassName}
-                          iconOnly
-                        />
-                      ) : null}
-                      {allowEdit ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className={messageActionClassName}
-                          disabled={blocked}
-                          aria-label={common("edit")}
-                          onClick={() => {
-                            setEditText(text);
-                            setEditingId(message.id);
-                          }}
-                        >
-                          <Pencil className="size-3.5" />
-                        </Button>
-                      ) : null}
-                    </MessageFooter>
-                  ) : null}
-                </ConversationMessageShell>
+                  blocked={blocked}
+                  allowEdit={allowEdit}
+                  allowRegenerate={allowRegenerate}
+                  editing={editing}
+                  editText={editing ? editText : ""}
+                  onEditTextChange={setEditText}
+                  onEditingChange={setEditingId}
+                  onSubmitEdit={editing ? submitEdit : undefined}
+                  runAction={runAction}
+                  regenerate={regenerate}
+                  onBranchChange={onBranchChange}
+                  onStartBranch={onStartBranch}
+                />
               );
             })}
           </MessageGroup>

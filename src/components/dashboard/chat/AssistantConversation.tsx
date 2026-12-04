@@ -14,6 +14,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import type { FileUIPart, UIMessage } from "ai";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -21,6 +22,7 @@ import {
   useState,
   useSyncExternalStore,
   type Dispatch,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import {
@@ -195,6 +197,16 @@ type Submission = {
   modelOverride?: ModelSelection;
 };
 
+type SavedMessage = Snapshot["messages"][number];
+
+// Merges are cached per input pair so a message both sides left unchanged keeps
+// its identity across renders, and its memoized row skips streamed increments.
+const mergedMessages = new WeakMap<
+  AssistantUIMessage,
+  WeakMap<SavedMessage, AssistantUIMessage>
+>();
+const savedOnlyMessages = new WeakMap<SavedMessage, AssistantUIMessage>();
+
 export function reconcileAssistantMessages(
   messages: AssistantUIMessage[],
   savedMessages: Snapshot["messages"],
@@ -207,25 +219,386 @@ export function reconcileAssistantMessages(
   for (const message of messages) {
     const replacement =
       message.id === optimisticUserId ? savedUser : saved.get(message.id);
-    const next =
-      replacement && !(preferLiveAssistant && message.role === "assistant")
-        ? ({
-            ...message,
-            ...replacement,
-            role: replacement.role ?? message.role,
-          } as AssistantUIMessage)
-        : message;
+    let next = message;
+    if (replacement && !(preferLiveAssistant && message.role === "assistant")) {
+      let byReplacement = mergedMessages.get(message);
+      if (!byReplacement) {
+        byReplacement = new WeakMap();
+        mergedMessages.set(message, byReplacement);
+      }
+      let cached = byReplacement.get(replacement);
+      if (!cached) {
+        cached = {
+          ...message,
+          ...replacement,
+          role: replacement.role ?? message.role,
+        } as AssistantUIMessage;
+        byReplacement.set(replacement, cached);
+      }
+      next = cached;
+    }
     merged.set(next.id, next);
   }
   for (const message of savedMessages) {
-    if (!merged.has(message.id))
-      merged.set(message.id, {
+    if (merged.has(message.id)) continue;
+    let cached = savedOnlyMessages.get(message);
+    if (!cached) {
+      cached = {
         ...message,
         role: message.role ?? "assistant",
-      } as AssistantUIMessage);
+      } as AssistantUIMessage;
+      savedOnlyMessages.set(message, cached);
+    }
+    merged.set(message.id, cached);
   }
   return Array.from(merged.values());
 }
+
+type EditingMessage = {
+  id: string;
+  text: string;
+  files: Array<{ key: string; part: FileUIPart }>;
+};
+
+const messageActionClassName =
+  "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
+const hoverActionClassName =
+  "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
+
+/**
+ * One transcript message. Memoized so a streamed increment re-renders only the
+ * live reply: the conversation keeps every prop of a finished message stable.
+ */
+const AssistantConversationMessage = memo(
+  function AssistantConversationMessage({
+    message,
+    assistantName,
+    showIdentity,
+    last,
+    streaming,
+    activeLabel,
+    liveModelName,
+    providers,
+    branchNav,
+    onSwitchBranch,
+    onStartBranch,
+    readOnly,
+    running,
+    branchBusy,
+    canRegenerate,
+    onRegenerate,
+    toolOverride,
+    extraSteps,
+    editing,
+    editBlocked,
+    onEditingChange,
+    onSubmitEdit,
+    editTextareaRef,
+  }: {
+    message: AssistantUIMessage;
+    assistantName: string;
+    showIdentity: boolean;
+    last: boolean;
+    streaming: boolean;
+    activeLabel?: string;
+    /** The model a streaming reply runs on before it records its own. */
+    liveModelName?: string;
+    providers: ModelProviderOption[];
+    branchNav?: ChatBranchNavigation;
+    onSwitchBranch?: (messageId: string) => void | Promise<void>;
+    onStartBranch: (id: string) => void;
+    readOnly: boolean;
+    running: boolean;
+    branchBusy: boolean;
+    canRegenerate: boolean;
+    onRegenerate: (messageId: string) => Promise<void>;
+    toolOverride?: (toolCallId: string) => ContentToolOverride | undefined;
+    extraSteps?: ContentStep[];
+    /** The draft, when this is the message being edited. */
+    editing: EditingMessage | null;
+    editBlocked: boolean;
+    onEditingChange: Dispatch<SetStateAction<EditingMessage | null>>;
+    /** Given only to the message being edited. */
+    onSubmitEdit?: () => Promise<void>;
+    editTextareaRef: RefObject<HTMLTextAreaElement | null>;
+  }) {
+    const t = useTranslations("console.chatAssistants");
+    const composerT = useTranslations("console.agents");
+    const common = useTranslations("common");
+    const assistant = message.role === "assistant";
+    const text = message.parts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n\n");
+    const actionVisibility = last || branchNav ? "" : hoverActionClassName;
+    const inlineBranchPager =
+      branchNav && onSwitchBranch ? (
+        <fieldset
+          aria-label={t("conversationBranches")}
+          className="inline-flex items-center gap-0.5 text-xs text-muted-foreground"
+        >
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className={messageActionClassName}
+            disabled={readOnly || running || branchBusy}
+            aria-label={common("previous")}
+            onClick={() => void onSwitchBranch(branchNav.previousMessageId)}
+          >
+            <ChevronLeft className="size-3.5" />
+          </Button>
+          <span className="min-w-8 text-center tabular-nums">
+            {branchNav.position}/{branchNav.total}
+          </span>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className={messageActionClassName}
+            disabled={readOnly || running || branchBusy}
+            aria-label={common("next")}
+            onClick={() => void onSwitchBranch(branchNav.nextMessageId)}
+          >
+            <ChevronRight className="size-3.5" />
+          </Button>
+        </fieldset>
+      ) : null;
+    const modelPart = message.parts.find((part) => part.type === "data-model");
+    const model = (
+      modelPart && "data" in modelPart ? modelPart.data : undefined
+    ) as { providerId?: string; model?: string } | undefined;
+    const modelName = model?.model ?? (streaming ? liveModelName : undefined);
+    const providerName = providers.find(
+      (provider) => provider.id === model?.providerId,
+    )?.name;
+    const replyMetadata =
+      assistant && modelName ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
+          <span
+            data-ui="assistant-reply-model"
+            className="truncate"
+            title={[providerName, modelName].filter(Boolean).join(" · ")}
+          >
+            {modelName}
+          </span>
+        </div>
+      ) : null;
+    const messageBody = assistant ? (
+      <ConversationContentBlocks
+        messageId={message.id}
+        parts={message.parts}
+        streaming={streaming}
+        activeLabel={activeLabel}
+        toolOverride={toolOverride}
+        extraSteps={extraSteps}
+      />
+    ) : (
+      <>
+        {message.parts.map((part, index) =>
+          part.type === "file" ? (
+            <ConversationFilePreview
+              // biome-ignore lint/suspicious/noArrayIndexKey: Attachment slots are append-only and may contain duplicate URLs.
+              key={`${message.id}-${index}`}
+              name={part.filename ?? composerT("attachment")}
+              url={part.url}
+              mimeType={part.mediaType}
+              display="inline"
+            />
+          ) : null,
+        )}
+        {text ? (
+          <p className="whitespace-pre-wrap text-sm leading-6">{text}</p>
+        ) : null}
+      </>
+    );
+    const branchAction = (
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        aria-label={t("newBranch")}
+        title={t("newBranch")}
+        className={messageActionClassName}
+        disabled={readOnly || running}
+        onClick={() => onStartBranch(message.id)}
+      >
+        <GitBranch className="size-3.5" />
+      </Button>
+    );
+    return (
+      <ConversationMessageShell
+        id={`chat-message-${message.id}`}
+        from={assistant ? "assistant" : "user"}
+        name={assistantName}
+        showIdentity={showIdentity}
+        metadata={replyMetadata}
+        className="group/message mx-auto w-full max-w-3xl scroll-mt-6 break-words"
+        aria-label={assistant ? assistantName : t("branchUser")}
+        aria-busy={streaming || undefined}
+      >
+        {showIdentity ? null : replyMetadata}
+        {assistant ? (
+          <>
+            {messageBody}
+            {!streaming ? (
+              <MessageFooter className={cn("gap-0.5", actionVisibility)}>
+                {text ? (
+                  <CopyButton
+                    text={text}
+                    label={common("copy")}
+                    iconOnly
+                    className={messageActionClassName}
+                  />
+                ) : null}
+                {canRegenerate ? (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={composerT("retryResponse")}
+                    title={composerT("retryResponse")}
+                    className={messageActionClassName}
+                    onClick={() => void onRegenerate(message.id)}
+                  >
+                    <RotateCcw className="size-3.5" />
+                  </Button>
+                ) : null}
+                {inlineBranchPager}
+                {branchAction}
+              </MessageFooter>
+            ) : null}
+          </>
+        ) : editing ? (
+          <div className="w-full max-w-[85%] self-end rounded-2xl border border-primary/40 bg-card p-3 shadow-xs sm:max-w-[78%]">
+            {editing.files.length ? (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {editing.files.map((item) => (
+                  <ConversationFilePreview
+                    key={item.key}
+                    display="chip"
+                    name={item.part.filename ?? item.part.mediaType}
+                    url={item.part.url}
+                    mimeType={item.part.mediaType}
+                    removeLabel={composerT("removeAttachment", {
+                      name: item.part.filename ?? item.part.mediaType,
+                    })}
+                    onRemove={() =>
+                      onEditingChange((current) =>
+                        current
+                          ? {
+                              ...current,
+                              files: current.files.filter(
+                                (candidate) => candidate.key !== item.key,
+                              ),
+                            }
+                          : null,
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+            <textarea
+              ref={editTextareaRef}
+              rows={3}
+              aria-label={common("edit")}
+              value={editing.text}
+              onChange={(event) => {
+                const nextValue = event.target.value;
+                onEditingChange((current) =>
+                  current ? { ...current, text: nextValue } : null,
+                );
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  onEditingChange(null);
+                  return;
+                }
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229
+                ) {
+                  event.preventDefault();
+                  void onSubmitEdit?.();
+                }
+              }}
+              className="block max-h-[30vh] w-full resize-none bg-transparent text-sm leading-6 text-foreground outline-none"
+            />
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onEditingChange(null)}
+              >
+                {common("cancel")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={
+                  editBlocked || (!editing.text.trim() && !editing.files.length)
+                }
+                onClick={() => void onSubmitEdit?.()}
+              >
+                {t("saveAndSend")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <MessageBubble
+              variant="soft"
+              className={conversationUserBubbleClassName}
+            >
+              <MessageBubbleContent>{messageBody}</MessageBubbleContent>
+            </MessageBubble>
+            <MessageFooter className={cn("gap-0.5", actionVisibility)}>
+              {inlineBranchPager}
+              {text ? (
+                <CopyButton
+                  text={text}
+                  label={common("copy")}
+                  iconOnly
+                  className={messageActionClassName}
+                />
+              ) : null}
+              {branchAction}
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={common("edit")}
+                title={common("edit")}
+                className={messageActionClassName}
+                disabled={readOnly || running}
+                onClick={() => {
+                  onEditingChange({
+                    id: message.id,
+                    text,
+                    files: message.parts
+                      .filter((part) => part.type === "file")
+                      .map((part) => ({
+                        key: crypto.randomUUID(),
+                        part,
+                      })),
+                  });
+                }}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            </MessageFooter>
+          </>
+        )}
+      </ConversationMessageShell>
+    );
+  },
+);
 
 /** An Assistant observes a server-owned Run; disconnecting never cancels it. */
 export function AssistantConversation({
@@ -289,14 +662,11 @@ export function AssistantConversation({
   const t = useTranslations("console.chatAssistants");
   const agentUi = useAgentUiLabels();
   const composerT = useTranslations("console.agents");
-  const common = useTranslations("common");
   const workT = useTranslations("console.work");
   const processFailedText = workT("processFailed");
-  const [editingMessage, setEditingMessage] = useState<{
-    id: string;
-    text: string;
-    files: Array<{ key: string; part: FileUIPart }>;
-  } | null>(null);
+  const [editingMessage, setEditingMessage] = useState<EditingMessage | null>(
+    null,
+  );
   const inlineEditTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editingMessageId = editingMessage?.id;
   useEffect(() => {
@@ -513,7 +883,11 @@ export function AssistantConversation({
   liveStatus.current = chat.status;
   const activeHistory = useRef(chat.messages);
   activeHistory.current = chat.messages;
-  const { setMessages } = chat;
+  const {
+    setMessages,
+    regenerate: regenerateChat,
+    sendMessage: sendChatMessage,
+  } = chat;
   const restore = useCallback(
     async (subscribe: boolean) => {
       const generation = restoreGeneration.current;
@@ -662,14 +1036,14 @@ export function AssistantConversation({
       try {
         // A transport retry reuses the exact user message ID and idempotency key.
         if (request.regenerateId) {
-          await chat.regenerate({ messageId: request.regenerateId });
+          await regenerateChat({ messageId: request.regenerateId });
         } else {
           if (retry) {
             setMessages((messages) =>
               messages.filter((message) => message.id !== request.messageId),
             );
           }
-          await chat.sendMessage({
+          await sendChatMessage({
             id: request.messageId,
             role: "user",
             parts: [{ type: "text", text: request.text }, ...request.files],
@@ -680,7 +1054,7 @@ export function AssistantConversation({
         setError(displayErrorText(cause, workT("processFailed")));
       }
     },
-    [chat, restore, setMessages, workT],
+    [regenerateChat, restore, sendChatMessage, setMessages, workT],
   );
   const startNewTurn = useCallback(
     async ({
@@ -788,26 +1162,44 @@ export function AssistantConversation({
     startNewTurn,
     threadId,
   ]);
-  const regenerate = async (messageId: string) => {
-    if (readOnly || running || snapshot?.phase === "execution_unknown") return;
-    restoreGeneration.current += 1;
-    subscription.current?.abort();
-    cursor.current = null;
-    turnIdentity.current = null;
-    setSnapshot(null);
-    setExecutionProgress(null);
-    pending.current = {
-      key: crypto.randomUUID(),
-      messageId: crypto.randomUUID(),
-      regenerateId: messageId,
-      text: "",
-      files: [],
-      ...(reasoningAvailable ? { reasoningEffort } : {}),
+  const snapshotPhase = snapshot?.phase;
+  const regenerate = useCallback(
+    async (messageId: string) => {
+      if (readOnly || running || snapshotPhase === "execution_unknown") return;
+      restoreGeneration.current += 1;
+      subscription.current?.abort();
+      cursor.current = null;
+      turnIdentity.current = null;
+      setSnapshot(null);
+      setExecutionProgress(null);
+      pending.current = {
+        key: crypto.randomUUID(),
+        messageId: crypto.randomUUID(),
+        regenerateId: messageId,
+        text: "",
+        files: [],
+        ...(reasoningAvailable ? { reasoningEffort } : {}),
+        webSearchEnabled,
+        modelOverride: modelSelection ?? undefined,
+      };
+      // The retry path of `submit`, which never reads the composer draft.
+      if (uploading || !restored) return;
+      setError(null);
+      await executePendingTurn(true);
+    },
+    [
+      executePendingTurn,
+      modelSelection,
+      readOnly,
+      reasoningAvailable,
+      reasoningEffort,
+      restored,
+      running,
+      snapshotPhase,
+      uploading,
       webSearchEnabled,
-      modelOverride: modelSelection ?? undefined,
-    };
-    await submit(true);
-  };
+    ],
+  );
   const upload = async (selected: FileList | File[] | null) => {
     if (!selected || !attachmentUploadUrl) return;
     const list = Array.from(selected);
@@ -889,62 +1281,83 @@ export function AssistantConversation({
       displayMessages,
     ],
   );
-  const confirmationOverrides = new Map<string, ContentToolOverride>();
-  const receiptSteps: ContentStep[] = [];
-  for (const receipt of snapshot?.confirmations ?? []) {
-    const status: ToolBlockStatus =
-      receipt.status === "succeeded"
-        ? "succeeded"
-        : receipt.status === "executing"
-          ? running
-            ? "running"
-            : "cancelled"
-          : receipt.status === "awaiting_user"
-            ? "awaiting"
-            : receipt.status === "cancelled"
-              ? "cancelled"
-              : "failed";
-    const toolCallId = receipt.toolCallId ?? receipt.id;
-    const errorText =
-      receipt.status === "execution_unknown"
-        ? [receipt.error, t("unknownOutcome")].filter(Boolean).join("\n")
-        : receipt.error;
-    const override = {
-      status,
-      input: receipt.input,
-      ...(receipt.result != null ? { output: receipt.result } : {}),
-      ...(errorText ? { errorText } : {}),
-      // Confirmed executions settle outside the model's view.
-      ...(status === "failed" ? { platformFailure: true } : {}),
-    };
-    confirmationOverrides.set(toolCallId, override);
-    receiptSteps.push({
-      kind: "tool",
-      id: `confirmation:${receipt.id}`,
-      toolCallId,
-      toolName: receipt.toolName,
-      ...override,
-    });
-  }
-  const knownToolCallIds = new Set(
-    messages.flatMap((message) =>
-      message.parts.flatMap((part) =>
-        "toolCallId" in part && typeof part.toolCallId === "string"
-          ? [part.toolCallId]
-          : [],
+  const unknownOutcomeText = t("unknownOutcome");
+  const confirmations = snapshot?.confirmations;
+  const { confirmationOverrides, receiptSteps } = useMemo(() => {
+    const overrides = new Map<string, ContentToolOverride>();
+    const steps: ContentStep[] = [];
+    for (const receipt of confirmations ?? []) {
+      const status: ToolBlockStatus =
+        receipt.status === "succeeded"
+          ? "succeeded"
+          : receipt.status === "executing"
+            ? running
+              ? "running"
+              : "cancelled"
+            : receipt.status === "awaiting_user"
+              ? "awaiting"
+              : receipt.status === "cancelled"
+                ? "cancelled"
+                : "failed";
+      const toolCallId = receipt.toolCallId ?? receipt.id;
+      const errorText =
+        receipt.status === "execution_unknown"
+          ? [receipt.error, unknownOutcomeText].filter(Boolean).join("\n")
+          : receipt.error;
+      const override = {
+        status,
+        input: receipt.input,
+        ...(receipt.result != null ? { output: receipt.result } : {}),
+        ...(errorText ? { errorText } : {}),
+        // Confirmed executions settle outside the model's view.
+        ...(status === "failed" ? { platformFailure: true } : {}),
+      };
+      overrides.set(toolCallId, override);
+      steps.push({
+        kind: "tool",
+        id: `confirmation:${receipt.id}`,
+        toolCallId,
+        toolName: receipt.toolName,
+        ...override,
+      });
+    }
+    return { confirmationOverrides: overrides, receiptSteps: steps };
+  }, [confirmations, running, unknownOutcomeText]);
+  const toolOverride = useCallback(
+    (toolCallId: string) => confirmationOverrides.get(toolCallId),
+    [confirmationOverrides],
+  );
+  let orphanReceiptIds = "";
+  if (receiptSteps.length) {
+    const knownToolCallIds = new Set(
+      messages.flatMap((message) =>
+        message.parts.flatMap((part) =>
+          "toolCallId" in part && typeof part.toolCallId === "string"
+            ? [part.toolCallId]
+            : [],
+        ),
       ),
-    ),
-  );
-  const orphanReceiptSteps = receiptSteps.filter(
-    (step) => step.kind === "tool" && !knownToolCallIds.has(step.toolCallId),
-  );
+    );
+    orphanReceiptIds = receiptSteps
+      .filter(
+        (step) =>
+          step.kind === "tool" && !knownToolCallIds.has(step.toolCallId),
+      )
+      .map((step) => step.id)
+      .join("\n");
+  }
+  // Keyed by the orphaned IDs, so streamed increments keep the same list.
+  const orphanReceiptSteps = useMemo(() => {
+    const orphaned = new Set(orphanReceiptIds.split("\n"));
+    return receiptSteps.filter((step) => orphaned.has(step.id));
+  }, [receiptSteps, orphanReceiptIds]);
   const lastReceiptMessageId =
     snapshot?.messages.findLast((message) => message.role === "assistant")
       ?.id ??
     displayMessages.findLast((message) => message.role === "assistant")?.id;
   const empty = displayMessages.length === 0;
-  const messageActionClassName =
-    "size-7 rounded-lg border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5";
+  const canRegenerate =
+    !readOnly && !running && snapshotPhase !== "execution_unknown";
 
   const toolbarOptions: ToolbarOption[] = [
     { id: "mcp-prompts", label: composerT("mcpPrompts"), icon: ScrollText },
@@ -1172,312 +1585,62 @@ export function AssistantConversation({
           </div>
         ) : null}
         {displayMessages.map((message, messageIndex) => {
-          const assistant = message.role === "assistant";
-          const streaming =
-            assistant && running && messageIndex === displayMessages.length - 1;
-          const text = message.parts
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n\n");
-          const branchNav = branchByMessageId.get(message.id);
-          const actionVisibility =
-            messageIndex === displayMessages.length - 1 || branchNav
-              ? ""
-              : "opacity-0 pointer-events-none transition-opacity group-hover/message:opacity-100 group-hover/message:pointer-events-auto group-focus-within/message:opacity-100 group-focus-within/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto motion-reduce:transition-none";
-          const inlineBranchPager =
-            branchNav && onSwitchBranch ? (
-              <fieldset
-                aria-label={t("conversationBranches")}
-                className="inline-flex items-center gap-0.5 text-xs text-muted-foreground"
-              >
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className={messageActionClassName}
-                  disabled={readOnly || running || branchBusy}
-                  aria-label={common("previous")}
-                  onClick={() =>
-                    void onSwitchBranch(branchNav.previousMessageId)
-                  }
-                >
-                  <ChevronLeft className="size-3.5" />
-                </Button>
-                <span className="min-w-8 text-center tabular-nums">
-                  {branchNav.position}/{branchNav.total}
-                </span>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className={messageActionClassName}
-                  disabled={readOnly || running || branchBusy}
-                  aria-label={common("next")}
-                  onClick={() => void onSwitchBranch(branchNav.nextMessageId)}
-                >
-                  <ChevronRight className="size-3.5" />
-                </Button>
-              </fieldset>
-            ) : null;
-          const showIdentity =
-            messageIndex === 0 ||
-            displayMessages[messageIndex - 1]?.role !== "assistant";
-          const modelPart = message.parts.find(
-            (part) => part.type === "data-model",
-          );
-          const model = (
-            modelPart && "data" in modelPart ? modelPart.data : undefined
-          ) as { providerId?: string; model?: string } | undefined;
-          const modelName =
-            model?.model ??
-            (streaming
-              ? (
-                  pending.current?.modelOverride ??
-                  modelSelection ??
-                  defaultModelSelection
-                )?.model
-              : undefined);
-          const providerName = providers.find(
-            (provider) => provider.id === model?.providerId,
-          )?.name;
-          const replyMetadata =
-            assistant && modelName ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-normal text-muted-foreground/80">
-                <span
-                  data-ui="assistant-reply-model"
-                  className="truncate"
-                  title={[providerName, modelName].filter(Boolean).join(" · ")}
-                >
-                  {modelName}
-                </span>
-              </div>
-            ) : null;
-          const messageBody = assistant ? (
-            <ConversationContentBlocks
-              messageId={message.id}
-              parts={message.parts}
+          const last = messageIndex === displayMessages.length - 1;
+          const streaming = message.role === "assistant" && running && last;
+          const editing =
+            editingMessage?.id === message.id ? editingMessage : null;
+          return (
+            <AssistantConversationMessage
+              key={message.id}
+              message={message}
+              assistantName={assistantName}
+              showIdentity={
+                messageIndex === 0 ||
+                displayMessages[messageIndex - 1]?.role !== "assistant"
+              }
+              last={last}
               streaming={streaming}
               activeLabel={streaming ? executionLabel : undefined}
-              toolOverride={(toolCallId) =>
-                confirmationOverrides.get(toolCallId)
+              liveModelName={
+                streaming
+                  ? (
+                      pending.current?.modelOverride ??
+                      modelSelection ??
+                      defaultModelSelection
+                    )?.model
+                  : undefined
+              }
+              providers={providers}
+              branchNav={branchByMessageId.get(message.id)}
+              onSwitchBranch={onSwitchBranch}
+              onStartBranch={onStartBranch}
+              readOnly={readOnly}
+              running={running}
+              branchBusy={branchBusy}
+              canRegenerate={canRegenerate}
+              onRegenerate={regenerate}
+              toolOverride={
+                confirmationOverrides.size &&
+                message.parts.some(
+                  (part) =>
+                    "toolCallId" in part &&
+                    typeof part.toolCallId === "string" &&
+                    confirmationOverrides.has(part.toolCallId),
+                )
+                  ? toolOverride
+                  : undefined
               }
               extraSteps={
-                message.id === lastReceiptMessageId
+                message.id === lastReceiptMessageId && orphanReceiptSteps.length
                   ? orphanReceiptSteps
                   : undefined
               }
+              editing={editing}
+              editBlocked={readOnly || running || uploading || !restored}
+              onEditingChange={setEditingMessage}
+              onSubmitEdit={editing ? submitInlineEdit : undefined}
+              editTextareaRef={inlineEditTextareaRef}
             />
-          ) : (
-            <>
-              {message.parts.map((part, index) =>
-                part.type === "file" ? (
-                  <ConversationFilePreview
-                    // biome-ignore lint/suspicious/noArrayIndexKey: Attachment slots are append-only and may contain duplicate URLs.
-                    key={`${message.id}-${index}`}
-                    name={part.filename ?? composerT("attachment")}
-                    url={part.url}
-                    mimeType={part.mediaType}
-                    display="inline"
-                  />
-                ) : null,
-              )}
-              {text ? (
-                <p className="whitespace-pre-wrap text-sm leading-6">{text}</p>
-              ) : null}
-            </>
-          );
-          const branchAction = (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label={t("newBranch")}
-              title={t("newBranch")}
-              className={messageActionClassName}
-              disabled={readOnly || running}
-              onClick={() => onStartBranch(message.id)}
-            >
-              <GitBranch className="size-3.5" />
-            </Button>
-          );
-          return (
-            <ConversationMessageShell
-              key={message.id}
-              id={`chat-message-${message.id}`}
-              from={assistant ? "assistant" : "user"}
-              name={assistantName}
-              showIdentity={showIdentity}
-              metadata={replyMetadata}
-              className="group/message mx-auto w-full max-w-3xl scroll-mt-6 break-words"
-              aria-label={assistant ? assistantName : t("branchUser")}
-              aria-busy={streaming || undefined}
-            >
-              {showIdentity ? null : replyMetadata}
-              {assistant ? (
-                <>
-                  {messageBody}
-                  {!streaming ? (
-                    <MessageFooter className={cn("gap-0.5", actionVisibility)}>
-                      {text ? (
-                        <CopyButton
-                          text={text}
-                          label={common("copy")}
-                          iconOnly
-                          className={messageActionClassName}
-                        />
-                      ) : null}
-                      {!readOnly &&
-                      !running &&
-                      snapshot?.phase !== "execution_unknown" ? (
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          aria-label={composerT("retryResponse")}
-                          title={composerT("retryResponse")}
-                          className={messageActionClassName}
-                          onClick={() => void regenerate(message.id)}
-                        >
-                          <RotateCcw className="size-3.5" />
-                        </Button>
-                      ) : null}
-                      {inlineBranchPager}
-                      {branchAction}
-                    </MessageFooter>
-                  ) : null}
-                </>
-              ) : editingMessage?.id === message.id ? (
-                <div className="w-full max-w-[85%] self-end rounded-2xl border border-primary/40 bg-card p-3 shadow-xs sm:max-w-[78%]">
-                  {editingMessage.files.length ? (
-                    <div className="mb-2 flex flex-wrap gap-2">
-                      {editingMessage.files.map((item) => (
-                        <ConversationFilePreview
-                          key={item.key}
-                          display="chip"
-                          name={item.part.filename ?? item.part.mediaType}
-                          url={item.part.url}
-                          mimeType={item.part.mediaType}
-                          removeLabel={composerT("removeAttachment", {
-                            name: item.part.filename ?? item.part.mediaType,
-                          })}
-                          onRemove={() =>
-                            setEditingMessage((current) =>
-                              current
-                                ? {
-                                    ...current,
-                                    files: current.files.filter(
-                                      (candidate) => candidate.key !== item.key,
-                                    ),
-                                  }
-                                : null,
-                            )
-                          }
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                  <textarea
-                    ref={inlineEditTextareaRef}
-                    rows={3}
-                    aria-label={common("edit")}
-                    value={editingMessage.text}
-                    onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setEditingMessage((current) =>
-                        current ? { ...current, text: nextValue } : null,
-                      );
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        setEditingMessage(null);
-                        return;
-                      }
-                      if (
-                        event.key === "Enter" &&
-                        !event.shiftKey &&
-                        !event.nativeEvent.isComposing &&
-                        event.keyCode !== 229
-                      ) {
-                        event.preventDefault();
-                        void submitInlineEdit();
-                      }
-                    }}
-                    className="block max-h-[30vh] w-full resize-none bg-transparent text-sm leading-6 text-foreground outline-none"
-                  />
-                  <div className="mt-2 flex items-center justify-end gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setEditingMessage(null)}
-                    >
-                      {common("cancel")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="primary"
-                      disabled={
-                        readOnly ||
-                        running ||
-                        uploading ||
-                        !restored ||
-                        (!editingMessage.text.trim() &&
-                          !editingMessage.files.length)
-                      }
-                      onClick={() => void submitInlineEdit()}
-                    >
-                      {t("saveAndSend")}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <MessageBubble
-                    variant="soft"
-                    className={conversationUserBubbleClassName}
-                  >
-                    <MessageBubbleContent>{messageBody}</MessageBubbleContent>
-                  </MessageBubble>
-                  <MessageFooter className={cn("gap-0.5", actionVisibility)}>
-                    {inlineBranchPager}
-                    {text ? (
-                      <CopyButton
-                        text={text}
-                        label={common("copy")}
-                        iconOnly
-                        className={messageActionClassName}
-                      />
-                    ) : null}
-                    {branchAction}
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={common("edit")}
-                      title={common("edit")}
-                      className={messageActionClassName}
-                      disabled={readOnly || running}
-                      onClick={() => {
-                        setEditingMessage({
-                          id: message.id,
-                          text,
-                          files: message.parts
-                            .filter((part) => part.type === "file")
-                            .map((part) => ({
-                              key: crypto.randomUUID(),
-                              part,
-                            })),
-                        });
-                      }}
-                    >
-                      <Pencil className="size-3.5" />
-                    </Button>
-                  </MessageFooter>
-                </>
-              )}
-            </ConversationMessageShell>
           );
         })}
       </MessageScroller>

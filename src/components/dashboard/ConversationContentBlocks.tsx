@@ -1,7 +1,7 @@
 "use client";
 
 import { useAgentUiLabels } from "./agent-ui-labels";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ChevronDown,
@@ -487,7 +487,40 @@ function ConversationStepGroup({
   );
 }
 
-function ConversationProcessBlock({
+function shallowEqual(a: object, b: object): boolean {
+  const aKeys = Object.keys(a);
+  return (
+    aKeys.length === Object.keys(b).length &&
+    aKeys.every(
+      (key) =>
+        (a as Record<string, unknown>)[key] ===
+        (b as Record<string, unknown>)[key],
+    )
+  );
+}
+
+/**
+ * Streaming re-projects the whole message on every increment, so settled
+ * blocks arrive as new objects with the same content. Their motion layout and
+ * presence children measure the DOM on each render; skip them unless a field
+ * or step changed. Step payloads keep their references from the stored parts.
+ */
+const ConversationProcessBlock = memo(
+  ConversationProcessBlockView,
+  (prev, next) =>
+    prev.activeLabel === next.activeLabel &&
+    prev.suppressEmptyProcessFailure === next.suppressEmptyProcessFailure &&
+    shallowEqual(
+      { ...prev.block, steps: undefined },
+      { ...next.block, steps: undefined },
+    ) &&
+    prev.block.steps.length === next.block.steps.length &&
+    prev.block.steps.every((step, index) =>
+      shallowEqual(step, next.block.steps[index]),
+    ),
+);
+
+function ConversationProcessBlockView({
   block,
   activeLabel,
   suppressEmptyProcessFailure = false,
@@ -695,7 +728,14 @@ function ContextMaintenanceBlock({
   );
 }
 
-function ConversationTodoBlock({
+const ConversationTodoBlock = memo(
+  ConversationTodoBlockView,
+  (prev, next) =>
+    prev.block.id === next.block.id &&
+    JSON.stringify(prev.block.todos) === JSON.stringify(next.block.todos),
+);
+
+function ConversationTodoBlockView({
   block,
 }: {
   block: Extract<ContentBlock, { kind: "todo-list" }>;
