@@ -70,7 +70,7 @@ export default async function SkillsPage({
 
   return (
     <DashboardPage>
-      <DashboardHeader title={t("skills")} />
+      <DashboardHeader title={t("title")} />
 
       {importedSkills.length > 0 ? (
         <section className="rounded-xl border border-border bg-card px-4 py-3">
