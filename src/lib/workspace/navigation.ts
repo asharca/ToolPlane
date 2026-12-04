@@ -1,7 +1,6 @@
 import { isNativeFieldDirty } from "@/lib/forms/dirty-fields";
 
 export const WORKSPACE_MANAGER_HREF = "/app?view=workspaces";
-export const ACCOUNT_SETTINGS_HREF = "/app?view=account";
 
 export type WorkspaceSummary = {
   id: string;
