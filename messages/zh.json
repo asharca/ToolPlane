@@ -4382,7 +4382,6 @@
       "thinking": "正在思考",
       "thought": "已思考",
       "process": {
-        "worked": "工作了 {duration}",
         "thoughtFor": "思考了 {duration}",
         "seconds": "{count} 秒",
         "minutes": "{count} 分钟",
@@ -4421,7 +4420,6 @@
           "delegate": "委派了子任务",
           "todo": "更新了待办",
           "call": "调用了工具",
-          "unknown": "使用了工具",
           "subagent": "子智能体执行了步骤",
           "hook": "运行了钩子",
           "runtime": "记录了运行状态"

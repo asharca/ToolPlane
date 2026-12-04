@@ -4,15 +4,6 @@ import type { AdvisorSuggestions } from "@/lib/agents/advisor";
 
 export const TODO_LIST_PART = "data-todo-list" as const;
 
-/**
- * Wall-clock span of one process segment (the reasoning and tool steps between
- * two reply texts). Emitted where the segment begins and updated in place by
- * `id` when it ends; never rendered on its own.
- */
-export const PROCESS_TIMING_PART = "data-process-timing" as const;
-
-export type ProcessTiming = { startedAt: number; completedAt?: number };
-
 export type TodoBlockStatus =
   | "pending"
   | "in_progress"
@@ -282,8 +273,6 @@ export type ContentStep =
       text: string;
       streaming: boolean;
       durationMs?: number;
-      startedAt?: number;
-      completedAt?: number;
     }
   | {
       kind: "tool";
@@ -298,11 +287,11 @@ export type ContentStep =
       firstChangedLine?: number;
       errorText?: string;
       durationMs?: number;
-      startedAt?: number;
-      completedAt?: number;
       /** Failed outside the model's view (e.g. a confirmed execution receipt). */
       platformFailure?: boolean;
     }
+  /** A short remark the agent made between two process segments. */
+  | { kind: "note"; id: string; text: string }
   | {
       kind: "data";
       id: string;
@@ -331,9 +320,6 @@ export type ContentBlock =
       id: string;
       status: "working" | "complete" | "failed" | "cancelled";
       steps: ContentStep[];
-      /** Wall-clock span: its `data-process-timing`, else its steps' timestamps. */
-      startedAt?: number;
-      completedAt?: number;
     }
   | {
       kind: "file";

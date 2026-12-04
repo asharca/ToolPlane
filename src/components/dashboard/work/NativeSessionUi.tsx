@@ -6,8 +6,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 import { ApprovalCard } from "@/components/agents/approval-card";
-import { useAgentUiLabels } from "../agent-ui-labels";
-import { TodoList } from "@/components/agents/todo-list";
+import { ConversationTodoLists } from "../ConversationTodoLists";
 import { Input } from "@/components/motion/input";
 import { Button } from "@/components/motion/button";
 import { notify } from "@/components/dashboard/Toaster";
@@ -454,7 +453,6 @@ export function NativeSessionUi({
   toolApprovalDisabled?: boolean;
 }) {
   const t = useTranslations("console.work.nativeUi");
-  const agentUi = useAgentUiLabels();
   const [approvalIndex, setApprovalIndex] = useState(0);
   const seen = useRef<{ scope: string; ids: Set<string> }>({
     scope: "",
@@ -601,60 +599,7 @@ export function NativeSessionUi({
           ? createPortal(content, belowEditorElement, key)
           : content;
       })}
-      {[
-        ...new Map(
-          projection.todos.map((todo) => {
-            const phase = todo.phase ?? "";
-            return [
-              JSON.stringify([subagentSourceKey(todo.source), phase]),
-              { phase, source: todo.source },
-            ] as const;
-          }),
-        ).entries(),
-      ].map(([key, { phase, source }]) => (
-        <TodoList
-          key={key}
-          labels={agentUi.todoList}
-          title={
-            source ? (
-              <>
-                <SubagentSourceLabel source={source} /> · {phase || t("todos")}
-              </>
-            ) : (
-              phase || t("todos")
-            )
-          }
-          items={projection.todos
-            .filter(
-              (todo) =>
-                subagentSourceKey(todo.source) === subagentSourceKey(source) &&
-                (todo.phase ?? "") === phase,
-            )
-            .map((todo) => ({
-              id: String(todo.id),
-              title: <span title={todo.text}>{todo.text}</span>,
-              status:
-                todo.status === "in_progress"
-                  ? "in-progress"
-                  : todo.status === "abandoned"
-                    ? "cancelled"
-                    : todo.status === "completed" || (!todo.status && todo.done)
-                      ? "completed"
-                      : "pending",
-              detail:
-                todo.status || todo.blocker ? (
-                  <span className="whitespace-pre-wrap break-words">
-                    {todo.status ? t(`todoStatus.${todo.status}`) : null}
-                    {todo.blocker ? (
-                      <span className="block text-amber-700 dark:text-amber-400">
-                        {t("blocker", { reason: todo.blocker })}
-                      </span>
-                    ) : null}
-                  </span>
-                ) : undefined,
-            }))}
-        />
-      ))}
+      <ConversationTodoLists todos={projection.todos} />
       {!onSetEditorText && editorText !== undefined ? (
         <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
           {editorText}

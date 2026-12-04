@@ -178,6 +178,8 @@ function stepMarkdown(step: ContentStep): string[] {
         ...payloadMarkdown(step.input, step.output),
         ...(step.errorText ? [`Error:\n\n${fenced(step.errorText)}`] : []),
       ];
+    case "note":
+      return [step.text];
     case "data":
       return dataStepMarkdown(step);
     default:
@@ -253,7 +255,14 @@ function markdownMessage(message: {
       : [],
   );
   content.push(...blocks.flatMap(blockMarkdown));
-  if (!blocks.some((block) => block.kind === "text" && block.text)) {
+  if (
+    !blocks.some(
+      (block) =>
+        (block.kind === "text" && block.text) ||
+        (block.kind === "process" &&
+          block.steps.some((step) => step.kind === "note")),
+    )
+  ) {
     content.push(...assistantSegments(parts).map((segment) => segment.text));
   }
   return `## ${message.role}\n\n${content.join("\n\n")}\n\n`;
