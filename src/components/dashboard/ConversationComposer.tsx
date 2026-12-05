@@ -11,7 +11,6 @@ import Image from "next/image";
 import { useTranslations } from "next-intl";
 import { ArrowUp, Download, FileX, Loader2, X } from "lucide-react";
 import { Button } from "@/components/motion/button";
-import { AnimatedBadge } from "@/components/motion/animated-badge";
 import {
   MorphPopover,
   MorphPopoverContent,
@@ -206,6 +205,12 @@ export function ConversationContextUsage({
   const percentage = Math.round(
     Math.min(100, Math.max(0, (usage.usedTokens / usage.maxTokens) * 100)),
   );
+  const tone =
+    percentage >= 90
+      ? "text-destructive"
+      : percentage >= 75
+        ? "text-warning"
+        : "text-foreground/80";
   return (
     <MorphPopover>
       <MorphPopoverTrigger>
@@ -213,7 +218,8 @@ export function ConversationContextUsage({
           type="button"
           aria-label={`${t("contextUsage")} ${percentage}%`}
           aria-busy={busy || undefined}
-          className="shrink-0"
+          title={`${t("contextUsage")} ${percentage}%`}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-foreground/20 aria-expanded:bg-muted"
         >
           <meter
             min={0}
@@ -222,19 +228,39 @@ export function ConversationContextUsage({
             aria-label={t("contextUsage")}
             className="sr-only"
           />
-          <AnimatedBadge
-            status={
-              busy
-                ? "loading"
-                : percentage >= 90
-                  ? "danger"
-                  : percentage >= 75
-                    ? "warning"
-                    : "neutral"
-            }
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className={cn(
+              "size-[18px] -rotate-90",
+              busy && "animate-pulse motion-reduce:animate-none",
+            )}
           >
-            {percentage}%
-          </AnimatedBadge>
+            <circle
+              cx="10"
+              cy="10"
+              r="7.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              opacity=".35"
+            />
+            <circle
+              cx="10"
+              cy="10"
+              r="7.5"
+              pathLength="1"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={`${percentage / 100} 1`}
+              className={cn(
+                "transition-[stroke-dasharray] duration-500 motion-reduce:transition-none",
+                tone,
+              )}
+            />
+          </svg>
         </button>
       </MorphPopoverTrigger>
       <MorphPopoverContent

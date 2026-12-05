@@ -641,7 +641,7 @@ export function WorkComposer({
             maxRows={12}
             leadingAction={
               <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1">
                   <ComposerToolsButton
                     open={menu.open}
                     disabled={disabled || resolving || running}
@@ -665,15 +665,15 @@ export function WorkComposer({
                         onClick={() => activateShortcut(option)}
                         variant="ghost"
                         size="icon"
-                        className="size-8 rounded-full"
+                        className="size-8 shrink-0 rounded-full"
                       >
                         <Icon className="size-4" />
                       </Button>
                     );
                   })}
-                </div>
-                <div className="flex min-w-0 items-center gap-1">
                   {toolbarStart}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
                   {toolbarEnd}
                 </div>
               </div>

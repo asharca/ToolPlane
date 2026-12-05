@@ -92,7 +92,6 @@ import {
   useComposerMenu,
 } from "@/components/dashboard/composer-menu";
 import { useMcpComposerMenu } from "@/components/dashboard/composer-mcp-menu";
-import { ReasoningEffortControl } from "@/components/dashboard/agents/ReasoningEffortControl";
 import {
   selectionSupportsReasoning,
   type ReasoningEffort,
@@ -1781,6 +1780,18 @@ export function AssistantConversation({
                 {renderToolbarAction(option)}
               </span>
             ))}
+            <ComposerModelSelect
+              providers={providers}
+              defaultSelection={defaultModelSelection}
+              value={modelSelection}
+              onChange={onModelChange}
+              reasoning={{
+                value: reasoningEffort,
+                inherited: defaultReasoningEffort,
+                disabled: readOnly || running,
+                onChange: setReasoningEffort,
+              }}
+            />
           </div>
           {files.length > 0 ? (
             <div className="order-1 col-span-full mx-4 mt-3 flex flex-wrap items-center gap-2">
@@ -1850,20 +1861,6 @@ export function AssistantConversation({
             />
             <div className="order-4 flex min-h-9 flex-wrap items-center justify-end gap-1 self-end px-2.5 pb-2.5 pt-1 sm:order-3 sm:col-start-2 sm:pl-1">
               <ConversationContextUsage busy={running} usage={contextUsage} />
-              <ComposerModelSelect
-                providers={providers}
-                defaultSelection={defaultModelSelection}
-                value={modelSelection}
-                onChange={onModelChange}
-              />
-              {reasoningAvailable ? (
-                <ReasoningEffortControl
-                  value={reasoningEffort}
-                  inherited={defaultReasoningEffort}
-                  disabled={readOnly || running}
-                  onChange={setReasoningEffort}
-                />
-              ) : null}
               {!running && (
                 <Button
                   type="submit"

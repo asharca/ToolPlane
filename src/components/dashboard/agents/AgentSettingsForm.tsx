@@ -53,13 +53,13 @@ import { buildAgentRevisionDiff } from "@/lib/revisions/config-diff";
 import {
   AGENT_MCP_TOOL_TIMEOUT_BOUNDS,
   DEFAULT_REASONING_LEVEL,
+  REASONING_EFFORT_LABELS,
   REASONING_LEVELS,
   normalizeReasoningEffort,
   selectionSupportsReasoning,
   type ReasoningEffort,
   type ReasoningLevel,
 } from "@/lib/agents/constants";
-import { REASONING_EFFORT_LABELS } from "./ReasoningEffortControl";
 import { agentPermissionAdditions } from "@/lib/agents/permission-additions";
 import {
   isExecutableAgentRuntimeKind,
