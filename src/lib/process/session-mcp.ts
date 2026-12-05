@@ -26,7 +26,12 @@ import {
   liveMcpRuntimeSnapshot,
   mcpRuntimeCredentialIdentity,
 } from "./supervisor";
-import { listMcpTools, mcpRpc, type McpTool } from "./mcp-client";
+import { listMcpTools, mcpRpc } from "./mcp-client";
+import {
+  readSessionToolCatalog,
+  storeSessionToolCatalog,
+  type SessionToolCatalogIdentity,
+} from "./session-mcp-tool-catalog";
 import { mcpToolCallDeadlineMs } from "./mcp-tool-timeout";
 import {
   sessionMcpPackageLaunch,
@@ -356,28 +361,34 @@ async function runSessionMcpOperation<T>(
   return result.value;
 }
 
-const toolCatalogGlobal = globalThis as typeof globalThis & {
-  __toolplaneSessionMcpToolCatalogs?: Map<string, McpTool[]>;
-};
-
-/**
- * A session container's tool list is fixed by its pinned definition, image,
- * runtime files and credentials, so later sessions reuse the first listing.
- */
-function sessionToolCatalogKey(
+function sessionToolCatalogIdentity(
   deploymentId: string,
   authorized: AuthorizedSessionMcp,
-) {
+): SessionToolCatalogIdentity | undefined {
   const { grant, spec, inAgentSandbox } = authorized;
   if (spec.kind !== "bridge" || !grant.runtimeImageDigest) return undefined;
-  return JSON.stringify([
+  return {
     deploymentId,
-    grant.definitionChecksum,
-    grant.runtimeImageDigest,
-    grant.runtimeFilesChecksum,
-    mcpRuntimeCredentialIdentity(spec),
+    definitionChecksum: grant.definitionChecksum,
+    runtimeImageDigest: grant.runtimeImageDigest,
+    runtimeFilesChecksum: grant.runtimeFilesChecksum,
+    spec,
     inAgentSandbox,
-  ]);
+  };
+}
+
+/**
+ * Lists through the server's initialized primary process. Discovery needs no
+ * client callbacks, so it must not pay for a fresh per-request MCP process.
+ */
+async function listLiveSessionTools(
+  processId: string,
+  identity: SessionToolCatalogIdentity | undefined,
+  persistCatalog: boolean,
+) {
+  const tools = await listMcpTools(processId, { persistCatalog });
+  if (identity) storeSessionToolCatalog(identity, tools);
+  return tools;
 }
 
 /** Discovery is protocol evidence only; it never invokes any business tool. */
@@ -385,21 +396,19 @@ export async function listSessionMcpTools(
   context: SessionMcpContext,
   deploymentId: string,
 ) {
-  toolCatalogGlobal.__toolplaneSessionMcpToolCatalogs ??= new Map();
-  const catalogs = toolCatalogGlobal.__toolplaneSessionMcpToolCatalogs;
   return runSessionMcpOperation(context, deploymentId, async () => {
     const authorized = await authorizeSessionMcpRequest(context, deploymentId);
-    const key = sessionToolCatalogKey(deploymentId, authorized);
-    const cached = key ? catalogs.get(key) : undefined;
-    // Only a cold server skips listing; a live one is checked and listed as usual.
-    if (
-      cached &&
-      !liveMcpRuntimeSnapshot(
-        sessionMcpProcessId(context, deploymentId, authorized.inAgentSandbox),
+    const identity = sessionToolCatalogIdentity(deploymentId, authorized);
+    const cached = identity && (await readSessionToolCatalog(identity));
+    if (cached) {
+      // A starting or stopped server never blocks discovery; the session's
+      // first tool call waits for its start in the deployment queue.
+      if (
+        !liveMcpRuntimeSnapshot(
+          sessionMcpProcessId(context, deploymentId, authorized.inAgentSandbox),
+        )
       )
-    ) {
-      // The session's first tool call waits for this start in the deployment queue.
-      void warmSessionMcp(context, deploymentId).catch(() => undefined);
+        void warmSessionMcp(context, deploymentId).catch(() => undefined);
       return cached.filter((tool) => authorized.allowed.has(tool.name));
     }
     const runtime = await resolveSessionMcp(
@@ -409,21 +418,13 @@ export async function listSessionMcpTools(
       undefined,
       authorized,
     );
-    const tools = await listMcpTools(runtime.processId, {
-      callbackContext: {
-        deploymentId,
-        workspaceId: context.workspaceId,
-        session: context,
-      },
+    const tools = await listLiveSessionTools(
+      runtime.processId,
+      identity,
       // A shared remote connection is the deployment itself: keep its catalog
       // current so grant sync can publish the next revision.
-      persistCatalog: runtime.processId === deploymentId,
-    });
-    // An empty list may be a rejected catalog; never pin it for later sessions.
-    if (key && tools.length) {
-      if (catalogs.size >= 256) catalogs.clear();
-      catalogs.set(key, tools);
-    }
+      runtime.processId === deploymentId,
+    );
     return tools.filter((tool) => runtime.allowed.has(tool.name));
   });
 }
@@ -471,16 +472,23 @@ export async function callSessionMcpTool(
   callbacks?: { token: AgentRuntimeTokenPayload; signal: AbortSignal },
 ) {
   return runSessionMcpOperation(context, deploymentId, async () => {
-    const runtime = await resolveSessionMcp(context, deploymentId, true, name);
-    const tools = await listMcpTools(runtime.processId, {
-      callbackContext: {
-        deploymentId,
-        workspaceId: context.workspaceId,
-        session: context,
-        token: callbacks?.token,
-      },
-      persistCatalog: false,
-    });
+    const authorized = await authorizeSessionMcpRequest(
+      context,
+      deploymentId,
+      true,
+      name,
+    );
+    const runtime = await resolveSessionMcp(
+      context,
+      deploymentId,
+      true,
+      name,
+      authorized,
+    );
+    const identity = sessionToolCatalogIdentity(deploymentId, authorized);
+    const tools =
+      (identity && (await readSessionToolCatalog(identity))) ??
+      (await listLiveSessionTools(runtime.processId, identity, false));
     if (!tools.some((tool) => tool.name === name))
       throw new Error("MCP_TOOL_UNAVAILABLE");
     // Recheck the live grant after discovery, immediately before the side effect.

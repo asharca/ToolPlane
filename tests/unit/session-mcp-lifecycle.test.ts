@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(),
   ensureSandbox: vi.fn(),
   sandboxUser: vi.fn(),
+  catalogs: new Map<string, unknown>(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/db", () => ({
@@ -72,6 +73,26 @@ vi.mock("@/lib/process/mcp-runtime-image", () => ({
 vi.mock("@/lib/process/mcp-credentials", () => ({
   resolveMcpConnectionSpawnSpec: mocks.resolve,
 }));
+vi.mock("@/lib/process/session-mcp-tool-catalog", () => {
+  const key = (identity: Record<string, unknown>) =>
+    JSON.stringify([
+      identity.deploymentId,
+      identity.definitionChecksum,
+      identity.runtimeImageDigest,
+      identity.runtimeFilesChecksum,
+      identity.inAgentSandbox,
+    ]);
+  return {
+    readSessionToolCatalog: async (identity: Record<string, unknown>) =>
+      mocks.catalogs.get(key(identity)),
+    storeSessionToolCatalog: (
+      identity: Record<string, unknown>,
+      tools: unknown[],
+    ) => {
+      if (tools.length) mocks.catalogs.set(key(identity), tools);
+    },
+  };
+});
 
 import {
   callSessionMcpTool,
@@ -109,6 +130,7 @@ const recipe = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.catalogs.clear();
   mocks.agent.mockResolvedValue({ id: "agent" });
   mocks.conversation.mockResolvedValue({ id: "conversation" });
   mocks.context.mockResolvedValue({ id: "context" });
