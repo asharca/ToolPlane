@@ -99,7 +99,7 @@ import { ConversationContextUsage } from "@/components/dashboard/ConversationCom
 import { resolveContextUsage } from "@/lib/context-usage";
 import type { ChatBranchNavigation } from "@/lib/chat/branches";
 import type { ReasoningEffort, ReasoningLevel } from "@/lib/agents/constants";
-import { ReasoningEffortControl } from "@/components/dashboard/agents/ReasoningEffortControl";
+import type { ComposerReasoning } from "@/components/dashboard/ComposerModelSelect";
 import { displayMessagingUserText } from "@/lib/agents/messaging";
 import {
   expandAssistantMessages,
@@ -537,7 +537,7 @@ export function AgentConversation({
   initialReasoningEffort?: ReasoningEffort;
   initialMessages: AgentUIMessage[];
   modelName?: string | null;
-  modelPicker?: ReactNode;
+  modelPicker?: (reasoning: ComposerReasoning) => ReactNode;
   modelOverride?: { providerId: string; model: string } | null;
   mcpPromptApiPath?: string;
   mcpResourceApiPath?: string;
@@ -1463,7 +1463,7 @@ export function AgentConversation({
             maxRows={12}
             leadingAction={
               <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1">
                   <ConversationTools
                     attachmentsEnabled={attachmentsEnabled}
                     composerText={composerText}
@@ -1479,18 +1479,15 @@ export function AgentConversation({
                     webSearchEnabled={webSearchEnabled}
                     onWebSearchChange={setWebSearchEnabled}
                   />
+                  {modelPicker?.({
+                    value: reasoningEffort,
+                    inherited: inheritedReasoningEffort,
+                    disabled: blocked,
+                    onChange: setReasoningEffort,
+                  })}
                 </div>
-                <div className="flex min-w-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   <ConversationContextUsage busy={busy} usage={contextUsage} />
-                  {reasoningAvailable ? (
-                    <ReasoningEffortControl
-                      value={reasoningEffort}
-                      inherited={inheritedReasoningEffort}
-                      disabled={blocked}
-                      onChange={setReasoningEffort}
-                    />
-                  ) : null}
-                  {modelPicker}
                 </div>
               </div>
             }

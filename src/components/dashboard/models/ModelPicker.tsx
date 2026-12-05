@@ -4,6 +4,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Loader2,
   Search,
   Settings2,
@@ -56,6 +57,16 @@ export type ModelProviderOption = {
 };
 
 export type ModelSelection = { providerId: string; model: string };
+
+/** A per-model choice (e.g. thinking effort) offered in a submenu beside each supporting row. */
+export type ModelVariantMenu = {
+  label: string;
+  value: string;
+  options: { value: string; label: string; note?: string }[];
+  supports: (selection: ModelSelection) => boolean;
+  disabled?: boolean;
+  onSelect: (selection: ModelSelection, value: string) => void;
+};
 
 export function resolveModelPrimaryType(
   provider: Pick<ModelProviderOption, "models" | "modelRecords">,
@@ -193,7 +204,7 @@ export function ModelPickerTrigger({
         <span
           className={cn(
             "shrink-0 truncate text-muted-foreground",
-            field ? "hidden max-w-[35%] text-xs sm:block" : "text-[10px]",
+            field ? "hidden max-w-[35%] text-xs sm:block" : "text-xs",
           )}
         >
           {note}
@@ -231,6 +242,7 @@ export function ModelPicker({
   allowedTypes,
   emptyMessage,
   size = "md",
+  variants,
   className,
 }: {
   providers: ModelProviderOption[];
@@ -247,6 +259,7 @@ export function ModelPicker({
   allowedTypes?: readonly ModelPrimaryType[];
   emptyMessage?: string;
   size?: "sm" | "md" | "lg";
+  variants?: ModelVariantMenu;
   /** Outer layout only, e.g. `flex w-full` so a field trigger fills its row. */
   className?: string;
 }) {
@@ -259,9 +272,11 @@ export function ModelPicker({
   const rootRef = useRef<HTMLFieldSetElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const detailRef = useRef<HTMLElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
   const detailAnchor = useRef<HTMLElement | null>(null);
   const detailTimer = useRef<number | undefined>(undefined);
+  const focusVariant = useRef(false);
+  const touchPress = useRef(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detailPosition, setDetailPosition] = useState({ top: 12, left: 12 });
   const [placement, setPlacement] = useState<{
@@ -357,6 +372,10 @@ export function ModelPicker({
   const { activeIndex, moveTo, moveActive } = useRowCursor(rows, query);
   const active = rows[activeIndex];
   const detail = open ? rows.find((row) => row.id === detailId) : undefined;
+  const variantRow = detail && variants?.supports(detail) ? detail : undefined;
+  const variantLabel = variants?.options.find(
+    (option) => option.value === variants.value,
+  )?.label;
 
   const clearDetailTimer = () => {
     window.clearTimeout(detailTimer.current);
@@ -374,10 +393,18 @@ export function ModelPicker({
     clearDetailTimer();
     if (detailId === model.id) return;
     setDetailId(null);
-    detailTimer.current = window.setTimeout(() => {
-      detailAnchor.current = anchor;
-      setDetailId(model.id);
-    }, 350);
+    detailTimer.current = window.setTimeout(
+      () => {
+        detailAnchor.current = anchor;
+        setDetailId(model.id);
+      },
+      variants?.supports(model) ? 80 : 350,
+    );
+  };
+  const openVariants = (model: ModelRow, anchor: HTMLElement | null) => {
+    clearDetailTimer();
+    detailAnchor.current = anchor;
+    setDetailId(model.id);
   };
   useLayoutEffect(() => {
     if (!open) return;
@@ -436,6 +463,18 @@ export function ModelPicker({
     };
   }, [detail]);
   useEffect(() => () => window.clearTimeout(detailTimer.current), []);
+  useEffect(() => {
+    if (!variantRow || !focusVariant.current) return;
+    focusVariant.current = false;
+    const items = detailRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitemradio"]',
+    );
+    (
+      detailRef.current?.querySelector<HTMLElement>(
+        '[role="menuitemradio"][aria-checked="true"]',
+      ) ?? items?.[0]
+    )?.focus();
+  }, [variantRow]);
   useOnOpen(open, () => {
     setQuery("");
     setDetailId(null);
@@ -486,6 +525,23 @@ export function ModelPicker({
       )
     )
       return;
+    if (
+      event.key === "ArrowRight" &&
+      active &&
+      variants?.supports(active) &&
+      event.target === inputRef.current &&
+      inputRef.current.selectionStart === query.length
+    ) {
+      event.preventDefault();
+      focusVariant.current = true;
+      openVariants(
+        active,
+        listRef.current?.querySelector<HTMLElement>(
+          `[data-index="${activeIndex}"]`,
+        ) ?? null,
+      );
+      return;
+    }
     if (event.key !== "Tab") hideDetail();
     if (event.key === "Escape") {
       event.preventDefault();
@@ -599,6 +655,7 @@ export function ModelPicker({
                     {group.items.map((model) => {
                       const index = rows.indexOf(model);
                       const isSelected = model.id === selectedId;
+                      const hasVariants = Boolean(variants?.supports(model));
                       return (
                         <button
                           key={model.id}
@@ -611,6 +668,9 @@ export function ModelPicker({
                           disabled={pending}
                           tabIndex={-1}
                           aria-describedby={`${uid}-${index}-description`}
+                          onPointerDown={(event) => {
+                            touchPress.current = event.pointerType === "touch";
+                          }}
                           onPointerEnter={(event) => {
                             if (event.pointerType === "touch") return;
                             moveTo(model.id);
@@ -621,8 +681,13 @@ export function ModelPicker({
                             moveTo(model.id);
                             showDetail(model, event.currentTarget);
                           }}
-                          onBlur={scheduleDetailClose}
-                          onClick={() => select(model)}
+                          onBlur={hasVariants ? undefined : scheduleDetailClose}
+                          onClick={(event) => {
+                            if (hasVariants && touchPress.current) {
+                              moveTo(model.id);
+                              openVariants(model, event.currentTarget);
+                            } else select(model);
+                          }}
                           className={cn(
                             "relative my-0.5 flex w-full items-center rounded-[10px] text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                             sizes.row,
@@ -649,6 +714,11 @@ export function ModelPicker({
                           </span>
                           <span className="min-w-0 flex-1 truncate">
                             {model.model}
+                            {hasVariants && variantLabel ? (
+                              <span className="ml-1.5 text-muted-foreground">
+                                {variantLabel}
+                              </span>
+                            ) : null}
                           </span>
                           <span
                             id={`${uid}-${index}-description`}
@@ -685,6 +755,12 @@ export function ModelPicker({
                             <Check
                               aria-hidden
                               className="size-4 text-primary"
+                            />
+                          ) : null}
+                          {hasVariants ? (
+                            <ChevronRight
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
                             />
                           ) : null}
                         </button>
@@ -735,65 +811,155 @@ export function ModelPicker({
             </footer>
           ) : null}
         </MorphPopoverContent>
-        {detail
+        {variantRow && variants
           ? createPortal(
-              <aside
+              <div
                 ref={detailRef}
-                id={`${uid}-details`}
-                aria-label={detail.model}
+                role="menu"
+                aria-label={variants.label}
                 onPointerEnter={clearDetailTimer}
                 onPointerLeave={scheduleDetailClose}
                 onPointerDown={(event) => event.stopPropagation()}
-                className={cn(
-                  "fixed z-[10000] max-h-[min(420px,70dvh)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover shadow-xl",
-                  sizes.detail,
-                  SCROLLBAR_CLASS,
-                )}
+                onFocus={clearDetailTimer}
+                onBlur={(event) => {
+                  if (
+                    !event.currentTarget.contains(
+                      event.relatedTarget as Node | null,
+                    )
+                  )
+                    scheduleDetailClose();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" || event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    hideDetail();
+                    inputRef.current?.focus();
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const items = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLElement>(
+                      '[role="menuitemradio"]:not(:disabled)',
+                    ),
+                  );
+                  const index = items.indexOf(
+                    document.activeElement as HTMLElement,
+                  );
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  items[(index + step + items.length) % items.length]?.focus();
+                }}
+                className="fixed z-[10000] w-48 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
                 style={detailPosition}
               >
-                <p className="break-words text-sm font-medium">
-                  {detail.model}
+                <p className="px-2.5 pb-1 pt-1.5 text-xs text-muted-foreground">
+                  {variants.label}
                 </p>
-                <dl className="mt-3 space-y-1.5 border-t border-border pt-3 leading-5">
-                  <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
-                    <dt className="text-muted-foreground">{t("provider")}</dt>
-                    <dd className="break-words">{detail.provider}</dd>
-                  </div>
-                  <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
-                    <dt className="text-muted-foreground">{t("model")}</dt>
-                    <dd className="break-words font-mono">{detail.model}</dd>
-                  </div>
-                  {detail.inputPrice !== null ? (
-                    <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
-                      <dt className="text-muted-foreground">
-                        {t("catalogInputPrice")}
-                      </dt>
-                      <dd>{detail.inputPrice} $/M</dd>
-                    </div>
-                  ) : null}
-                  {detail.outputPrice !== null ? (
-                    <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
-                      <dt className="text-muted-foreground">
-                        {t("catalogOutputPrice")}
-                      </dt>
-                      <dd>{detail.outputPrice} $/M</dd>
-                    </div>
-                  ) : null}
-                </dl>
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {detail.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-lg border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                {variants.options.map((option) => {
+                  const checked = option.value === variants.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={checked}
+                      tabIndex={-1}
+                      disabled={variants.disabled || pending}
+                      onClick={() => {
+                        variants.onSelect(
+                          {
+                            providerId: variantRow.providerId,
+                            model: variantRow.model,
+                          },
+                          option.value,
+                        );
+                        close();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm outline-none transition-colors hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50"
                     >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              </aside>,
+                      <span className="min-w-0 flex-1 truncate">
+                        {option.label}
+                      </span>
+                      {option.note ? (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {option.note}
+                        </span>
+                      ) : null}
+                      <Check
+                        aria-hidden
+                        className={cn(
+                          "size-3.5 shrink-0",
+                          !checked && "invisible",
+                        )}
+                      />
+                    </button>
+                  );
+                })}
+              </div>,
               document.body,
             )
-          : null}
+          : detail
+            ? createPortal(
+                <aside
+                  ref={detailRef}
+                  id={`${uid}-details`}
+                  aria-label={detail.model}
+                  onPointerEnter={clearDetailTimer}
+                  onPointerLeave={scheduleDetailClose}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  className={cn(
+                    "fixed z-[10000] max-h-[min(420px,70dvh)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover shadow-xl",
+                    sizes.detail,
+                    SCROLLBAR_CLASS,
+                  )}
+                  style={detailPosition}
+                >
+                  <p className="break-words text-sm font-medium">
+                    {detail.model}
+                  </p>
+                  <dl className="mt-3 space-y-1.5 border-t border-border pt-3 leading-5">
+                    <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
+                      <dt className="text-muted-foreground">{t("provider")}</dt>
+                      <dd className="break-words">{detail.provider}</dd>
+                    </div>
+                    <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
+                      <dt className="text-muted-foreground">{t("model")}</dt>
+                      <dd className="break-words font-mono">{detail.model}</dd>
+                    </div>
+                    {detail.inputPrice !== null ? (
+                      <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
+                        <dt className="text-muted-foreground">
+                          {t("catalogInputPrice")}
+                        </dt>
+                        <dd>{detail.inputPrice} $/M</dd>
+                      </div>
+                    ) : null}
+                    {detail.outputPrice !== null ? (
+                      <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-3">
+                        <dt className="text-muted-foreground">
+                          {t("catalogOutputPrice")}
+                        </dt>
+                        <dd>{detail.outputPrice} $/M</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {detail.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-lg border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                </aside>,
+                document.body,
+              )
+            : null}
       </MorphPopover>
     </fieldset>
   );

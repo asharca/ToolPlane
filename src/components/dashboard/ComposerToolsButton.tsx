@@ -20,7 +20,7 @@ export function ComposerToolsButton({
       variant="ghost"
       size="icon"
       {...props}
-      className={cn("size-8 rounded-lg", className)}
+      className={cn("size-8 shrink-0 rounded-full", className)}
     >
       <motion.span
         aria-hidden="true"

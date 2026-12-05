@@ -84,7 +84,6 @@ import {
   uploadWorkspaceAttachments,
   useComposerFileDrop,
 } from "@/components/dashboard/ConversationUxPrimitives";
-import { ReasoningEffortControl } from "@/components/dashboard/agents/ReasoningEffortControl";
 import {
   selectionSupportsReasoning,
   type ReasoningEffort,
@@ -2062,15 +2061,13 @@ export function WorkspaceAssistantChat({
                                 [`draft:${activeAssistant.id}`]: selection,
                               }))
                             }
+                            reasoning={{
+                              value: draftReasoningEffort,
+                              inherited: activeAssistant.reasoningEffort,
+                              disabled: busy,
+                              onChange: setDraftReasoningEffort,
+                            }}
                           />
-                          {draftReasoningAvailable ? (
-                            <ReasoningEffortControl
-                              value={draftReasoningEffort}
-                              inherited={activeAssistant.reasoningEffort}
-                              disabled={busy}
-                              onChange={setDraftReasoningEffort}
-                            />
-                          ) : null}
                           <Button
                             type="submit"
                             size="icon"

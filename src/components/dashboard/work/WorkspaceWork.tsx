@@ -89,7 +89,6 @@ import { HookActivitySchema } from "../agents/HookActivity";
 import { MessageScroller } from "@/components/agents/message-scroller";
 import { resolveContextUsage } from "@/lib/context-usage";
 import { workFailures, type WorkFailureCode } from "@/lib/work/failures";
-import { ReasoningEffortControl } from "@/components/dashboard/agents/ReasoningEffortControl";
 
 function resolveWorkFailureCode(
   message: string | null | undefined,
@@ -1614,14 +1613,15 @@ export function WorkspaceWork({
                     mcpToolsUpdated={controlAgent.mcpToolsUpdated}
                     modelName={conversation.modelName}
                     modelOverride={composer.modelChoice}
-                    modelPicker={
+                    modelPicker={(reasoning) => (
                       <ComposerModelSelect
                         providers={providers}
                         defaultSelection={composer.defaultModelSelection}
                         value={composer.modelChoice}
                         onChange={composer.setModelChoice}
+                        reasoning={reasoning}
                       />
-                    }
+                    )}
                     initialMessages={agentInitialMessages}
                     initialReasoningEffort={
                       conversation.reasoningEffort ?? "default"
@@ -1955,7 +1955,26 @@ export function WorkspaceWork({
                           onError={composer.setError}
                           onPendingChange={composer.setComposerPending}
                           waitingQuestion={selected?.waitingQuestion}
-                          toolbarStart={null}
+                          toolbarStart={
+                            <ComposerModelSelect
+                              providers={providers}
+                              defaultSelection={composer.defaultModelSelection}
+                              value={composer.modelChoice}
+                              onChange={composer.setModelChoice}
+                              reasoning={{
+                                value: composer.reasoningEffort,
+                                inherited:
+                                  controlAgent?.reasoningEffort ?? null,
+                                disabled:
+                                  sessionReadOnly ||
+                                  unappliedDraft ||
+                                  Boolean(busy) ||
+                                  running ||
+                                  composerPending,
+                                onChange: composer.setReasoningEffort,
+                              }}
+                            />
+                          }
                           disabled={
                             sessionReadOnly ||
                             unappliedDraft ||
@@ -1978,41 +1997,15 @@ export function WorkspaceWork({
                           }
                           onSubmit={() => void composer.sendMessage()}
                           toolbarEnd={
-                            <>
-                              <WorkContextUsage
-                                stream={stream.store}
-                                workSessionId={effectiveWorkSessionId}
-                                messages={activeUsageMessages}
-                                maxTokens={sessionContextWindow}
-                                modelName={sessionModelName}
-                                estimated={sessionContextEstimated}
-                                busy={running}
-                              />
-                              <ComposerModelSelect
-                                providers={providers}
-                                defaultSelection={
-                                  composer.defaultModelSelection
-                                }
-                                value={composer.modelChoice}
-                                onChange={composer.setModelChoice}
-                              />
-                              {composer.reasoningAvailable && (
-                                <ReasoningEffortControl
-                                  value={composer.reasoningEffort}
-                                  inherited={
-                                    controlAgent?.reasoningEffort ?? null
-                                  }
-                                  disabled={
-                                    sessionReadOnly ||
-                                    unappliedDraft ||
-                                    Boolean(busy) ||
-                                    running ||
-                                    composerPending
-                                  }
-                                  onChange={composer.setReasoningEffort}
-                                />
-                              )}
-                            </>
+                            <WorkContextUsage
+                              stream={stream.store}
+                              workSessionId={effectiveWorkSessionId}
+                              messages={activeUsageMessages}
+                              maxTokens={sessionContextWindow}
+                              modelName={sessionModelName}
+                              estimated={sessionContextEstimated}
+                              busy={running}
+                            />
                           }
                         />
                         <div

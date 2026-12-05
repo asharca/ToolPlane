@@ -33,6 +33,17 @@ export const REASONING_EFFORTS = ["default", ...REASONING_LEVELS] as const;
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
+/** `console.agents` message keys for each effort. */
+export const REASONING_EFFORT_LABELS = {
+  default: "reasoningEffortDefault",
+  minimal: "reasoningEffortMinimal",
+  low: "reasoningEffortLow",
+  medium: "reasoningEffortMedium",
+  high: "reasoningEffortHigh",
+  xhigh: "reasoningEffortXHigh",
+  max: "reasoningEffortMax",
+} as const satisfies Record<ReasoningEffort, string>;
+
 export function normalizeReasoningEffort(
   value: unknown,
 ): ReasoningEffort | null {

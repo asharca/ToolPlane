@@ -36,12 +36,12 @@ import { SystemPromptEditor } from "@/components/dashboard/SystemPromptEditor";
 import {
   AGENT_STEP_BOUNDS,
   DEFAULT_REASONING_LEVEL,
+  REASONING_EFFORT_LABELS,
   REASONING_LEVELS,
   normalizeReasoningEffort,
   selectionSupportsReasoning,
   type ReasoningEffort,
 } from "@/lib/agents/constants";
-import { REASONING_EFFORT_LABELS } from "@/components/dashboard/agents/ReasoningEffortControl";
 import { cn as cx } from "@/lib/utils";
 import type { ChatAssistantItem } from "./WorkspaceAssistantChat";
 
