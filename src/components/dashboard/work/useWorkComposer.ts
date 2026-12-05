@@ -50,6 +50,9 @@ export type PendingWorkTurn = {
   startedAt: number;
 };
 
+/** Below the server's draft reuse window: renewing returns the same draft while it is still claimable. */
+const PREWARM_RENEW_MS = 5 * 60_000;
+
 function mergeRestoredDraft(current: string, restored: string): string {
   if (!restored) return current;
   if (!current) return restored;
@@ -179,30 +182,42 @@ export function useWorkComposer({
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingTurn, setPendingTurn] = useState<PendingWorkTurn | null>(null);
   const treeActionInFlight = useRef(false);
-  // The user's first keystroke in a new session starts its sandbox; sending claims it.
+  // A new session's sandbox starts as soon as its composer opens; sending claims it.
   const prewarmRef = useRef<{
     agentId: string;
     conversationId: string | null;
+    requestedAt: number;
   } | null>(null);
   const prewarmable =
     !selected &&
     Boolean(agentId) &&
-    isExecutableAgentRuntimeKind(agent?.runtimeKind) &&
-    draft.length > 0;
+    isExecutableAgentRuntimeKind(agent?.runtimeKind);
+  const typing = draft.length > 0;
   useEffect(() => {
-    if (!prewarmable || prewarmRef.current?.agentId === agentId) return;
-    prewarmRef.current = { agentId, conversationId: null };
+    if (!prewarmable) return;
+    const current =
+      prewarmRef.current?.agentId === agentId ? prewarmRef.current : null;
+    // Opening prewarms once; typing long after renews it before the server
+    // stops reusing the draft.
+    if (
+      current &&
+      (!typing || Date.now() - current.requestedAt < PREWARM_RENEW_MS)
+    )
+      return;
+    const request = {
+      agentId,
+      conversationId: current?.conversationId ?? null,
+      requestedAt: Date.now(),
+    };
+    prewarmRef.current = request;
     void apiRequest<{ conversationId?: string | null }>(
       "/api/v1/work-sessions/prewarm",
       { method: "POST", json: { agentId } },
     ).then((result) => {
-      if (result.ok && prewarmRef.current?.agentId === agentId)
-        prewarmRef.current = {
-          agentId,
-          conversationId: result.data?.conversationId ?? null,
-        };
+      if (result.ok && prewarmRef.current === request)
+        request.conversationId = result.data?.conversationId ?? null;
     });
-  }, [prewarmable, agentId]);
+  }, [prewarmable, agentId, typing]);
   const defaultModelSelection =
     controlAgent?.providerId && controlAgent.model
       ? { providerId: controlAgent.providerId, model: controlAgent.model }

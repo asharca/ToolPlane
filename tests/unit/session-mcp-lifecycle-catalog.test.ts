@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   pinUpdate: vi.fn(),
   transactionDepth: 0,
+  catalogs: new Map<string, unknown>(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/db", () => {
@@ -98,6 +99,16 @@ vi.mock("@/lib/observability/events", () => ({
 vi.mock("@/lib/process/mcp-grant-sync", () => ({
   syncDeploymentMcpGrants: vi.fn(),
 }));
+vi.mock("@/lib/process/session-mcp-tool-catalog", () => ({
+  readSessionToolCatalog: async (identity: { deploymentId: string }) =>
+    mocks.catalogs.get(identity.deploymentId),
+  storeSessionToolCatalog: (
+    identity: { deploymentId: string },
+    tools: unknown[],
+  ) => {
+    if (tools.length) mocks.catalogs.set(identity.deploymentId, tools);
+  },
+}));
 import {
   callSessionMcpTool,
   listSessionMcpTools,
@@ -141,9 +152,11 @@ function rpcResult(result: Record<string, unknown>) {
   });
 }
 
-// Exercise the real SDK client, including initialization, notification GET,
-// protocol headers and teardown. Record business requests separately so the
-// assertions describe catalog pagination and dispatch, not HTTP packet counts.
+// Discovery goes to the server's initialized primary process as plain
+// JSON-RPC. Calls exercise the real SDK session client, including
+// initialization, notification GET, protocol headers and teardown. Record
+// business requests separately so the assertions describe catalog pagination
+// and dispatch, not HTTP packet counts.
 function sessionBridge(
   reply: (
     method: string,
@@ -155,6 +168,14 @@ function sessionBridge(
   const http = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url, init) => {
+      if (String(url) === "http://127.0.0.1:4321/") {
+        const msg = JSON.parse(String(init?.body));
+        return Response.json({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: business(msg.method, msg.params ?? {}),
+        });
+      }
       expect(String(url)).toBe("http://127.0.0.1:4321/session");
       const headers = new Headers(init?.headers);
       const owner = headers.get("x-toolplane-mcp-owner");
@@ -218,6 +239,7 @@ beforeEach(() => {
   mocks.query.mockReset().mockResolvedValue([]);
   mocks.pinUpdate.mockReset().mockResolvedValue({ count: 1 });
   mocks.transactionDepth = 0;
+  mocks.catalogs.clear();
   mocks.revision.mockResolvedValue({
     config: {
       packages: [],

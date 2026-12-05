@@ -101,10 +101,11 @@ const g = globalThis as unknown as {
   __mcpSupervisorRemoteSourceProcesses?: Set<string>;
 };
 
-/** Process-private comparison only: never persist or publicly serialize this MAC. */
-export function mcpRuntimeCredentialIdentity(spec: SpawnSpec): string {
-  g.__mcpSupervisorCredentialIdentityKey ??= randomBytes(32);
-  const key = g.__mcpSupervisorCredentialIdentityKey;
+/**
+ * Credential-bearing launch inputs as one string. Callers only feed it to a
+ * keyed MAC; never log, persist or serialize it.
+ */
+export function mcpRuntimeCredentialMaterial(spec: SpawnSpec): string {
   const env =
     spec.kind === "bridge"
       ? { ...spec.env, ...spec.containerEnv }
@@ -116,8 +117,14 @@ export function mcpRuntimeCredentialIdentity(spec: SpawnSpec): string {
   const entries = Object.keys(env)
     .sort()
     .map((name) => [name, env[name]]);
-  return createHmac("sha256", key)
-    .update(JSON.stringify([spec.kind, entries]))
+  return JSON.stringify([spec.kind, entries]);
+}
+
+/** Process-private comparison only: never persist or publicly serialize this MAC. */
+export function mcpRuntimeCredentialIdentity(spec: SpawnSpec): string {
+  g.__mcpSupervisorCredentialIdentityKey ??= randomBytes(32);
+  return createHmac("sha256", g.__mcpSupervisorCredentialIdentityKey)
+    .update(mcpRuntimeCredentialMaterial(spec))
     .digest("hex");
 }
 
