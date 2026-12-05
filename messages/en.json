@@ -1266,6 +1266,15 @@
       "oauthSubmitting": "Verifying…",
       "oauthWaitingBrowser": "Waiting for you to finish in the browser…",
       "oauthCancel": "Cancel sign-in",
+      "oauthErrors": {
+        "provider_oauth_unsupported": "This provider does not support browser sign-in.",
+        "provider_name_required": "Enter a provider name first.",
+        "provider_name_taken": "A provider with this name already exists. Choose another name.",
+        "provider_not_found": "This provider no longer exists. Refresh the page and try again.",
+        "session_not_found": "The sign-in session has expired. Start sign-in again.",
+        "prompt_not_active": "This sign-in step is no longer waiting for input. Start sign-in again.",
+        "oauth_failed": "Browser sign-in could not be completed. Try again, or use an API key instead."
+      },
       "enterpriseDomain": "GitHub Enterprise domain",
       "enterpriseDomainPlaceholder": "Leave blank for github.com (e.g. company.ghe.com)",
       "protocolFormat": "API protocol",
@@ -1882,6 +1891,12 @@
       "cloneName": "Clone name",
       "cloneScope": "Copy scope",
       "deleteAgent": "Delete agent",
+      "agentDeleted": "Agent deleted.",
+      "deleteAgentErrors": {
+        "not_authorized": "You don't have permission to delete this agent.",
+        "agent_not_found": "This agent doesn't exist or can't be deleted.",
+        "delete_failed": "Couldn't delete the agent. Try again later."
+      },
       "deleteThisAgentAndAllItsConversations": "Delete this agent and all its conversations?",
       "deleteThisAgentAndItsSandboxesAndAllItsConversations": "Delete this agent, its sandboxes, and all its conversations?",
       "cancel": "Cancel",
@@ -4033,6 +4048,14 @@
         "CHAT_RUN_CANCELLED": "Chat turn cancelled.",
         "CHAT_RUN_TIMED_OUT": "Chat turn timed out.",
         "CHAT_RUN_MCP_UNAVAILABLE": "An MCP connection used by this Assistant is unavailable. Check its status on the MCP page, then try again.",
+        "CHAT_RUN_MODEL_NOT_FOUND": "The model service could not find this model or endpoint (HTTP 404). Check the provider's base URL and model name.",
+        "CHAT_RUN_MODEL_AUTH_REJECTED": "The model service rejected the request: the API key is invalid or cannot use this model. Check the provider's credentials.",
+        "CHAT_RUN_MODEL_RATE_LIMITED": "The model service is rate limiting or out of quota (HTTP 429). Try again later or check the provider's quota.",
+        "CHAT_RUN_MODEL_UNAVAILABLE": "The model service is temporarily unavailable; the failure is on the provider's side. Try again later or switch to another model.",
+        "CHAT_RUN_MODEL_REJECTED": "The model service rejected the request. Check the model parameters or switch to another model.",
+        "CHAT_RUN_MODEL_UNREACHABLE": "The model service could not be reached. Check the provider's base URL and network access.",
+        "CHAT_RUN_MODEL_TIMEOUT": "The model request timed out. Send it again later or switch models.",
+        "CHAT_RUN_MODEL_FAILED": "The model service returned an error. Check the provider's status or switch to another model.",
         "CHAT_RUN_FAILED": "Chat turn failed."
       },
       "mcpEnabled": "Enable MCP tools",

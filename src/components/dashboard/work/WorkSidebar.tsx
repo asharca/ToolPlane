@@ -45,9 +45,9 @@ import { SidebarGroupDialog } from "@/components/dashboard/SidebarGroupDialog";
 import { ConfirmActionDialog } from "@/components/dashboard/ConversationUxPrimitives";
 import { SidebarToolbar } from "@/components/dashboard/SidebarToolbar";
 import { sidebarHoverActionsClassName } from "@/components/dashboard/sidebarHoverActions";
-import { SubmitButton } from "@/components/dashboard/SubmitButton";
+import { Button } from "@/components/motion/button";
 import { useSidebarScroll } from "@/components/dashboard/useSidebarScroll";
-import { deleteAgentAction, pinAgentAction } from "@/lib/agents/config-actions";
+import { pinAgentAction } from "@/lib/agents/config-actions";
 import {
   workAgentGroupPreferencesCookieName,
   workAgentGroupsCookieName,
@@ -229,6 +229,7 @@ export function WorkSidebar({
   onNewWork,
   onNavigate,
   onWorkSessionDeleted,
+  onDeleteAgent,
 }: {
   slug: string;
   agents: WorkAgent[];
@@ -251,6 +252,8 @@ export function WorkSidebar({
   onWorkSessionDeleted: (
     target: ConversationSummary & { workSessionId: string },
   ) => void;
+  /** Removes the Agent from view, moves off it, then deletes it. */
+  onDeleteAgent: (agent: WorkAgent) => void;
 }) {
   const t = useTranslations("console.work");
   const tAgents = useTranslations("console.agents");
@@ -1500,25 +1503,23 @@ export function WorkSidebar({
               {tAgents("deleteThisAgentAndItsSandboxesAndAllItsConversations")}
             </p>
           </DialogBody>
-          <form action={deleteAgentAction}>
-            <input type="hidden" name="workspace" value={slug} />
-            <input
-              type="hidden"
-              name="agentId"
-              value={deleteAgentTarget?.id ?? ""}
-            />
-            <input type="hidden" name="returnTo" value={`/app/${slug}/work`} />
-            <DialogFooter cancel={<DialogCancel />}>
-              <SubmitButton
-                size="md"
-                variant="primary"
-                className="bg-destructive text-white hover:bg-destructive/90"
-                pendingLabel={tAgents("deleting")}
-              >
-                {tAgents("confirmDelete")}
-              </SubmitButton>
-            </DialogFooter>
-          </form>
+          {/* A plain click, not a form action: the optimistic removal must
+              render now instead of joining the delete request's transition. */}
+          <DialogFooter cancel={<DialogCancel />}>
+            <Button
+              type="button"
+              size="md"
+              variant="primary"
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => {
+                if (!deleteAgentTarget) return;
+                setDeleteAgentTarget(null);
+                onDeleteAgent(deleteAgentTarget);
+              }}
+            >
+              {tAgents("confirmDelete")}
+            </Button>
+          </DialogFooter>
         </CenterMorphModalContent>
       </CenterMorphModal>
     </>

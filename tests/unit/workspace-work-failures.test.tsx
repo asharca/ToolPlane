@@ -21,6 +21,7 @@ const providers = [
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/agents/config-actions", () => ({
   deleteAgentAction: vi.fn(),

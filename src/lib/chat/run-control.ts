@@ -12,7 +12,12 @@ import {
   runtimeAbortSignal,
 } from "@/lib/runtime/ownership-state";
 import { logSystemEvent } from "@/lib/observability/system";
-import { chatRunFailures, isChatMcpUnavailable } from "./run-failures";
+import { ModelRequestError } from "@/lib/agents/native";
+import {
+  chatRunFailureCode,
+  chatRunFailures,
+  type ChatRunFailureCode,
+} from "./run-failures";
 import { CHAT_TURN_STALE_AFTER_MS } from "./admission";
 import { completeChatTurn, finishChatTurn } from "./history";
 import {
@@ -62,6 +67,38 @@ export async function lockChatRun(
 }
 function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+}
+
+function modelFailureCode(error: ModelRequestError): ChatRunFailureCode {
+  if (error.reason === "TIMEOUT") return "CHAT_RUN_MODEL_TIMEOUT";
+  if (error.reason === "UNREACHABLE") return "CHAT_RUN_MODEL_UNREACHABLE";
+  const status = Number(/^HTTP_(\d{3})$/.exec(error.reason)?.[1]);
+  if (status === 401 || status === 403) return "CHAT_RUN_MODEL_AUTH_REJECTED";
+  if (status === 404) return "CHAT_RUN_MODEL_NOT_FOUND";
+  if (status === 429) return "CHAT_RUN_MODEL_RATE_LIMITED";
+  if (status >= 500) return "CHAT_RUN_MODEL_UNAVAILABLE";
+  if (status >= 400) return "CHAT_RUN_MODEL_REJECTED";
+  return "CHAT_RUN_MODEL_FAILED";
+}
+
+/** The fixed failure for an execution error, including a provider request failure. */
+export function chatExecutionFailureCode(error: unknown): ChatRunFailureCode {
+  return error instanceof ModelRequestError
+    ? modelFailureCode(error)
+    : chatRunFailureCode(error);
+}
+
+/**
+ * Error text for the execution stream. A provider failure becomes its fixed safe
+ * text (its provider text is logged by `model.call`); other errors keep their
+ * message for the `chat.run.execution_failed` log and are persisted as safe text.
+ */
+export function chatRunErrorText(error: unknown): string {
+  if (error instanceof ModelRequestError)
+    return chatRunFailures.text(modelFailureCode(error));
+  return error instanceof Error
+    ? error.message
+    : chatRunFailures.text("CHAT_RUN_FAILED");
 }
 
 // The event and partial message snapshot commit together, before a subscriber can see either.
@@ -432,11 +469,7 @@ export async function startChatRun(
           ? "CHAT_RUN_OUTCOME_UNKNOWN"
           : cancelled
             ? "CHAT_RUN_CANCELLED"
-            : error?.name === "TimeoutError"
-              ? "CHAT_RUN_TIMED_OUT"
-              : isChatMcpUnavailable(error)
-                ? "CHAT_RUN_MCP_UNAVAILABLE"
-                : "CHAT_RUN_FAILED";
+            : chatExecutionFailureCode(error);
         logSystemEvent("chat.run.execution_failed", {
           domain: "agent",
           workspaceId: scope.workspace.id,
@@ -509,12 +542,7 @@ export async function startChatRun(
                 ? undefined
                 : settlement.outcome === "cancelled"
                   ? "CHAT_RUN_CANCELLED"
-                  : settlement.error instanceof Error &&
-                      settlement.error.name === "TimeoutError"
-                    ? "CHAT_RUN_TIMEOUT"
-                    : isChatMcpUnavailable(settlement.error)
-                      ? "CHAT_RUN_MCP_UNAVAILABLE"
-                      : "CHAT_RUN_FAILED",
+                  : chatExecutionFailureCode(settlement.error),
           });
         } catch (error) {
           logSystemEvent("chat.run.settlement_read_failed", {

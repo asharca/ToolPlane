@@ -49,11 +49,14 @@ import {
   startChatRun,
   appendChatExecutionStage,
   cancelChatRun,
+  chatExecutionFailureCode,
+  chatRunErrorText,
   recoverStaleChatRuns,
   subscribeChatRun,
   chatRunHeaders,
   type ChatRunOutput,
 } from "@/lib/chat/run-control";
+import { chatRunFailures } from "@/lib/chat/run-failures";
 import type { ChatExecutionStage } from "@/lib/chat/execution-stage";
 import {
   assertRuntimeOwner,
@@ -423,8 +426,7 @@ export const POST = withRequestLogging(
                 }
               }
             },
-            onError: (error) =>
-              error instanceof Error ? error.message : "Chat turn failed",
+            onError: chatRunErrorText,
             onFinish: async ({ responseMessage, isAborted, outcome }) => {
               finalParts = responseMessage.parts as unknown as Array<
                 Record<string, unknown>
@@ -460,9 +462,11 @@ export const POST = withRequestLogging(
               threadId,
               turn.id,
               finalCancelled ? "cancelled" : "failed",
-              executionError instanceof Error
-                ? executionError.message
-                : "Chat turn failed",
+              chatRunFailures.text(
+                finalCancelled
+                  ? "CHAT_RUN_CANCELLED"
+                  : chatExecutionFailureCode(executionError),
+              ),
               turn.assistantMessageId,
               finalParts,
               fence,

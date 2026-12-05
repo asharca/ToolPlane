@@ -7,7 +7,9 @@ import {
   startProviderOAuthSession,
   submitProviderOAuthInput,
 } from "@/lib/agents/provider-oauth";
+import { providerOAuthFailures } from "@/lib/agents/provider-oauth-types";
 import { withRequestLogging } from "@/lib/observability/http";
+import { logSystemEvent } from "@/lib/observability/system";
 import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 
 export const runtime = "nodejs";
@@ -116,8 +118,18 @@ export const POST = withRequestLogging(
           { status },
         );
       }
+      logSystemEvent("providers.oauth.request_failed", {
+        workspaceId: workspace.id,
+        actorId: user.id,
+        errorCode: "oauth_failed",
+        error,
+        attributes: { action: body.action },
+      });
       return Response.json(
-        { error: "Could not process provider sign-in." },
+        {
+          error: providerOAuthFailures.text("oauth_failed"),
+          code: "oauth_failed",
+        },
         { status: 500 },
       );
     }

@@ -72,7 +72,8 @@
 - **错误与原因**：Docker 构建阶段与运行阶段的 OpenSSL 不一致，会打包 OpenSSL 1.1 的 Prisma 引擎，而运行环境需要 OpenSSL 3，导致启动时尝试额外下载引擎。
 - **下次怎么验证**：保持构建和运行阶段共享 `python-runtime-base`；在禁止外网的隔离备份数据库环境中，用最终镜像执行 `prisma migrate deploy`。不能用构建成功替代这个检查，也不能直接拿生产数据库试验。
 - **证据**：[运行维护文档中的 Docker/OpenSSL 修复与验收要求](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#user-content-升级顺序)。
-- **确认日期**：历史日期未知；初始整理于 2026-10-18，未统计复发次数。
+- **变量路径动态导入补充（2026-12-05，线上审计）**：10030 上所有提供商的浏览器登录都报 `Cannot find module …/pi-ai/dist/auth/oauth/openai-chatgpt.js`。`pi-ai` 的 `load.js` 用变量拼出的路径导入各登录流程，Next 输出追踪跟不到，standalone 里只剩 `load.js`；开发模式直接读 `node_modules`，构建也成功，所以都看不出来。`next.config.ts` 现按应用实际解析到的 `pi-ai` 真实路径把整个 `dist` 加入 `outputFileTracingIncludes`。下次给 `serverExternalPackages` 里的依赖加功能或升级版本时，在 `.next/standalone` 里实际导入一次会动态加载的入口（如 `loadOpenAIChatGPTOAuth`），不能用 `pnpm dev` 或构建成功代替。
+- **确认日期**：历史日期未知；初始整理于 2026-10-18，未统计复发次数；2026-12-05（线上审计）。
 
 ### TP-L060：运行时 uncertain 只能记录真正未落定的外部操作，且置位时必须留下原因
 
@@ -244,7 +245,8 @@
 - **同日按 Agent 配置任务时限**：任务时限不止一处。改大一个值时，还有三处独立上限会提前截断：本地授权的 `timeoutSeconds`/`expiresAt` 来自全局 `A2A_LIMITS.deadlineSeconds`；`store.ts` 又会对它取 `min`；沙箱回合固定 `TURN_TIMEOUT_MS=30min`；运行时令牌 TTL 也只有 55 分钟到 1 小时，所以 2 小时任务会在中途失去模型和 MCP 访问。现在 `taskTimeoutSeconds` 跟随修订固定，上限是 7 天（A2A 上下文保留期）。用户要求参考 OMP，不要卡死时长：长任务主要靠步数上限和模型流超时约束，不靠紧的总时钟。只有绑定任务的令牌放宽到这一上限，因为它在每个运行时路由上都由 `assertLocalRuntimeToken` 随租约撤销；远端 A2A 仍保留全局上限。下次改时限，要同时检查任务的 `deadlineAt`、沙箱回合超时和令牌 `exp` 三者都不早于目标时长；回归见 `agent-channels.test.ts` 的 pinned time limit 用例和 `agent-runtime-access.test.ts` 的 lease-bound 用例。频道失败回合也会保留失败前已生成的文本：Work 会话靠持久化部分（而非已隐藏的实时视图）显示过程。
 - **约束层（结构＋检查）**：broker 的成功、失败响应使用同一个允许字段投影，失败码由 `runtime-failure.ts` 按精确集合解析；回归经真实 broker 往返，不以直连宿主代替。
 - **失败原因截断、Work 丢失原因与反馈未按子原因忽略（2026-12-02，10030 现场确认）**：10030 触发 `PI_MCP_TOOLS_UNAVAILABLE: MCP_AGENT_SANDBOX_UNSUPPORTED. Agent task execution failed.` 时暴露三处断层：`describeRuntimeFailure` 用 `split(/\s+/, 1)[0]` 未剥离 `worker.ts` 末尾句号，导致把 `MCP_AGENT_SANDBOX_UNSUPPORTED.` 吞成 `MCP_UNREACHABLE`；`coordinator.ts` 与 `workFailures` 只存主码 `PI_MCP_TOOLS_UNAVAILABLE` 而丢掉白名单子原因；`recordSystemFailureFeedback` 只看主码 `PI_MCP_TOOLS_UNAVAILABLE`（`report`），忽略了子原因 `MCP_AGENT_SANDBOX_UNSUPPORTED` 在 `FAILURE_CLASSIFICATION` 中的 `ignore` 策略。现已分别改为正则边界提取、Work 持久化白名单 `CODE: REASON` 并沿用 `describeRuntimeFailure` 翻译，以及 `shouldReportFailure(code, reason)` 同时检查子原因。约束层与守卫：`src/lib/agents/runtime-failure.ts`、`src/lib/work/failures.ts`、`src/lib/work/lifecycle.ts`、`src/lib/feedback/classification.ts`，由 `tests/unit/runtime-failure.test.ts` 与 `tests/unit/feedback.test.ts` 覆盖。
-- **确认日期**：2026-10-31（用户报告）；2026-11-05（用户报告）；2026-11-10（用户报告）；2026-11-14（真实 Work 验收）；2026-11-17（用户报告）；2026-12-02（10030 现场确认）。
+- **助手模型失败补充（2026-12-05，线上审计）**：同一个已下线模型（上游 HTTP 404），Work 显示“模型服务找不到此模型或接口（HTTP 404）”，助手只显示通用的“本轮对话执行失败”。`runNativeAgent` 把供应商原文包成普通 `Error`，turns 路由又把原文送进流，`run-control.ts` 只认 MCP 一种文案，其余都落成 `CHAT_RUN_FAILED`。现由 [`native.ts`](src/lib/agents/native.ts) 的 `ModelRequestError` 按与宿主 `modelFailureReason` 相同的规则给出 `HTTP_nnn`／`TIMEOUT`／`UNREACHABLE`，[`run-failures.ts`](src/lib/chat/run-failures.ts) 映射为固定的 `CHAT_RUN_MODEL_*`，原文只进服务端日志；[`chat-background.test.ts`](tests/integration/chat-background.test.ts) 用返回 404 的供应商断言持久化文案与日志码。下次给一个执行入口补失败原因时，同时核对另一个入口（助手／Work）对同一上游故障的文案。
+- **确认日期**：2026-10-31（用户报告）；2026-11-05（用户报告）；2026-11-10（用户报告）；2026-11-14（真实 Work 验收）；2026-11-17（用户报告）；2026-12-02（10030 现场确认）；2026-12-05（线上审计）。
 
 ### TP-L010：工具失败是工具结果，不是整轮失败
 

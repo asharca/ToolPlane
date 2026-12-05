@@ -149,6 +149,24 @@ export default async function WorkspaceChatPage({
           model: pinnedConfig.data.model,
         }
       : null;
+  const usableProviders = providers.filter((provider) =>
+    provider.apiKey.trim(),
+  );
+  const workspaceDefaultProviderId = workspace.defaultModelProviderId;
+  const workspaceDefaultModelId = workspace.defaultModel;
+  const workspaceDefaultModel =
+    workspaceDefaultProviderId &&
+    workspaceDefaultModelId &&
+    usableProviders.some(
+      (provider) =>
+        provider.id === workspaceDefaultProviderId &&
+        provider.models.includes(workspaceDefaultModelId),
+    )
+      ? {
+          providerId: workspaceDefaultProviderId,
+          model: workspaceDefaultModelId,
+        }
+      : null;
   const timeZone = resolveUserTimeZone(user);
   const initialMessages: AgentUIMessage[] = (activeThread?.messages ?? []).map(
     (message) => ({
@@ -179,27 +197,26 @@ export default async function WorkspaceChatPage({
             : null
         }
         defaultModelSelection={defaultModelSelection}
+        workspaceDefaultModel={workspaceDefaultModel}
         branch={activeThread?.branch ?? null}
         initialMessages={initialMessages}
         hasProviders={providers.length > 0}
-        providers={providers
-          .filter((provider) => provider.apiKey.trim())
-          .map((provider) => ({
-            id: provider.id,
-            name: provider.name,
-            format: provider.format,
-            models: provider.models,
-            reasoningModels: reasoningModelIds(provider),
-            modelRecords: (provider.modelRecords ?? []).map((model) => ({
-              modelId: model.modelId,
-              name: model.name,
-              group: model.group,
-              primaryType: model.primaryType,
-              capabilities: model.capabilities,
-              inputModalities: model.inputModalities,
-              cost: model.cost,
-            })),
-          }))}
+        providers={usableProviders.map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          format: provider.format,
+          models: provider.models,
+          reasoningModels: reasoningModelIds(provider),
+          modelRecords: (provider.modelRecords ?? []).map((model) => ({
+            modelId: model.modelId,
+            name: model.name,
+            group: model.group,
+            primaryType: model.primaryType,
+            capabilities: model.capabilities,
+            inputModalities: model.inputModalities,
+            cost: model.cost,
+          })),
+        }))}
         deployments={deployments}
         assistants={assistants.map((assistant) => {
           const modelProvider = assistant.modelProviderId

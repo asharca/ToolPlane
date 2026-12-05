@@ -1266,6 +1266,15 @@
       "oauthSubmitting": "正在验证…",
       "oauthWaitingBrowser": "正在等待浏览器完成授权…",
       "oauthCancel": "取消登录",
+      "oauthErrors": {
+        "provider_oauth_unsupported": "该供应商不支持浏览器登录。",
+        "provider_name_required": "请先填写供应商名称。",
+        "provider_name_taken": "已存在同名供应商，请换一个名称。",
+        "provider_not_found": "该供应商已不存在，请刷新页面后重试。",
+        "session_not_found": "登录会话已过期，请重新开始登录。",
+        "prompt_not_active": "当前登录步骤已不再等待输入，请重新开始登录。",
+        "oauth_failed": "浏览器登录未能完成，请重试，或改用 API 密钥。"
+      },
       "enterpriseDomain": "GitHub Enterprise 域名",
       "enterpriseDomainPlaceholder": "留空使用 github.com（例如 company.ghe.com）",
       "protocolFormat": "接口协议",
@@ -1882,6 +1891,12 @@
       "cloneName": "副本名称",
       "cloneScope": "复制范围",
       "deleteAgent": "删除智能体",
+      "agentDeleted": "智能体已删除。",
+      "deleteAgentErrors": {
+        "not_authorized": "你没有删除此智能体的权限。",
+        "agent_not_found": "智能体不存在或无法删除。",
+        "delete_failed": "删除智能体失败，请稍后重试。"
+      },
       "deleteThisAgentAndAllItsConversations": "删除此智能体及其所有对话？",
       "deleteThisAgentAndItsSandboxesAndAllItsConversations": "删除此智能体、其沙箱及所有对话？",
       "cancel": "取消",
@@ -4033,6 +4048,14 @@
         "CHAT_RUN_CANCELLED": "本轮对话已停止。",
         "CHAT_RUN_TIMED_OUT": "本轮对话已超时。",
         "CHAT_RUN_MCP_UNAVAILABLE": "此助手使用的 MCP 连接当前不可用，请在 MCP 页面检查其状态后重试。",
+        "CHAT_RUN_MODEL_NOT_FOUND": "模型服务找不到此模型或接口（HTTP 404）。请检查模型供应商的 Base URL 和模型名称。",
+        "CHAT_RUN_MODEL_AUTH_REJECTED": "模型服务拒绝了请求：API 密钥无效或无权使用此模型。请检查模型供应商的凭据。",
+        "CHAT_RUN_MODEL_RATE_LIMITED": "模型服务限流或额度不足（HTTP 429）。请稍后重试，或检查供应商额度。",
+        "CHAT_RUN_MODEL_UNAVAILABLE": "模型服务暂时不可用，故障在模型供应商一侧。请稍后重试，或切换到其他模型。",
+        "CHAT_RUN_MODEL_REJECTED": "模型服务拒绝了请求。请检查模型参数，或切换到其他模型。",
+        "CHAT_RUN_MODEL_UNREACHABLE": "无法连接模型服务。请检查模型供应商的 Base URL 和网络连通性。",
+        "CHAT_RUN_MODEL_TIMEOUT": "模型请求超时。请稍后重新发送，或切换模型。",
+        "CHAT_RUN_MODEL_FAILED": "模型服务返回了错误。请检查模型供应商状态，或切换到其他模型。",
         "CHAT_RUN_FAILED": "本轮对话执行失败。"
       },
       "mcpEnabled": "启用 MCP 工具",

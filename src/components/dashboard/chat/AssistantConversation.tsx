@@ -876,7 +876,13 @@ export function AssistantConversation({
       onConversationChanged();
     },
     onError: (cause) => {
-      setError(displayErrorText(cause, workT("processFailed")));
+      // A failed Run streams its saved failure text; keep its fixed code so the
+      // live card names the same reason the saved Run reports.
+      setError(
+        (cause instanceof Error &&
+          CHAT_RUN_FAILURE_BY_TEXT.get(cause.message)) ||
+          displayErrorText(cause, workT("processFailed")),
+      );
       setConnected(false);
     },
   });
@@ -1099,6 +1105,34 @@ export function AssistantConversation({
     if (readOnly || running || uploading || !restored) return;
     setError(null);
     if (retry) {
+      const request = pending.current;
+      if (!request) return;
+      const identity = turnIdentity.current;
+      if (identity?.clientMessageId === request.messageId) {
+        // The server binds an admitted request's idempotency key to its exact
+        // body, so resending it can only reattach to that Run. Once the Run has
+        // ended, answer the same saved user message again with the composer's
+        // current selection instead of replaying the failure.
+        if (
+          snapshot?.runId === identity.runId &&
+          snapshot.status !== "pending" &&
+          snapshot.phase !== "execution_unknown" &&
+          lastReceiptMessageId
+        ) {
+          await regenerate(lastReceiptMessageId);
+          return;
+        }
+      } else {
+        // Never admitted (for example, rejected for model capability): resend
+        // the same user message and idempotency key with the current selection.
+        pending.current = {
+          ...request,
+          reasoningEffort: reasoningAvailable ? reasoningEffort : undefined,
+          webSearchEnabled,
+          modelOverride: modelSelection ?? undefined,
+        };
+        admittedBody.current = null;
+      }
       await executePendingTurn(true);
       return;
     }
@@ -1355,6 +1389,12 @@ export function AssistantConversation({
     snapshot?.messages.findLast((message) => message.role === "assistant")
       ?.id ??
     displayMessages.findLast((message) => message.role === "assistant")?.id;
+  const savedFailureCode = snapshot?.error
+    ? (CHAT_RUN_FAILURE_BY_TEXT.get(snapshot.error) ?? snapshot.error)
+    : null;
+  // Once the saved Run reports the streamed failure, its card (with its own
+  // retry) replaces the live one.
+  const liveError = error === savedFailureCode ? null : error;
   const empty = displayMessages.length === 0;
   const canRegenerate =
     !readOnly && !running && snapshotPhase !== "execution_unknown";
@@ -1644,20 +1684,24 @@ export function AssistantConversation({
           );
         })}
       </MessageScroller>
-      {error && (
+      {liveError && (
         <ConversationErrorCard
           className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl"
           actions={
-            error === STORAGE_QUOTA_EXCEEDED ? <ManageFilesButton /> : undefined
+            liveError === STORAGE_QUOTA_EXCEEDED ? (
+              <ManageFilesButton />
+            ) : undefined
           }
         >
-          {error === "runtime_not_ready"
+          {liveError === "runtime_not_ready"
             ? t("runtimeNotReady")
-            : error === STORAGE_QUOTA_EXCEEDED
+            : liveError === STORAGE_QUOTA_EXCEEDED
               ? composerT("attachmentStorageQuotaExceeded")
-              : t.has(`modelErrors.${error}`)
-                ? t(`modelErrors.${error}`)
-                : error}
+              : t.has(`modelErrors.${liveError}`)
+                ? t(`modelErrors.${liveError}`)
+                : t.has(`runFailures.${liveError}`)
+                  ? t(`runFailures.${liveError}`)
+                  : liveError}
         </ConversationErrorCard>
       )}
       {snapshot?.error && (
@@ -1678,13 +1722,9 @@ export function AssistantConversation({
             ) : undefined
           }
         >
-          {(() => {
-            const code =
-              CHAT_RUN_FAILURE_BY_TEXT.get(snapshot.error) ?? snapshot.error;
-            return t.has(`runFailures.${code}`)
-              ? t(`runFailures.${code}`)
-              : snapshot.error;
-          })()}
+          {savedFailureCode && t.has(`runFailures.${savedFailureCode}`)
+            ? t(`runFailures.${savedFailureCode}`)
+            : snapshot.error}
         </ConversationErrorCard>
       )}
       {snapshot?.phase === "execution_unknown" &&
@@ -1859,7 +1899,7 @@ export function AssistantConversation({
                   <Square className="size-3 fill-current" aria-hidden="true" />
                 </Button>
               )}
-              {error && pending.current && !running && (
+              {liveError && pending.current && !running && (
                 <Button
                   type="button"
                   variant="ghost"

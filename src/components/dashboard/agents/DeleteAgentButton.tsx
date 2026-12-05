@@ -1,9 +1,12 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Trash2 } from "lucide-react";
 import { deleteAgentAction } from "@/lib/agents/config-actions";
+import { safeRelativePath } from "@/lib/auth/safe-redirect";
 import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
+import { notify } from "@/components/dashboard/Toaster";
 
 export function DeleteAgentButton({
   slug,
@@ -18,17 +21,23 @@ export function DeleteAgentButton({
   compact?: boolean;
 }) {
   const t = useTranslations("console.agents");
+  const router = useRouter();
 
   return (
     <form
-      action={deleteAgentAction}
+      action={async (formData) => {
+        const result = await deleteAgentAction(formData);
+        if ("error" in result) {
+          notify(t(`deleteAgentErrors.${result.error}`), { severity: "error" });
+          return;
+        }
+        notify(t("agentDeleted"));
+        router.push(safeRelativePath(returnTo) ?? `/app/${slug}/agents`);
+      }}
       className="flex flex-wrap items-center gap-2.5"
     >
       <input type="hidden" name="workspace" value={slug} />
       <input type="hidden" name="agentId" value={agentId} />
-      {returnTo ? (
-        <input type="hidden" name="returnTo" value={returnTo} />
-      ) : null}
       <ConfirmSubmitButton
         triggerLabel={<Trash2 className="size-[18px] shrink-0" />}
         triggerAriaLabel={t("deleteAgent")}

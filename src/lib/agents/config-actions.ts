@@ -35,11 +35,11 @@ import {
 import { desktopSandboxImage } from "@/lib/sandboxes/desktop";
 import { getDefaultSandboxImage } from "@/lib/sandboxes/runtime";
 import { approveAgentPluginSync } from "@/lib/plugins/agent-sync";
-import { safeRelativePath } from "@/lib/auth/safe-redirect";
 import { db } from "@/lib/db";
 import { McpPinningError } from "@/lib/process/mcp-pinning";
 import { McpRecipePinError } from "@/lib/process/mcp-definition";
 import { deleteManagedAgent } from "@/lib/agents/deletion";
+import { logSystemEvent } from "@/lib/observability/system";
 import { AgentDesktopError, environmentWithDesktop } from "./desktop";
 import {
   AgentAdvisorSchema,
@@ -348,24 +348,40 @@ export async function createAgentAction(
   );
 }
 
-export async function deleteAgentAction(formData: FormData) {
+export type DeleteAgentResult =
+  | { ok: true }
+  | { error: "not_authorized" | "agent_not_found" | "delete_failed" };
+
+/** Deletes an Agent; callers navigate themselves so the page keeps its state. */
+export async function deleteAgentAction(
+  formData: FormData,
+): Promise<DeleteAgentResult> {
   const slug = String(formData.get("workspace") ?? "");
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx) return;
-  if (!(await isManageableAgent(ctx.ws.id, agentId))) return;
-  if (
-    !(await deleteManagedAgent({
+  if (!ctx) return { error: "not_authorized" };
+  if (!agentId || !(await isManageableAgent(ctx.ws.id, agentId)))
+    return { error: "agent_not_found" };
+  let deleted: boolean;
+  try {
+    deleted = await deleteManagedAgent({
       workspaceId: ctx.ws.id,
       agentId,
       actorId: ctx.user.id,
-    }))
-  )
-    return;
+    });
+  } catch (error) {
+    logSystemEvent("agent.delete_failed", {
+      domain: "agent",
+      errorCode: "delete_failed",
+      error,
+    });
+    return { error: "delete_failed" };
+  }
+  if (!deleted) return { error: "delete_failed" };
   revalidatePath(`/app/${slug}/agents`);
   revalidatePath(`/app/${slug}/work`);
   revalidatePath(`/app/${slug}/sandboxes`);
-  redirect(safeRelativePath(formData.get("returnTo")) ?? `/app/${slug}/agents`);
+  return { ok: true };
 }
 
 export async function pinAgentAction(formData: FormData) {

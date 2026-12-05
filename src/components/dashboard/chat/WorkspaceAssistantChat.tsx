@@ -218,6 +218,7 @@ export function WorkspaceAssistantChat({
   providers,
   hasProviders,
   defaultModelSelection = null,
+  workspaceDefaultModel = null,
   defaultReasoningEffort,
   selectedAssistantId,
   selectedThreadId,
@@ -238,6 +239,8 @@ export function WorkspaceAssistantChat({
   providers: ProviderOption[];
   hasProviders: boolean;
   defaultModelSelection?: ModelSelection | null;
+  /** The workspace default model, already validated against `providers`. */
+  workspaceDefaultModel?: ModelSelection | null;
   defaultReasoningEffort: ReasoningLevel | null;
   selectedAssistantId: string | null;
   selectedThreadId: string | null;
@@ -2259,6 +2262,7 @@ export function WorkspaceAssistantChat({
           onSaved={assistantSaved}
           open
           providers={providers}
+          workspaceDefaultModel={workspaceDefaultModel}
           slug={slug}
           workspaceId={workspaceId}
         />
