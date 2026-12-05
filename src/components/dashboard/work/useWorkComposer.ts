@@ -188,8 +188,10 @@ export function useWorkComposer({
     conversationId: string | null;
     requestedAt: number;
   } | null>(null);
+  // Creating a session consumes the prewarm; never start another meanwhile.
   const prewarmable =
     !selected &&
+    !busy &&
     Boolean(agentId) &&
     isExecutableAgentRuntimeKind(agent?.runtimeKind);
   const typing = draft.length > 0;
