@@ -194,32 +194,37 @@ export function useWorkComposer({
     !busy &&
     Boolean(agentId) &&
     isExecutableAgentRuntimeKind(agent?.runtimeKind);
-  const typing = draft.length > 0;
   useEffect(() => {
     if (!prewarmable) return;
-    const current =
-      prewarmRef.current?.agentId === agentId ? prewarmRef.current : null;
-    // Opening prewarms once; typing long after renews it before the server
-    // stops reusing the draft.
-    if (
-      current &&
-      (!typing || Date.now() - current.requestedAt < PREWARM_RENEW_MS)
-    )
-      return;
-    const request = {
-      agentId,
-      conversationId: current?.conversationId ?? null,
-      requestedAt: Date.now(),
+    // A composer left mounted outlives its draft: opening, focusing or typing
+    // into it renews a stale prewarm before the server stops reusing the draft.
+    const renew = () => {
+      const current =
+        prewarmRef.current?.agentId === agentId ? prewarmRef.current : null;
+      if (current && Date.now() - current.requestedAt < PREWARM_RENEW_MS)
+        return;
+      const request = {
+        agentId,
+        conversationId: current?.conversationId ?? null,
+        requestedAt: Date.now(),
+      };
+      prewarmRef.current = request;
+      void apiRequest<{ conversationId?: string | null }>(
+        "/api/v1/work-sessions/prewarm",
+        { method: "POST", json: { agentId } },
+      ).then((result) => {
+        if (result.ok && prewarmRef.current === request)
+          request.conversationId = result.data?.conversationId ?? null;
+      });
     };
-    prewarmRef.current = request;
-    void apiRequest<{ conversationId?: string | null }>(
-      "/api/v1/work-sessions/prewarm",
-      { method: "POST", json: { agentId } },
-    ).then((result) => {
-      if (result.ok && prewarmRef.current === request)
-        request.conversationId = result.data?.conversationId ?? null;
-    });
-  }, [prewarmable, agentId, typing]);
+    renew();
+    window.addEventListener("focus", renew);
+    window.addEventListener("input", renew);
+    return () => {
+      window.removeEventListener("focus", renew);
+      window.removeEventListener("input", renew);
+    };
+  }, [prewarmable, agentId]);
   const defaultModelSelection =
     controlAgent?.providerId && controlAgent.model
       ? { providerId: controlAgent.providerId, model: controlAgent.model }
