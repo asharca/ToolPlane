@@ -150,6 +150,24 @@
 - **约束层（结构＋检查）**：[`registry.ts`](src/lib/process/supervisor/registry.ts) 的 `ownerPid` 与 `orphanedRegistries`，[`supervisor.ts`](src/lib/process/supervisor.ts) 的 `reapOrphanedProcesses`，在 [`instrumentation.node.ts`](src/instrumentation.node.ts) 的启动恢复中先于 `reconcileDeployments` 执行。
 - **确认日期**：2026-12-04。
 
+### TP-L079：专属电脑和会话浏览器是两个功能，开一个不能悄悄关掉另一个
+
+**规则**：一项设置会让另一个用户可见的功能失效时，要先确认用户是否接受；不能在启动路径里静默关掉，界面也不能继续显示一个永远等不到画面的面板。
+
+- **错误与原因（2026-12-06，用户反馈“打开浏览器总是画面将在沙箱重启后出现”“我不是都要吗”）**：#355 在 Agent 开着专属电脑时给会话沙箱加 `SANDBOX_DISABLE_DESKTOP`，容器跳过 Xvnc 和 Chromium，并带上 `toolplane.desktop-disabled` 标签；Work 页的浏览器开关和面板照常显示，画面接口却永远返回空。排查时又先把会话浏览器按钮隐藏，用户随即纠正：两个都要。现在不再按专属电脑关闭会话桌面；旧容器带着这个标签时会在下次启动时重建。
+- **下次怎么验证**：开着专属电脑的 Agent，在新会话里分别打开浏览器面板和专属电脑面板，两边都要有画面。
+- **约束层（结构）**：[`sandbox-mcp-server.mjs`](scripts/sandbox-mcp-server.mjs) 只按镜像决定桌面，带旧标签的容器不算配置一致。
+- **确认日期**：2026-12-06（用户纠正）。
+
+### TP-L080：电脑里的软件检查要认来源，`command -v` 挡不住被系统更新换掉的包
+
+**规则**：安装脚本的检查要能区分“装了正确的包”和“同名的另一个包”。从第三方源装的包，要连同把系统源同名包的优先级设为 -1，不能只给第三方源设 1000。
+
+- **错误与原因（2026-12-06，用户反馈专属电脑的浏览器打不开）**：电脑镜像从 Mozilla APT 源装了 Firefox 161，并给该源设了 1000 优先级。12 月 6 日 07:05 无人值守更新仍把它换成 Ubuntu 的 `1:1snap1-0ubuntu5`（只会转去装 snap 的过渡包），`/usr/lib/firefox` 消失，`/usr/bin/firefox` 变成 snap 包装脚本。安装脚本的检查只看 `command -v firefox`，所以一直判定为已安装。
+- **下次怎么验证**：在真实电脑里执行 `apt-cache policy firefox`，Ubuntu 的版本应为 -1；`/usr/lib/firefox/firefox` 存在；手动运行安装脚本后从面板打开 Firefox。
+- **约束层（结构）**：[`setup-templates.ts`](src/lib/sandboxes/vm/setup-templates.ts) 与 [`build-vm-desktop-image.sh`](scripts/build-vm-desktop-image.sh) 的固定优先级和检查；迁移 `20261207000000_computer_firefox_pin` 把未改过的桌面安装条目换成新版。
+- **确认日期**：2026-12-06（用户反馈）。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文

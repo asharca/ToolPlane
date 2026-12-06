@@ -76,7 +76,6 @@ const CONNECTOR_BROKER_URL = (
 ).replace(/\/+$/, "");
 const CONNECTOR_BROKER_TOKEN = process.env.SANDBOX_CONNECTOR_BROKER_TOKEN || "";
 const CONTAINER = `toolplane-sandbox-${SANDBOX_ID.replace(/[^a-zA-Z0-9_.-]/g, "_")}`;
-const DISABLE_DESKTOP = process.env.SANDBOX_DISABLE_DESKTOP === "true";
 const USER_ENV = parseEnvJson(process.env.SANDBOX_ENV_JSON || "{}");
 const INTERNAL_TOKEN = process.env.SANDBOX_INTERNAL_TOKEN || "";
 const SSH =
@@ -98,13 +97,7 @@ const AGENT_HOME_ENV = {
   XDG_STATE_HOME: `${AGENT_HOME}/.local/state`,
 };
 // Login shells reset PATH from /etc/profile; ~/.profile restores ~/.local/bin.
-const EXPECTED_CONTAINER_ENV = {
-  ...USER_ENV,
-  ...AGENT_HOME_ENV,
-  ...(DISABLE_DESKTOP
-    ? { TOOLPLANE_DESKTOP_DISPLAY: "", TOOLPLANE_DESKTOP_DISABLED: "1" }
-    : {}),
-};
+const EXPECTED_CONTAINER_ENV = { ...USER_ENV, ...AGENT_HOME_ENV };
 const USER_ENV_KEYS_LABEL = Object.keys(USER_ENV)
   .filter((key) => !Object.hasOwn(AGENT_HOME_ENV, key))
   .sort()
@@ -468,8 +461,10 @@ function hasExpectedDockerSandboxConfig(info, runtime) {
   );
   const userEnvKeysLabel =
     info?.Config?.Labels?.["toolplane.user-env-keys"] ?? "";
-  const desktopDisabledLabel =
-    info?.Config?.Labels?.["toolplane.desktop-disabled"] ?? "";
+  // Containers created while the desktop was skipped have no display: recreate them.
+  const desktopDisabled = Boolean(
+    info?.Config?.Labels?.["toolplane.desktop-disabled"],
+  );
   return (
     hostConfig.Runtime === runtime &&
     capDrop.has("ALL") &&
@@ -479,7 +474,7 @@ function hasExpectedDockerSandboxConfig(info, runtime) {
     expectedMount &&
     expectedEnv &&
     userEnvKeysLabel === USER_ENV_KEYS_LABEL &&
-    desktopDisabledLabel === (DISABLE_DESKTOP ? "1" : "") &&
+    !desktopDisabled &&
     extraHosts.has("host.docker.internal:host-gateway")
   );
 }
@@ -495,7 +490,6 @@ function dockerCreateArgs() {
     `toolplane.sandbox=${SANDBOX_ID}`,
     "--label",
     `toolplane.user-env-keys=${USER_ENV_KEYS_LABEL}`,
-    ...(DISABLE_DESKTOP ? ["--label", "toolplane.desktop-disabled=1"] : []),
     "--workdir",
     WORKSPACE_ROOT,
     "--network",
@@ -537,9 +531,9 @@ function dockerCreateArgs() {
     `${VOLUME}:/workspace`,
     ...piRuntime,
     ...lspRuntime,
-    ...(DISABLE_DESKTOP
-      ? ["--entrypoint", "sleep", IMAGE, "infinity"]
-      : [IMAGE, "sleep", "infinity"]),
+    IMAGE,
+    "sleep",
+    "infinity",
   ];
 }
 

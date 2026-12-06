@@ -29,19 +29,20 @@ export const setupTemplates: SetupTemplate[] = [
   {
     id: "desktop",
     check:
-      "systemctl is-active --quiet toolplane-desktop && command -v xdotool >/dev/null && command -v import >/dev/null && command -v firefox >/dev/null",
+      "systemctl is-active --quiet toolplane-desktop && command -v xdotool >/dev/null && command -v import >/dev/null && test -x /usr/lib/firefox/firefox && grep -q 'o=Ubuntu' /etc/apt/preferences.d/mozilla",
     setup: `${apt}
 apt_install install -y --no-install-recommends xfce4 tigervnc-standalone-server dbus-x11 xfce4-terminal x11-utils xfonts-base fonts-noto-cjk xdotool imagemagick ca-certificates curl
 # Ubuntu's own firefox package only installs the snap; use Mozilla's APT repository.
+# Unattended upgrades ignore the origin pin, so Ubuntu's package is never a candidate.
 sudo -n install -d -m 0755 /etc/apt/keyrings
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
 curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o "$key"
 sudo -n install -m 0644 "$key" /etc/apt/keyrings/packages.mozilla.org.asc
 echo 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' | sudo -n tee /etc/apt/sources.list.d/mozilla.list >/dev/null
-printf 'Package: *\\nPin: origin packages.mozilla.org\\nPin-Priority: 1000\\n' | sudo -n tee /etc/apt/preferences.d/mozilla >/dev/null
+printf 'Package: *\\nPin: origin packages.mozilla.org\\nPin-Priority: 1000\\n\\nPackage: firefox*\\nPin: release o=Ubuntu\\nPin-Priority: -1\\n' | sudo -n tee /etc/apt/preferences.d/mozilla >/dev/null
 apt_install update
-apt_install install -y --no-install-recommends firefox
+apt_install install -y --no-install-recommends --allow-downgrades firefox
 # Skip the first-run terms and onboarding so people and the computer tool land on the page.
 sudo -n install -d /etc/firefox/policies
 sudo -n tee /etc/firefox/policies/policies.json >/dev/null <<'POLICIES'
