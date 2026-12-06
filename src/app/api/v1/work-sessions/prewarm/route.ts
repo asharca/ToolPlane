@@ -3,7 +3,14 @@ import { logSystemEvent } from "@/lib/observability/system";
 import { resolveRequestUser } from "@/lib/auth/request-user";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
-import { prewarmWorkConversation } from "@/lib/work/sessions";
+import {
+  conversationSandboxView,
+  getConversationWorkspaceSandbox,
+} from "@/lib/agents/conversation-workspace";
+import {
+  findClaimablePrewarmedConversation,
+  prewarmWorkConversation,
+} from "@/lib/work/sessions";
 import { prewarmNativeSession } from "@/lib/agents/sandbox-runtime/pi-exec";
 
 export const runtime = "nodejs";
@@ -57,5 +64,42 @@ export const POST = withRequestLogging(
         logSystemEvent("work.prewarm_failed", { domain: "agent", error }),
       );
     return Response.json({ conversationId }, { status: 202 });
+  },
+);
+
+/** The draft's sandbox, so the new-session composer can show its browser. */
+export const GET = withRequestLogging(
+  "/api/v1/work-sessions/prewarm",
+  async function GET(req: Request) {
+    const user = await resolveRequestUser(req);
+    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const query = new URL(req.url).searchParams;
+    const agentId = query.get("agentId");
+    const conversationId = query.get("conversationId");
+    if (!agentId || !conversationId || conversationId.length > 64)
+      return Response.json({ error: "Bad request" }, { status: 400 });
+    const agent = await getAgentForRequest(agentId, user.id);
+    const draft =
+      agent &&
+      (await findClaimablePrewarmedConversation({
+        agentId: agent.id,
+        conversationId,
+        userId: user.id,
+      }));
+    if (!agent || !draft)
+      return Response.json({ error: "Not found" }, { status: 404 });
+    const sandbox = await getConversationWorkspaceSandbox({
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      conversationId: draft.id,
+    });
+    return Response.json(
+      {
+        sandbox: sandbox
+          ? conversationSandboxView(sandbox, sandbox.readOnly)
+          : null,
+      },
+      { headers: { "cache-control": "private, no-store" } },
+    );
   },
 );

@@ -135,6 +135,7 @@ import {
   useWorkspacePanels,
 } from "./WorkspacePanels";
 import { useWorkComposer } from "./useWorkComposer";
+import { usePrewarmedSandbox } from "./usePrewarmedSandbox";
 import {
   useWorkSessionStream,
   useWorkStreamTurn,
@@ -801,6 +802,16 @@ export function WorkspaceWork({
     selected?.messages,
     tAgents,
   ]);
+  // Before the first message, the browser panel shows the prewarmed draft's sandbox.
+  const draftConversationId =
+    !viewingA2A && !selected && !conversation
+      ? composer.prewarmedConversationId
+      : null;
+  const prewarmedSandbox = usePrewarmedSandbox(
+    draftConversationId ? agentId : null,
+    draftConversationId,
+  );
+  const screenSandbox = controlSandbox ?? prewarmedSandbox.sandbox;
   const panelSessionScope = viewingA2A
     ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
     : creatingMode
@@ -817,6 +828,7 @@ export function WorkspaceWork({
         ? controlAgent.id
         : null,
     conversationId: conversation?.id ?? (selected?.conversationId || null),
+    draftConversationId,
     desktopRevision: `${controlAgent?.currentRevisionVersion ?? ""}:${
       conversation?.agentRevisionVersion ?? selected?.agentRevisionVersion ?? ""
     }`,
@@ -827,6 +839,7 @@ export function WorkspaceWork({
     // Work sessions reload their own record; a server-selected conversation needs the page data.
     refreshSandbox: () => {
       if (conversation) router.refresh();
+      else if (draftConversationId) prewarmedSandbox.refresh();
       else void refreshSelected();
     },
     // Server-selected conversations stream through the conversation events; Work sessions through their own stream.
@@ -839,7 +852,7 @@ export function WorkspaceWork({
           aiActive: running && streamDesktopTools,
           aiActing: streamDesktopActing,
         },
-    controlSandbox,
+    controlSandbox: screenSandbox,
     sandboxApiBase: sessionReadOnly
       ? undefined
       : selected
@@ -2031,7 +2044,7 @@ export function WorkspaceWork({
                   ? `a2a:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
                   : (conversation?.id ?? selected?.id ?? "new"),
                 hasSandbox: hasWorkspacePanel,
-                sandbox: controlSandbox,
+                sandbox: screenSandbox,
                 pending: Boolean(workspacePending),
                 readOnly: sessionReadOnly || controlSandbox?.readOnly === true,
                 initialPath: activeWorkingDirectory,

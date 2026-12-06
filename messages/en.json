@@ -983,7 +983,8 @@
       "desktop": {
         "turnedOn": "Browser turned on",
         "turnedOff": "Browser turned off",
-        "starting": "The screen appears after the sandbox restarts",
+        "starting": "Starting the browser…",
+        "restarting": "The screen appears after the sandbox restarts",
         "off": "When on, the Agent uses a browser you can watch and take over",
         "aiActive": "AI is operating",
         "aiUsing": "AI is using the browser",

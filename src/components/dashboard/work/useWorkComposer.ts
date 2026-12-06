@@ -188,6 +188,10 @@ export function useWorkComposer({
     conversationId: string | null;
     requestedAt: number;
   } | null>(null);
+  const [prewarmedDraft, setPrewarmedDraft] = useState<{
+    agentId: string;
+    conversationId: string;
+  } | null>(null);
   // Creating a session consumes the prewarm; never start another meanwhile.
   const prewarmable =
     !selected &&
@@ -213,8 +217,10 @@ export function useWorkComposer({
         "/api/v1/work-sessions/prewarm",
         { method: "POST", json: { agentId } },
       ).then((result) => {
-        if (result.ok && prewarmRef.current === request)
-          request.conversationId = result.data?.conversationId ?? null;
+        if (!result.ok || prewarmRef.current !== request) return;
+        const conversationId = result.data?.conversationId ?? null;
+        request.conversationId = conversationId;
+        setPrewarmedDraft(conversationId ? { agentId, conversationId } : null);
       });
     };
     renew();
@@ -332,6 +338,7 @@ export function useWorkComposer({
         ? prewarmRef.current.conversationId
         : null;
     prewarmRef.current = null;
+    setPrewarmedDraft(null);
     try {
       attachmentIds = await uploadAttachments();
       const result = await apiRequest<{ workSessionId?: string }>(
@@ -693,6 +700,11 @@ export function useWorkComposer({
     setError,
     busy,
     pendingTurn: pendingTurn?.scope === composerScope ? pendingTurn : null,
+    /** The new session's draft, whose sandbox the composer already started. */
+    prewarmedConversationId:
+      prewarmable && prewarmedDraft?.agentId === agentId
+        ? prewarmedDraft.conversationId
+        : null,
     defaultModelSelection,
     modelChoice: modelChoices[conversationScope] ?? null,
     setModelChoice: (value: ModelSelection | null) =>
