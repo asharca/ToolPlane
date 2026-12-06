@@ -983,7 +983,8 @@
       "desktop": {
         "turnedOn": "已开启浏览器",
         "turnedOff": "已关闭浏览器",
-        "starting": "画面将在沙箱重启后出现",
+        "starting": "正在启动浏览器…",
+        "restarting": "画面将在沙箱重启后出现",
         "off": "开启后，智能体使用你可观看、可接管的浏览器",
         "aiActive": "AI 正在操作",
         "aiUsing": "AI 正在使用浏览器",

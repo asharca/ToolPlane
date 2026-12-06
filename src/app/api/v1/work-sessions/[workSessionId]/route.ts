@@ -11,10 +11,12 @@ import {
   WorkSessionDeleteError,
   workSessionWorkingDirectory,
 } from "@/lib/work/sessions";
-import { effectiveStatus } from "@/lib/process/supervisor";
 import { normalizeReasoningEffort } from "@/lib/agents/constants";
+import {
+  conversationSandboxView,
+  getConversationWorkspaceSandbox,
+} from "@/lib/agents/conversation-workspace";
 import { isWorkSessionTitlePending } from "@/lib/work/coordinator";
-import { getConversationWorkspaceSandbox } from "@/lib/agents/conversation-workspace";
 
 type Params = { params: Promise<{ workSessionId: string }> };
 
@@ -43,19 +45,10 @@ export const GET = withRequestLogging(
       workingDirectory: workSessionWorkingDirectory(work.runtimeSnapshot),
       messages: conversation.messages,
       sandbox: sandbox
-        ? {
-            id: sandbox.id,
-            name: sandbox.name,
-            kind: sandbox.kind,
-            deploymentId: sandbox.deploymentId,
-            status: sandbox.deployment.status,
-            readOnly: work.readOnly || bound?.readOnly === true,
-            running:
-              effectiveStatus(
-                sandbox.deploymentId,
-                sandbox.deployment.status,
-              ) === "running",
-          }
+        ? conversationSandboxView(
+            sandbox,
+            work.readOnly || bound?.readOnly === true,
+          )
         : null,
     });
   },

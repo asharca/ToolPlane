@@ -95,6 +95,8 @@ export type WorkspacePanelsState = {
   desktop: AgentDesktopControl;
   /** An open files, terminal or browser panel is starting its idle session sandbox. */
   sandboxWake: "starting" | "failed" | null;
+  /** A desktop switch is waiting for the session sandbox to restart. */
+  desktopRestarting: boolean;
 } & DesktopActivity;
 
 /**
@@ -107,6 +109,7 @@ export function useWorkspacePanels({
   agentId = null,
   desktopAgentId = null,
   conversationId = null,
+  draftConversationId = null,
   desktopRevision,
   refreshSession,
   refreshSandbox,
@@ -124,6 +127,8 @@ export function useWorkspacePanels({
   desktopAgentId?: string | null;
   /** Conversation moved onto the switched revision; null before the first message. */
   conversationId?: string | null;
+  /** The new session's prewarmed draft, whose browser shows before the first message. */
+  draftConversationId?: string | null;
   /** Agent and session revision identity; a change reloads the desktop state. */
   desktopRevision?: string;
   /** Reloads the page data (Agent revision, session) after a desktop switch. */
@@ -286,12 +291,14 @@ export function useWorkspacePanels({
     desktop.visible &&
     desktop.checked &&
     !hasScreen &&
-    conversationId !== null &&
+    (conversationId ?? draftConversationId) !== null &&
     (desktopSwitched ||
       sandboxStarting ||
-      (screenRunning && openPanel === "screen"));
+      (screenRunning && openPanel === "screen") ||
+      // The draft binds its sandbox shortly after the prewarm returns.
+      (!screenSandboxId && openPanel === "screen"));
   const displayPollKey = awaitingDesktop
-    ? `${screenKey}:${conversationId}:${screenReload}`
+    ? `${screenKey}:${conversationId ?? draftConversationId}:${screenReload}`
     : "";
   const [displayPoll, setDisplayPoll] = useState({ key: "", tick: 0 });
   const displayPollTick =
@@ -537,6 +544,7 @@ export function useWorkspacePanels({
     computer,
     desktop,
     sandboxWake,
+    desktopRestarting: desktopSwitched,
     aiActive: desktopActivity.aiActive,
     aiActing: desktopActivity.aiActing,
   };
@@ -961,7 +969,11 @@ function PanelBody({
                     : "sandboxWaking",
                 )
               : tAgents(
-                  panels.desktop.checked ? "desktop.starting" : "desktop.off",
+                  !panels.desktop.checked
+                    ? "desktop.off"
+                    : panels.desktopRestarting
+                      ? "desktop.restarting"
+                      : "desktop.starting",
                 )}
           </p>
         )}

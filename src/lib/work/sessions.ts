@@ -318,6 +318,25 @@ export async function prewarmWorkConversation(input: {
   });
 }
 
+/** The user's own unclaimed draft for this Agent, while sending can still claim it. */
+export function findClaimablePrewarmedConversation(input: {
+  agentId: string;
+  conversationId: string;
+  userId: string;
+}) {
+  return db.conversation.findFirst({
+    where: {
+      id: input.conversationId,
+      agentId: input.agentId,
+      prewarmedById: input.userId,
+      createdAt: { gt: new Date(Date.now() - PREWARM_CLAIM_MS) },
+      workSession: null,
+      messages: { none: {} },
+    },
+    select: { id: true },
+  });
+}
+
 /** Unclaimed drafts past the claim window can no longer be used; remove them. */
 export async function reapPrewarmedConversations(): Promise<void> {
   const stale = await db.conversation.findMany({
