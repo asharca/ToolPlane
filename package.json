@@ -37,7 +37,7 @@
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@larksuiteoapi/node-sdk": "1.73.0",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@novnc/novnc": "1.7.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
@@ -81,7 +81,7 @@
     "streamdown": "^2.5.0",
     "tailwind-merge": "^3.6.0",
     "telegram-markdown-v2": "0.0.4",
-    "undici": "^7.28.0",
+    "undici": "^7.30.5",
     "ws": "^8.21.0",
     "yaml": "2.9.0",
     "zod": "^4.4.3"
