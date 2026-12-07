@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -86,6 +87,12 @@ export type FilePreviewDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   name: string;
+  /**
+   * Identity of the previewed content. The preview loads once per key; a new
+   * `load` function for the same key (for example after a background refresh)
+   * does not reload it.
+   */
+  sourceKey: string;
   mimeType?: string;
   size?: string;
   load: (signal: AbortSignal) => Promise<Blob>;
@@ -206,6 +213,7 @@ export function FileVisualTile({
 
 /** Inline preview body for side-panel artifact inspection without modal chrome. */
 export function FilePreviewBody({
+  sourceKey,
   name,
   mimeType,
   size,
@@ -223,6 +231,7 @@ export function FilePreviewBody({
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
       <PreviewContent
+        key={sourceKey}
         open
         onOpenChange={() => {}}
         name={name}
@@ -288,7 +297,7 @@ export function FilePreviewDialog(props: FilePreviewDialogProps) {
 
   const content = (
     <PreviewContent
-      key={props.name}
+      key={props.sourceKey}
       {...props}
       requestRef={requestRef}
       allowClose
@@ -383,7 +392,7 @@ function PreviewContent({
   allowClose,
   compactHeader,
   hideTitle,
-}: FilePreviewDialogProps & {
+}: Omit<FilePreviewDialogProps, "sourceKey"> & {
   requestRef: RefObject<AbortController | null>;
   allowClose: boolean;
   compactHeader: boolean;
@@ -410,6 +419,7 @@ function PreviewContent({
   const imageRef = useRef<HTMLImageElement>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const unavailable = t("unavailable");
+  const loadSource = useEffectEvent((signal: AbortSignal) => load(signal));
 
   useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
@@ -432,7 +442,7 @@ function PreviewContent({
         return;
       }
 
-      const blob = await load(controller.signal);
+      const blob = await loadSource(controller.signal);
       if (controller.signal.aborted) return;
       if (blob.size === 0) {
         setFile({ kind: initial.kind, blob });
@@ -647,7 +657,7 @@ function PreviewContent({
       controller.abort();
       for (const u of objectUrls) URL.revokeObjectURL(u);
     };
-  }, [name, mimeType, load, requestRef, unavailable]);
+  }, [name, mimeType, requestRef, unavailable]);
 
   const htmlPreviewUrl = useMemo(() => {
     if (file?.kind !== "html" || !file.text) return null;

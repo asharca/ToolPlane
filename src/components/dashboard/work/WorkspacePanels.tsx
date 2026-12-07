@@ -841,7 +841,7 @@ function ArtifactsPanelBody({
       ) : null}
       <div className="min-h-0 flex-1 overflow-hidden">
         <FilePreviewBody
-          key={active.id}
+          sourceKey={active.id}
           compactHeader
           hideTitle={hideTitle}
           name={active.name}
