@@ -155,12 +155,28 @@ export async function executePiCommunicationTool(
     case "pi_a2a_submit": {
       const input = PiCommunicationInputs.submit.parse(raw);
       const [kind, id] = input.target.split(":");
+      const previous = input.taskId
+        ? await db.a2ATask.findFirst({
+            where: { id: input.taskId, parentTaskId: token.a2aTaskId ?? "" },
+            select: { id: true, contextId: true, state: true },
+          })
+        : null;
+      if (input.taskId && !previous) throw new Error("Child unavailable");
+      // Ownership and target binding of the continued context are enforced again on submission.
       const request = SendMessageRequest.toJSON(
         SendMessageRequest.fromJSON({
           message: {
             messageId: input.messageId,
             role: "ROLE_USER",
             parts: [{ text: input.message, mediaType: "text/plain" }],
+            ...(previous
+              ? previous.state === TaskState.TASK_STATE_INPUT_REQUIRED
+                ? { taskId: previous.id }
+                : {
+                    contextId: previous.contextId,
+                    referenceTaskIds: [previous.id],
+                  }
+              : {}),
           },
           configuration: {
             returnImmediately: true,
