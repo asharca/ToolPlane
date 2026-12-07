@@ -732,6 +732,7 @@ export function WorkspaceFilesManager({
             open={previewOpen}
             onOpenChange={setPreviewOpen}
             name={previewFile.name}
+            sourceKey={previewFile.id}
             mimeType={previewFile.mimeType}
             size={formatBytes(previewFile.size)}
             load={loadPreview}

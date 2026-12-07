@@ -1109,6 +1109,7 @@ export function SandboxConsole({
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         name={selectedPath.split("/").pop() || selectedPath}
+        sourceKey={selectedPath}
         size={formatSize(selectedEntry?.size ?? null)}
         load={loadPreview}
         onDownload={() => downloadFile(selectedPath)}

@@ -177,6 +177,7 @@ function ToolImage({
         open={open}
         onOpenChange={setOpen}
         name={`${name}.${mimeType === "image/png" ? "png" : "jpg"}`}
+        sourceKey={source}
         mimeType={mimeType}
         load={load}
       />
