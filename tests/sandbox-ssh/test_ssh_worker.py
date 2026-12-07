@@ -1,10 +1,12 @@
 import base64
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import select
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -121,5 +123,100 @@ class WorkerTests(unittest.TestCase):
         child=self.worker_process();child.send_signal(signal.SIGTERM)
         result=self.finish_worker(child);self.assertFalse(result['ok'])
         time.sleep(.8);self.assertFalse((Path(self.root)/'leaked').exists())
+
+    def stream_write_proc(self, path, chunks, max_bytes=None, allow_empty=True, send_sentinel=True):
+        args = {'path': path, 'allowEmpty': allow_empty}
+        if max_bytes is not None:
+            args['maxBytes'] = max_bytes
+        child = subprocess.Popen([sys.executable, '-u', str(WORKER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child.stdin.write((json.dumps({'root': self.root, 'tool': '_stream_write', 'args': args}) + '\n').encode())
+        for chunk in chunks:
+            child.stdin.write(struct.pack('>I', len(chunk)))
+            child.stdin.write(chunk)
+        if send_sentinel:
+            child.stdin.write(struct.pack('>I', 0))
+        child.stdin.flush()
+        child.stdin.close()
+        out = child.stdout.read().decode()
+        rc = child.wait(timeout=15)
+        child.stdout.close()
+        child.stderr.close()
+        return rc, json.loads(out)
+
+    def stream_read_proc(self, path, max_bytes=None):
+        args = {'path': path}
+        if max_bytes is not None:
+            args['maxBytes'] = max_bytes
+        child = subprocess.Popen([sys.executable, '-u', str(WORKER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child.stdin.write((json.dumps({'root': self.root, 'tool': '_stream_read', 'args': args}) + '\n').encode())
+        child.stdin.flush()
+        header = json.loads(child.stdout.readline().decode())
+        body = bytearray()
+        if header.get('ok'):
+            while True:
+                raw_len = child.stdout.read(4)
+                self.assertEqual(len(raw_len), 4)
+                frame_len = struct.unpack('>I', raw_len)[0]
+                if frame_len == 0:
+                    break
+                piece = child.stdout.read(frame_len)
+                self.assertEqual(len(piece), frame_len)
+                body.extend(piece)
+        child.stdin.close()
+        rc = child.wait(timeout=15)
+        child.stdout.close()
+        child.stderr.close()
+        return rc, header, bytes(body)
+
+    def test_stream_large_binary_roundtrip(self):
+        data = (os.urandom(128 * 1024) * 48)  # 6 MiB (> 2 MB write & 5 MB download JSON limits)
+        chunks = [data[i:i + 70000] for i in range(0, len(data), 70000)]
+        rc, write_res = self.stream_write_proc('deliverables/large.bin', chunks)
+        self.assertEqual(rc, 0)
+        self.assertTrue(write_res['ok'])
+        self.assertEqual(write_res['result']['bytes'], len(data))
+        self.assertEqual(write_res['result']['sha256'], hashlib.sha256(data).hexdigest())
+
+        rc, header, downloaded = self.stream_read_proc('deliverables/large.bin')
+        self.assertEqual(rc, 0)
+        self.assertTrue(header['ok'])
+        self.assertEqual(header['size'], len(data))
+        self.assertEqual(downloaded, data)
+
+    def test_stream_empty_and_truncation(self):
+        rc, write_res = self.stream_write_proc('empty.bin', [], allow_empty=True)
+        self.assertEqual((rc, write_res['ok'], write_res['result']['bytes']), (0, True, 0))
+        rc, header, downloaded = self.stream_read_proc('empty.bin')
+        self.assertEqual((rc, header['ok'], header['size'], downloaded), (0, True, 0, b''))
+
+        rc, fail_empty = self.stream_write_proc('reject-empty.bin', [], allow_empty=False)
+        self.assertEqual(rc, 0)
+        self.assertFalse(fail_empty['ok'])
+        self.assertFalse((Path(self.root) / 'reject-empty.bin').exists())
+
+        rc, trunc_res = self.stream_write_proc('truncated.bin', [b'partial'], send_sentinel=False)
+        self.assertEqual(rc, 0)
+        self.assertFalse(trunc_res['ok'])
+        self.assertFalse((Path(self.root) / 'truncated.bin').exists())
+        self.assertEqual([p.name for p in Path(self.root).iterdir() if p.name.startswith('.toolplane-write-')], [])
+
+    def test_stream_limits_and_path_safety(self):
+        rc, over_write = self.stream_write_proc('too-big.bin', [b'a' * 1025], max_bytes=1024)
+        self.assertEqual((rc, over_write['ok'], over_write['code']), (0, False, 'EFBIG'))
+        self.assertFalse((Path(self.root) / 'too-big.bin').exists())
+
+        (Path(self.root) / 'big.bin').write_bytes(b'b' * 2048)
+        rc, over_read, _ = self.stream_read_proc('big.bin', max_bytes=1024)
+        self.assertEqual((rc, over_read['ok'], over_read['code']), (0, False, 'EFBIG'))
+
+        rc, missing, _ = self.stream_read_proc('missing.bin')
+        self.assertEqual((rc, missing['ok'], missing['code']), (0, False, 'ENOENT'))
+
+        os.symlink('/etc/passwd', Path(self.root) / 'sym')
+        for bad in ['../outside', '/etc/passwd', 'sym']:
+            _, res_w = self.stream_write_proc(bad, [b'x'])
+            self.assertFalse(res_w['ok'])
+            _, res_r, _ = self.stream_read_proc(bad)
+            self.assertFalse(res_r['ok'])
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -148,6 +148,7 @@ export async function getChatThreadForExecution(
   const modelProvider = config.modelProviderId
     ? await db.modelProvider.findFirst({
         where: { id: config.modelProviderId, workspaceId: thread.workspaceId },
+        include: { modelRecords: true },
       })
     : null;
   const grants = thread.assistant.mcpGrants.flatMap((grant) => {

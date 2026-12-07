@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import {
   PI_SDK_RUNTIME,
   SANDBOX_TURN_PREPARER,
+  buildPiModelsConfig,
   buildSandboxSkillBundles,
   buildSandboxTranscript,
   normalizeSandboxWorkingDirectory,
@@ -26,6 +27,7 @@ import {
   sandboxRuntimeStateRoot,
   waitForSandboxRuntimeInstall,
 } from "@/lib/agents/sandbox-runtime";
+import { createPiModel, resolveModelContext } from "@/lib/agents/model";
 import { parsePiStreamLine } from "@/lib/agents/sandbox-runtime/pi-stream";
 import type { SkillForPrompt } from "@/lib/agents/resolve";
 import {
@@ -700,5 +702,109 @@ describe("sandbox Agent runtime helpers", () => {
         assertDefined(bundles[1]),
       ]),
     );
+  });
+
+  it("applies configured ProviderModel contextWindow, maxInputTokens, and maxOutputTokens", () => {
+    const baseProvider = {
+      id: "prov-qwen",
+      name: "Qwen",
+      format: "openai",
+      baseUrl: "https://model.example.invalid/v1",
+      apiKey: "test-key",
+    };
+
+    const custom512k = {
+      ...baseProvider,
+      modelRecords: [
+        {
+          modelId: "qwen4",
+          contextWindow: 512_000,
+          maxInputTokens: null,
+          maxOutputTokens: 32_768,
+        },
+        {
+          modelId: "qwen-input-only",
+          contextWindow: null,
+          maxInputTokens: 256_000,
+          maxOutputTokens: null,
+        },
+      ],
+    };
+
+    expect(createPiModel(custom512k, "qwen4")).toMatchObject({
+      contextWindow: 512_000,
+      maxTokens: 32_768,
+    });
+    expect(resolveModelContext(custom512k, "qwen4")).toEqual({
+      maxTokens: 512_000,
+      maxOutputTokens: 32_768,
+      modelName: "qwen4",
+      estimated: false,
+    });
+
+    expect(resolveModelContext(custom512k, "qwen-input-only")).toEqual({
+      maxTokens: 256_000,
+      maxOutputTokens: 16_384,
+      modelName: "qwen-input-only",
+      estimated: false,
+    });
+
+    expect(resolveModelContext(custom512k, "unconfigured")).toEqual({
+      maxTokens: 128_000,
+      maxOutputTokens: 16_384,
+      modelName: "unconfigured",
+      estimated: true,
+    });
+
+    const builtinOverride = {
+      id: "prov-openai",
+      name: "OpenAI",
+      format: "pi:openai",
+      baseUrl: "",
+      apiKey: "test-key",
+      modelRecords: [
+        {
+          modelId: "gpt-4o",
+          contextWindow: 512_000,
+          maxOutputTokens: 24_000,
+        },
+      ],
+    };
+    expect(resolveModelContext(builtinOverride, "gpt-4o")).toEqual({
+      maxTokens: 512_000,
+      maxOutputTokens: 24_000,
+      modelName: "gpt-4o",
+      estimated: false,
+    });
+
+    const configuredJson = JSON.parse(
+      buildPiModelsConfig({
+        provider: { id: "prov-qwen", name: "Qwen", format: "openai" },
+        modelId: "qwen4",
+        modelProxyBase: "http://127.0.0.1:3000/api/v1/agent-runtime/model/p1",
+        input: ["text"],
+        contextWindow: 512_000,
+        maxOutputTokens: 32_768,
+      }),
+    );
+    expect(configuredJson.providers.toolplane.models[0]).toMatchObject({
+      id: "qwen4",
+      contextWindow: 512_000,
+      maxTokens: 32_768,
+    });
+
+    const defaultJson = JSON.parse(
+      buildPiModelsConfig({
+        provider: { id: "prov-qwen", name: "Qwen", format: "openai" },
+        modelId: "qwen4",
+        modelProxyBase: "http://127.0.0.1:3000/api/v1/agent-runtime/model/p1",
+        input: ["text"],
+      }),
+    );
+    expect(defaultJson.providers.toolplane.models[0]).toMatchObject({
+      id: "qwen4",
+      contextWindow: 128_000,
+      maxTokens: 16_384,
+    });
   });
 });

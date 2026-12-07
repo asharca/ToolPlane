@@ -32,6 +32,7 @@ import {
   resolvePinnedAgent,
   rollbackAgentRevision,
 } from "@/lib/agents/revisions";
+import { resolveModelContext } from "@/lib/agents/model";
 import { getAgentForRun } from "@/lib/agents/queries";
 import {
   createWorkSession,
@@ -52,7 +53,11 @@ import {
   agentEntryPromptInvocations,
   submitAgentEntry,
 } from "@/lib/agents/execution/entries";
-import { agentMessageModelOverride } from "@/lib/agents/turn-model";
+import {
+  agentMessageModelOverride,
+  resolveOptionalRoutingModel,
+} from "@/lib/agents/turn-model";
+import { resolveTurnRoutingModels } from "@/lib/agents/sandbox-runtime/pi-exec";
 import {
   withWorkUiLease,
   handleSessionUi,
@@ -936,6 +941,191 @@ describe.sequential("Work and local A2A owner revisions", () => {
     expect(
       await resolveAgentRuntimeGrant(token, { providerId, model: "fixture" }),
     ).toMatchObject({ runtimeKind: "pi-sdk" });
+  });
+
+  it("skips unavailable fallback and role models at runtime without blocking healthy models", async () => {
+    const { agent, config, revision } = await fixture();
+    const providerA = await db.modelProvider.create({
+      data: {
+        workspaceId,
+        name: "Drifting provider",
+        format: "anthropic",
+        baseUrl: "https://drift.test.invalid",
+        apiKey: "fixture",
+        models: ["removed-fallback", "removed-compaction", "removed-title"],
+      },
+    });
+    const providerB = await db.modelProvider.create({
+      data: {
+        workspaceId,
+        name: "Healthy fallback",
+        format: "openai",
+        baseUrl: "https://healthy.test.invalid/v1",
+        apiKey: "fixture",
+        models: ["healthy-backup"],
+      },
+    });
+    await publishAgentRevision(workspaceId, agent.id, {
+      expectedRevisionId: revision.id,
+      config: {
+        ...config,
+        modelProviderIds: [providerA.id, providerB.id],
+        fallbackModels: [
+          { providerId: providerA.id, model: "removed-fallback" },
+          { providerId: providerB.id, model: "healthy-backup" },
+        ],
+        roleModels: {
+          compaction: { providerId: providerA.id, model: "removed-compaction" },
+          title: { providerId: providerA.id, model: "removed-title" },
+        },
+      },
+    });
+    // Simulate a provider model-list refresh dropping pinned auxiliary models.
+    await db.modelProvider.update({
+      where: { id: providerA.id },
+      data: { models: ["unrelated-model"] },
+    });
+
+    const routing = await resolveTurnRoutingModels(
+      { workspaceId, agentId: agent.id },
+      {
+        fallbackModels: [
+          { providerId: providerA.id, model: "removed-fallback" },
+          { providerId: providerB.id, model: "healthy-backup" },
+        ],
+        roleModels: {
+          compaction: { providerId: providerA.id, model: "removed-compaction" },
+          title: { providerId: providerA.id, model: "removed-title" },
+        },
+      },
+    );
+    expect(routing.fallbackModels).toEqual([
+      expect.objectContaining({
+        id: "healthy-backup",
+        toolplaneProviderId: providerB.id,
+      }),
+    ]);
+    expect(routing.compactionModel).toBeUndefined();
+    expect(
+      await resolveOptionalRoutingModel(
+        workspaceId,
+        { providerId: providerA.id, model: "removed-title" },
+        "pi-sdk",
+        { role: "title", agentId: agent.id },
+      ),
+    ).toBeNull();
+
+    // Wait briefly for fire-and-forget log writes before asserting persisted LogEvents.
+    await vi.waitFor(async () => {
+      const events = await db.logEvent.findMany({
+        where: {
+          workspaceId,
+          agentId: agent.id,
+          eventName: "agent.routing_model.unavailable",
+        },
+        orderBy: { occurredAt: "asc" },
+      });
+      expect(events).toHaveLength(3);
+      expect(events.map((event) => event.errorCode).sort()).toEqual([
+        "FALLBACK_MODEL_UNAVAILABLE",
+        "ROLE_MODEL_UNAVAILABLE",
+        "ROLE_MODEL_UNAVAILABLE",
+      ]);
+      expect(events.every((event) => event.level === "warn")).toBe(true);
+    });
+  });
+
+  it("propagates configured ProviderModel contextWindow and maxOutputTokens through Work sessions, pinned revisions, and routing models", async () => {
+    const customProvider = await db.modelProvider.create({
+      data: {
+        workspaceId,
+        name: "Custom Qwen 512k",
+        format: "openai",
+        baseUrl: "https://qwen512k.test.invalid/v1",
+        apiKey: "fixture",
+        models: ["qwen4", "qwen4-compaction"],
+        modelRecords: {
+          create: [
+            {
+              modelId: "qwen4",
+              name: "qwen4",
+              contextWindow: 512_000,
+              maxOutputTokens: 32_768,
+            },
+            {
+              modelId: "qwen4-compaction",
+              name: "qwen4-compaction",
+              contextWindow: 512_000,
+              maxOutputTokens: 32_768,
+            },
+          ],
+        },
+      },
+    });
+    const { agent, config, revision } = await fixture();
+    await db.agent.update({
+      where: { id: agent.id },
+      data: { providerId: customProvider.id, model: "qwen4" },
+    });
+    const published = await publishAgentRevision(workspaceId, agent.id, {
+      expectedRevisionId: revision.id,
+      config: {
+        ...config,
+        providerId: customProvider.id,
+        model: "qwen4",
+      },
+    });
+
+    const work = await createWorkSession({
+      workspaceId,
+      agentId: agent.id,
+      task: "Check 512k context window propagation",
+    });
+    if (!work) throw new Error("Missing Work fixture");
+
+    const loadedWork = await getWorkSession(workspaceId, work.id);
+    expect(loadedWork).toMatchObject({
+      contextWindow: 512_000,
+      contextWindowEstimated: false,
+      modelName: "qwen4",
+    });
+
+    const live = await getAgentForRun(agent.id, workspaceId);
+    if (!live) throw new Error("Missing Agent fixture");
+    const pinned = await resolvePinnedAgent(live, published.id, {
+      workspaceId,
+    });
+    if (!pinned.provider || !pinned.model)
+      throw new Error("Missing pinned provider/model");
+    expect(resolveModelContext(pinned.provider, pinned.model)).toEqual({
+      maxTokens: 512_000,
+      maxOutputTokens: 32_768,
+      modelName: "qwen4",
+      estimated: false,
+    });
+
+    const routing = await resolveTurnRoutingModels(
+      { workspaceId, agentId: agent.id },
+      {
+        fallbackModels: [{ providerId: customProvider.id, model: "qwen4" }],
+        roleModels: {
+          compaction: {
+            providerId: customProvider.id,
+            model: "qwen4-compaction",
+          },
+        },
+      },
+    );
+    expect(routing.fallbackModels[0]).toMatchObject({
+      id: "qwen4",
+      contextWindow: 512_000,
+      maxTokens: 32_768,
+    });
+    expect(routing.compactionModel).toMatchObject({
+      id: "qwen4-compaction",
+      contextWindow: 512_000,
+      maxTokens: 32_768,
+    });
   });
   it("rejects retry and new input while conversation deletion holds maintenance", async () => {
     const { agent } = await fixture();

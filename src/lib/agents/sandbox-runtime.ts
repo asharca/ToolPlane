@@ -178,6 +178,8 @@ export type SandboxRuntimeProvider = {
 export type SandboxRuntimeMcpServer = {
   deploymentId: string;
   url: string;
+  /** Binary streaming endpoint for `sandbox_file_transfer` on attached external sandboxes. */
+  filesUrl?: string;
   /** Present only for an attached external sandbox routed through its scoped proxy. */
   sandboxId?: string;
   /** Display name shown to the model; defaults to the generated alias. */
@@ -604,11 +606,22 @@ export async function piModelInput(
     : ["text"];
 }
 
+function positivePiTokenLimit(
+  value: number | undefined,
+  fallback: number,
+): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.round(value)
+    : fallback;
+}
+
 export function buildPiModelsConfig(options: {
   provider: SandboxRuntimeProvider;
   modelId: string;
   modelProxyBase: string;
   input: PiModelInput;
+  contextWindow?: number;
+  maxOutputTokens?: number;
 }): string {
   return JSON.stringify(
     {
@@ -624,8 +637,11 @@ export function buildPiModelsConfig(options: {
               name: options.modelId,
               reasoning: false,
               input: options.input,
-              contextWindow: 128_000,
-              maxTokens: 16_384,
+              contextWindow: positivePiTokenLimit(
+                options.contextWindow,
+                128_000,
+              ),
+              maxTokens: positivePiTokenLimit(options.maxOutputTokens, 16_384),
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             },
           ],
@@ -639,6 +655,7 @@ export function buildPiModelsConfig(options: {
 
 export function buildPiMcpConfig(
   servers: readonly SandboxRuntimeMcpServer[],
+  maxFileBytes = attachmentHardLimit(),
 ): string {
   return JSON.stringify({
     servers: servers.map((server, index) => ({
@@ -646,12 +663,15 @@ export function buildPiMcpConfig(
       deploymentId: server.deploymentId,
       ...(server.sandboxId ? { sandboxId: server.sandboxId } : {}),
       url: httpUrl(server.url, "MCP proxy URL"),
+      ...(server.filesUrl
+        ? { filesUrl: httpUrl(server.filesUrl, "sandbox files URL") }
+        : {}),
       ...(server.label
         ? { label: server.label.slice(0, server.sandboxId ? 160 : 80) }
         : {}),
       ...(server.timeoutMs ? { timeoutMs: server.timeoutMs } : {}),
     })),
-    resultFileBytes: attachmentHardLimit(),
+    resultFileBytes: maxFileBytes,
   });
 }
 

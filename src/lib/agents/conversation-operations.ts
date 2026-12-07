@@ -192,6 +192,9 @@ export async function channelConversationIds(
   return rows.map((row) => row.id);
 }
 
+/** Entry kinds whose unfinished A2A task means a channel conversation turn is still in progress. */
+export const CHANNEL_TURN_ENTRY_KINDS = ["channel", "chat", "control"];
+
 export async function assertChannelConversationIdle(
   conversationId: string,
   workspaceId: string,
@@ -216,7 +219,7 @@ export async function assertChannelConversationIdle(
         entryBindings: {
           some: {
             sourceId: conversationId,
-            kind: { in: ["channel", "chat", "control"] },
+            kind: { in: CHANNEL_TURN_ENTRY_KINDS },
           },
         },
       },

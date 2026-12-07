@@ -1,6 +1,7 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { recordEvent } from "@/lib/observability/events";
 import { AgentModelOverrideSchema, type AgentModelOverride } from "./chat-body";
 import { AgentConfigurationError } from "./agent-mutation-guards";
 import { isExecutableAgentRuntimeKind } from "./runtime-kind";
@@ -39,6 +40,7 @@ export async function resolveAgentModelOverride(
       if (!id) throw new AgentModelOverrideError("modelOverrideUnavailable");
       const provider = await client.modelProvider.findFirst({
         where: { id, workspaceId },
+        include: { modelRecords: { where: { modelId: parsed.data.model } } },
       });
       if (!provider?.apiKey.trim())
         throw new AgentModelOverrideError("modelOverrideUnavailable");
@@ -50,6 +52,47 @@ export async function resolveAgentModelOverride(
     }
   };
   return tx ? resolve(tx) : db.$transaction(resolve);
+}
+
+/** Optional routing targets degrade when a provider drops a pinned model, so healthy primary turns still run. */
+export async function resolveOptionalRoutingModel(
+  workspaceId: string,
+  override: AgentModelOverride,
+  runtimeKind: string,
+  context: {
+    role: "fallback" | "compaction" | "title";
+    agentId: string;
+    conversationId?: string;
+  },
+  tx?: Prisma.TransactionClient,
+) {
+  try {
+    return await resolveAgentModelOverride(
+      workspaceId,
+      override,
+      runtimeKind,
+      tx,
+    );
+  } catch (error) {
+    if (!(error instanceof AgentModelOverrideError)) throw error;
+    void recordEvent({
+      domain: "agent",
+      eventName: "agent.routing_model.unavailable",
+      level: "warn",
+      outcome: "error",
+      workspaceId,
+      agentId: context.agentId,
+      conversationId: context.conversationId,
+      providerId: override.providerId,
+      model: override.model,
+      errorCode:
+        context.role === "fallback"
+          ? "FALLBACK_MODEL_UNAVAILABLE"
+          : "ROLE_MODEL_UNAVAILABLE",
+      error,
+    });
+    return null;
+  }
 }
 
 /** Persisted channel selection is authoritative, but is revalidated for every turn. */

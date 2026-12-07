@@ -413,6 +413,7 @@ export async function localTaskOptions(
     streamRules: agent.revisionConfig.streamRules,
     contextWindow: modelContext.maxTokens,
     contextWindowEstimated: modelContext.estimated,
+    maxOutputTokens: modelContext.maxOutputTokens,
     modelProxyBase: runtimeModelProxyBase(provider.id),
     runtimeAccessToken: token,
     nativeUiUrl: `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/tasks/${row.id}/ui`,

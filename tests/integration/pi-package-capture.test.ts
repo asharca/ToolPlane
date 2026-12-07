@@ -24,6 +24,8 @@ import {
 import { createAgent } from "@/lib/agents/mutations";
 import { resolveAgentPiPackages } from "@/lib/agents/resolve";
 import { AGENT_PI_PACKAGES_INCLUDE } from "@/lib/agents/pi-package-includes";
+import { PI_RUNTIME_IMAGE } from "@/lib/agents/pi-version";
+import { ensureRuntimeImage } from "@/lib/agents/runtime-images";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +41,7 @@ const routing = vi.hoisted(() => ({
   port: 0,
   ca: "",
   image: "",
+  runtimeImageId: "",
   active: false,
   stage: "unknown",
   dnsHosts: [] as string[],
@@ -110,7 +113,9 @@ vi.mock("node:child_process", async (original) => {
   ) => {
     const rewritten = [...args];
     if (routing.active && command === "docker") {
-      const index = rewritten.indexOf("toolplane-pi-package-capture:1.5.2");
+      const index = routing.runtimeImageId
+        ? rewritten.indexOf(routing.runtimeImageId)
+        : -1;
       if (index >= 0)
         rewritten.splice(
           index,
@@ -256,6 +261,7 @@ async function frozenReleaseFixture(
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "toolplane-capture-ca-"));
   routing.image = `toolplane-capture-fixture:${randomUUID()}`;
+  routing.runtimeImageId = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
   await exec("openssl", [
     "req",
     "-x509",
@@ -307,7 +313,7 @@ beforeAll(async () => {
   ]);
   await writeFile(
     join(directory, "Dockerfile"),
-    "FROM toolplane-pi-package-capture:1.5.2\nCOPY ca.pem /fixture-ca.pem\n",
+    `FROM ${PI_RUNTIME_IMAGE}\nCOPY ca.pem /fixture-ca.pem\n`,
   );
   await exec("docker", ["build", "-t", routing.image, directory], {
     timeout: 120_000,
@@ -946,7 +952,7 @@ it("runs immutable V1 across reconnects and synchronizes code-changing V2 only a
       "PI_TELEMETRY=0",
       "--entrypoint",
       "sleep",
-      "toolplane-pi-package-capture:1.5.2",
+      routing.runtimeImageId,
       "infinity",
     ]);
     for (const file of PI_HOST_FILES)

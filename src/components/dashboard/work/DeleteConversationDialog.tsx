@@ -23,6 +23,12 @@ export type DeleteConversationTarget = ConversationSummary & {
   workSessionId?: string;
 };
 
+/** Work sessions of one Agent that no longer exist. */
+export type DeletedWorkSessions = {
+  agentId: string;
+  workSessionIds: string[];
+};
+
 const DELETE_ERROR_CODES = new Set([
   "work_active",
   "conversation_busy",
@@ -45,9 +51,7 @@ export function DeleteConversationDialog({
   slug: string;
   target: DeleteConversationTarget | null;
   onClose: () => void;
-  onWorkSessionDeleted: (
-    target: ConversationSummary & { workSessionId: string },
-  ) => void;
+  onWorkSessionDeleted: (deleted: DeletedWorkSessions) => void;
 }) {
   const t = useTranslations("console.work");
   const tAgents = useTranslations("console.agents");
@@ -123,7 +127,10 @@ export function DeleteConversationDialog({
                 }
                 notify(t("conversationDeleted"));
                 onClose();
-                onWorkSessionDeleted({ ...target, workSessionId });
+                onWorkSessionDeleted({
+                  agentId: target.agentId,
+                  workSessionIds: [workSessionId],
+                });
               } else {
                 const result = await deleteConversationAction(formData);
                 if (result.error) setError(result.error);

@@ -796,7 +796,7 @@ export function AssistantConversation({
               .clone()
               .json()
               .catch(() => null);
-            if (failure?.error === "runtime_not_ready")
+            if (failure?.code === "runtime_not_ready")
               throw new DisplayError("runtime_not_ready");
           }
           if (!response.ok) {

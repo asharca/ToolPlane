@@ -4288,6 +4288,52 @@
         "workspace_deleting": "The workspace is currently deleting. Try again shortly."
       },
       "conversationDeleted": "Conversation deleted.",
+      "cleanup": {
+        "open": "Clean up sessions",
+        "title": "Clean up sessions · {name}",
+        "action": "Cleanup action",
+        "release": "Release resources, keep conversations",
+        "delete": "Delete sessions",
+        "kinds": "Types",
+        "kindLabels": {
+          "work": "Work sessions",
+          "channel": "Channel conversations",
+          "a2a": "A2A conversations"
+        },
+        "kindShortLabels": {
+          "work": "Work",
+          "channel": "Channel",
+          "a2a": "A2A"
+        },
+        "kindUnavailable": "You do not have permission to clean up this type on this Agent",
+        "idleDays": "Idle for",
+        "idleRangeAll": "Any",
+        "idleRange": "{days}+ days",
+        "previewing": "Counting sessions…",
+        "previewError": "Could not count the sessions to clean up.",
+        "candidates": "{count, plural, =0 {No sessions to clean up} one {# session to clean up} other {# sessions to clean up}}",
+        "breakdown": " ({items})",
+        "breakdownItem": "{kind} {count}",
+        "skipped": "{count, plural, one {# session is running or in use and will be skipped.} other {# sessions are running or in use and will be skipped.}}",
+        "truncated": "Up to {count} sessions are processed per run; run again for the rest.",
+        "releaseWarning": "Files in the session workspace are removed. The conversation is kept and restored on the next message.",
+        "deleteWarning": "Deleted sessions cannot be restored.",
+        "confirmRelease": "Release",
+        "confirmDelete": "Delete",
+        "progress": "Processing {done} / {total}",
+        "released": "{count, plural, one {Released resources of # session.} other {Released resources of # sessions.}}",
+        "deleted": "{count, plural, one {Deleted # session.} other {Deleted # sessions.}}",
+        "notCleaned": "{count, plural, one {# session not processed} other {# sessions not processed}}: {reason}",
+        "failed": "Cleanup failed. Try again later.",
+        "failures": {
+          "not_found": "The session no longer exists",
+          "not_eligible": "The session no longer qualifies for cleanup",
+          "work_active": "The session is queued or running",
+          "sandbox_busy": "The session sandbox is in use",
+          "forbidden": "You do not have permission to clean up this session",
+          "failed": "The operation failed"
+        }
+      },
       "exportConversation": "Export",
       "exportJsonl": "JSONL (Pi)",
       "exportHtml": "HTML",

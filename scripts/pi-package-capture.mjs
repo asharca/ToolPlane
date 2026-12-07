@@ -18,7 +18,7 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, basename, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveOmpPluginResources } from "./omp-plugin-resources.mjs";
 
 const sdkEntry = await realpath(
@@ -43,7 +43,8 @@ const { SettingsManager } = await import(
 );
 const ROOT = "/tmp/snapshot";
 const PACKAGE = `${ROOT}/package`;
-const HELPER = "/app/scripts/pi-package-archive.py";
+// Delivered with this host over stdin; the image carries dependencies only.
+const HELPER = fileURLToPath(new URL("pi-package-archive.py", import.meta.url));
 const FRAME = 65536;
 const MAX_JSON = 96 * 1024 * 1024;
 const channels = new Map();

@@ -62,6 +62,7 @@ export const FAILURE_CLASSIFICATION: Record<
   PI_PROCESS_STOP_UNCONFIRMED: "report",
   PI_PROMPT_SOURCE_REQUIRED: "report",
   PI_PROTOCOL_ERROR: "report",
+  PI_RUNTIME_IMAGE_UNAVAILABLE: "report",
   PI_SANDBOX_BUSY: "ignore",
   PI_SDK_ABORTED: "ignore",
   PI_SDK_ABORT_FAILED: "report",

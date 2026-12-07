@@ -7,7 +7,7 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import pty from "node-pty";
 import { createSshSandbox } from "./ssh-sandbox-adapter.mjs";
@@ -115,6 +115,7 @@ const VERSION = "1.0.0";
 const MAX_BODY = 4_000_000;
 const MAX_OUTPUT = 128_000;
 const MAX_WRITE = 2_000_000;
+const ABSOLUTE_MAX_RUNTIME_UPLOAD = 2_000_000_000;
 const DEFAULT_MAX_RUNTIME_UPLOAD = 1_000_000_000;
 const configuredRuntimeUploadLimit = Number(
   process.env.TOOLPLANE_MAX_ATTACHMENT_BYTES,
@@ -1374,8 +1375,234 @@ async function handleTerminal(req, res) {
   return true;
 }
 
+function parseByteLimitHeader(raw) {
+  const requested = Number(raw);
+  return Number.isSafeInteger(requested) && requested > 0
+    ? Math.min(requested, ABSOLUTE_MAX_RUNTIME_UPLOAD)
+    : MAX_RUNTIME_UPLOAD;
+}
+
+async function handleRuntimeFileDownload(req, res, rel) {
+  const downloadLimit = parseByteLimitHeader(
+    req.headers["x-toolplane-max-download-bytes"],
+  );
+  if (SSH) {
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    req.once("aborted", onAbort);
+    res.once("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
+    try {
+      const { size, stream, abort } = await SSH.downloadFile(rel, {
+        maxBytes: downloadLimit,
+        signal: ac.signal,
+        timeoutMs: RUNTIME_UPLOAD_TIMEOUT_MS,
+      });
+      res.once("close", () => {
+        if (!res.writableEnded) abort();
+      });
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(size),
+        "x-toolplane-file-size": String(size),
+      });
+      if (size === 0) {
+        stream.destroy();
+        res.end();
+        return true;
+      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        stream.on("error", () => {
+          abort();
+          if (!res.destroyed) res.destroy();
+          finish();
+        });
+        res.on("finish", finish);
+        res.on("close", finish);
+        stream.pipe(res);
+      });
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      const status =
+        code === "ENOENT"
+          ? 404
+          : code === "EFBIG"
+            ? 413
+            : code === "EBUSY"
+              ? 503
+              : code === "ETIMEDOUT"
+                ? 504
+                : 409;
+      if (!res.headersSent) {
+        sendJson(res, status, {
+          error:
+            code === "EFBIG"
+              ? `File exceeds ${downloadLimit} bytes.`
+              : error instanceof Error
+                ? error.message
+                : "SSH file download failed.",
+        });
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    } finally {
+      req.off("aborted", onAbort);
+    }
+    return true;
+  }
+
+  if (KIND === "connector") {
+    try {
+      const result = await connectorRequest(
+        "download_file",
+        { path: rel },
+        30_000,
+      );
+      const text =
+        result?.content?.find((item) => item?.type === "text")?.text ?? "";
+      const data = JSON.parse(text);
+      if (data?.encoding !== "base64" || typeof data.content !== "string") {
+        sendJson(res, 502, { error: "Invalid connector download response." });
+        return true;
+      }
+      const bytes = Buffer.from(data.content, "base64");
+      if (bytes.length > downloadLimit) {
+        sendJson(res, 413, {
+          error: `File exceeds ${downloadLimit} bytes.`,
+        });
+        return true;
+      }
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(bytes.length),
+        "x-toolplane-file-size": String(bytes.length),
+      });
+      res.end(bytes);
+    } catch (error) {
+      sendJson(res, 409, {
+        error:
+          error instanceof Error ? error.message : "Connector download failed.",
+      });
+    }
+    return true;
+  }
+
+  const target = workspacePath(rel);
+  const parent = path.posix.dirname(target);
+  const guardParent = `resolved_parent="$(realpath -m -- ${shQuote(parent)})" && case "$resolved_parent" in ${shQuote(WORKSPACE_ROOT)}|${shQuote(WORKSPACE_ROOT)}/*) ;; *) echo 'Download path leaves the workspace.' >&2; exit 73 ;; esac`;
+  const statResult = await run(
+    "docker",
+    [
+      "exec",
+      CONTAINER,
+      "sh",
+      "-lc",
+      `${guardParent} && test ! -L ${shQuote(target)} && test -f ${shQuote(target)} && wc -c < ${shQuote(target)}`,
+    ],
+    { env: dockerEnv(), timeoutMs: 30_000 },
+  );
+  const size = Number(String(statResult.stdout).trim());
+  if (statResult.exitCode !== 0 || !Number.isSafeInteger(size) || size < 0) {
+    sendJson(res, 404, { error: "File not found." });
+    return true;
+  }
+  if (size > downloadLimit) {
+    sendJson(res, 413, { error: `File exceeds ${downloadLimit} bytes.` });
+    return true;
+  }
+  res.writeHead(200, {
+    "content-type": "application/octet-stream",
+    "content-length": String(size),
+    "x-toolplane-file-size": String(size),
+  });
+  if (size === 0) {
+    res.end();
+    return true;
+  }
+
+  await new Promise((resolve) => {
+    const child = spawn(
+      "docker",
+      [
+        "exec",
+        CONTAINER,
+        "sh",
+        "-lc",
+        `${guardParent} && test ! -L ${shQuote(target)} && test -f ${shQuote(target)} && cat -- ${shQuote(target)}`,
+      ],
+      {
+        env: dockerEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    let sent = 0;
+    let settled = false;
+    let aborted = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off("aborted", abortChild);
+      resolve();
+    };
+    const abortChild = () => {
+      aborted = true;
+      child.kill("SIGKILL");
+      if (!res.destroyed) res.destroy();
+      finish();
+    };
+    const timer = setTimeout(abortChild, RUNTIME_UPLOAD_TIMEOUT_MS);
+    req.once("aborted", abortChild);
+    res.once("close", () => {
+      if (!res.writableEnded) abortChild();
+    });
+    res.on("drain", () => {
+      if (!aborted) child.stdout.resume();
+    });
+    child.stdout.on("data", (chunk) => {
+      if (aborted) return;
+      sent += chunk.length;
+      if (sent > downloadLimit) {
+        abortChild();
+        return;
+      }
+      if (!res.write(chunk)) child.stdout.pause();
+    });
+    child.on("error", abortChild);
+    child.on("close", (code) => {
+      if (aborted) return finish();
+      if (code !== 0 || sent !== size) {
+        if (!res.destroyed) res.destroy();
+      } else {
+        res.end();
+      }
+      finish();
+    });
+  });
+  return true;
+}
+
 async function handleRuntimeFiles(req, res) {
   const url = new URL(req.url || "/", "http://127.0.0.1");
+  if (url.pathname === "/files/download") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "method not allowed" });
+      return true;
+    }
+    const rel = safeRel(url.searchParams.get("path"));
+    if (!rel) {
+      sendJson(res, 400, { error: "A safe relative path is required." });
+      return true;
+    }
+    return handleRuntimeFileDownload(req, res, rel);
+  }
   if (url.pathname !== "/files/upload") return false;
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "method not allowed" });
@@ -1386,38 +1613,61 @@ async function handleRuntimeFiles(req, res) {
     sendJson(res, 400, { error: "A safe relative path is required." });
     return true;
   }
-  if (SSH) {
-    try {
-      const body = await readUploadBuffer(req, MAX_WRITE);
-      const result = await SSH.callTool(
-        "write_file",
-        {
-          path: rel,
-          content: body.toString("base64"),
-          encoding: "base64",
-        },
-        USER_ENV,
-      );
-      if (!result || result.isError)
-        sendJson(res, 409, { error: "SSH file upload failed." });
-      else
-        sendJson(res, 201, { path: rel, relativePath: rel, size: body.length });
-    } catch {
-      sendJson(res, 413, {
-        error: "SSH uploads are limited to 2000000 bytes.",
-      });
-    }
-    return true;
-  }
-  const requestedLimit = Number(req.headers["x-toolplane-max-upload-bytes"]);
-  const uploadLimit =
-    Number.isSafeInteger(requestedLimit) && requestedLimit > 0
-      ? requestedLimit
-      : MAX_RUNTIME_UPLOAD;
-  const announcedSize = Number(req.headers["content-length"] ?? 0);
+  const uploadLimit = parseByteLimitHeader(
+    req.headers["x-toolplane-max-upload-bytes"],
+  );
+  const allowEmpty = req.headers["x-toolplane-allow-empty"] === "1";
+  const announcedSize = Math.max(
+    Number(req.headers["content-length"] ?? 0) || 0,
+    Number(req.headers["x-toolplane-announced-size"] ?? 0) || 0,
+  );
   if (announcedSize > uploadLimit) {
     req.resume();
     sendJson(res, 413, { error: `Attachment exceeds ${uploadLimit} bytes.` });
+    return true;
+  }
+
+  if (SSH) {
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    req.once("aborted", onAbort);
+    res.once("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
+    try {
+      const result = await SSH.uploadFile(rel, req, {
+        maxBytes: uploadLimit,
+        allowEmpty,
+        signal: ac.signal,
+        timeoutMs: RUNTIME_UPLOAD_TIMEOUT_MS,
+      });
+      sendJson(res, 201, {
+        path: rel,
+        relativePath: rel,
+        size: result.bytes,
+        sha256: result.sha256,
+      });
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      const status =
+        code === "EFBIG"
+          ? 413
+          : code === "EBUSY"
+            ? 503
+            : code === "ETIMEDOUT"
+              ? 504
+              : 409;
+      sendJson(res, status, {
+        error:
+          code === "EFBIG"
+            ? `Attachment exceeds ${uploadLimit} bytes.`
+            : error instanceof Error
+              ? error.message
+              : "SSH file upload failed.",
+      });
+    } finally {
+      req.off("aborted", onAbort);
+    }
     return true;
   }
 
@@ -1432,7 +1682,7 @@ async function handleRuntimeFiles(req, res) {
     }
     try {
       const content = await readUploadBuffer(req, connectorLimit);
-      if (!content.length) {
+      if (!allowEmpty && !content.length) {
         sendJson(res, 400, { error: "A non-empty file is required." });
         return true;
       }
@@ -1448,6 +1698,7 @@ async function handleRuntimeFiles(req, res) {
         path: rel,
         relativePath: rel,
         size: content.length,
+        sha256: createHash("sha256").update(content).digest("hex"),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1472,6 +1723,7 @@ async function handleRuntimeFiles(req, res) {
     `test ! -L ${shQuote(target)} && test ! -d ${shQuote(target)}`,
     `cat > ${shQuote(temporary)}`,
   ].join(" && ");
+  const hash = createHash("sha256");
   const result = await new Promise((resolve) => {
     const child = spawn(
       "docker",
@@ -1535,6 +1787,7 @@ async function handleRuntimeFiles(req, res) {
         req.resume();
         return;
       }
+      hash.update(buffer);
       if (!child.stdin.write(buffer)) req.pause();
     });
     req.on("end", () => {
@@ -1561,7 +1814,7 @@ async function handleRuntimeFiles(req, res) {
     sendJson(res, 504, { error: "Attachment upload timed out." });
     return true;
   }
-  if (result.size <= 0) {
+  if (!allowEmpty && result.size <= 0) {
     await cleanupTemporary();
     sendJson(res, 400, { error: "A non-empty attachment is required." });
     return true;
@@ -1594,7 +1847,12 @@ async function handleRuntimeFiles(req, res) {
     });
     return true;
   }
-  sendJson(res, 201, { path: target, relativePath: rel, size: result.size });
+  sendJson(res, 201, {
+    path: target,
+    relativePath: rel,
+    size: result.size,
+    sha256: hash.digest("hex"),
+  });
   return true;
 }
 

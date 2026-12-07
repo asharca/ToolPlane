@@ -10,6 +10,7 @@ import { createConnection, isIP, type Socket } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { assertRuntimeOwner } from "@/lib/runtime/ownership-state";
 import { publicRemoteAddress } from "@/lib/a2a/remote-network";
 import { sandboxFlags } from "@/lib/process/sandbox";
@@ -22,7 +23,8 @@ import {
 } from "@/lib/pi-packages/manifest";
 import type { PiSourceAuthentication } from "@/lib/pi-packages/network";
 import { piSourceUrl, sourceAuthorization } from "@/lib/pi-packages/network";
-import { PI_PACKAGE_CAPTURE_IMAGE as IMAGE } from "@/lib/agents/pi-version";
+import { PI_RUNTIME_IMAGE } from "@/lib/agents/pi-version";
+import { ensureRuntimeImage } from "@/lib/agents/runtime-images";
 
 export type PiPackageCaptureOptions = {
   registry?: string;
@@ -40,6 +42,52 @@ const NETWORK_BYTES = 256 * 1024 * 1024;
 const SNAPSHOT_BYTES = 96 * 1024 * 1024;
 // ponytail: one capture per runtime owner; add per-owner capacity only when throughput requires it.
 let capturing = false;
+// Trusted capture sources, relative to scripts/ and to the private capture directory.
+const CAPTURE_ENTRY = "pi-package-capture.mjs";
+const CAPTURE_FILES = [
+  CAPTURE_ENTRY,
+  "omp-plugin-resources.mjs",
+  "pi-package-archive.py",
+] as const;
+/**
+ * Unpacks the leading file frame into the container's private tmpfs, then
+ * hands the rest of stdin unchanged to the capture host as its broker stream.
+ * The image carries dependencies only, so a daemon never runs stale scripts.
+ */
+const CAPTURE_BOOTSTRAP = `
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+const root = "/tmp/toolplane-capture";
+const fail = () => process.exit(1);
+let head = Buffer.alloc(0);
+function receive(chunk) {
+  head = Buffer.concat([head, chunk]);
+  const split = head.indexOf(10);
+  if (split < 0) {
+    if (head.length > 4194304) fail();
+    return;
+  }
+  process.stdin.off("data", receive);
+  process.stdin.off("end", fail);
+  process.stdin.pause();
+  const files = JSON.parse(head.subarray(0, split).toString("utf8"));
+  mkdirSync(root, { mode: 0o700 });
+  for (const [name, data] of Object.entries(files)) {
+    if (!/^[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*$/.test(name)) fail();
+    writeFileSync(root + "/" + name, Buffer.from(data, "base64"), { mode: 0o444, flag: "wx" });
+  }
+  chmodSync(root, 0o555);
+  const child = spawn(process.execPath, [root + "/${CAPTURE_ENTRY}", process.argv[1]], {
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  child.stdin.on("error", () => {});
+  child.on("close", (code) => process.exit(code ?? 1));
+  child.stdin.write(head.subarray(split + 1));
+  process.stdin.pipe(child.stdin);
+}
+process.stdin.on("data", receive);
+process.stdin.on("end", fail);
+`;
 const failed = () =>
   new PluginError(
     "package_capture_failed",
@@ -226,14 +274,13 @@ export async function capturePiPackage(
         options.authentication,
         policy,
       );
-    if (!(await dockerCommand(["image", "inspect", IMAGE], 15_000)))
-      throw new PluginError(
-        "capture_image_missing",
-        `Build the capture image: docker build --target pi-package-capture -t ${IMAGE} .`,
-      );
+    const prepared = Date.now() - started;
+    // Pulling a missing image does not consume the capture's own deadline.
+    const image = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
     return await runCapture(
       validated,
-      TIMEOUT - (Date.now() - started),
+      image,
+      TIMEOUT - prepared,
       options,
       policy,
     );
@@ -353,10 +400,16 @@ type Connection = {
 };
 async function runCapture(
   source: string,
+  image: string,
   remaining: number,
   options: PiPackageCaptureOptions,
   policy: TransportPolicy,
 ): Promise<PiPackageSnapshotV1> {
+  const files: Record<string, string> = {};
+  for (const file of CAPTURE_FILES)
+    files[file] = (await readFile(`${process.cwd()}/scripts/${file}`)).toString(
+      "base64",
+    );
   const name = `toolplane-pi-capture-${randomUUID()}`;
   const flags = sandboxFlags("none");
   for (const [flag, value] of [
@@ -391,7 +444,13 @@ async function runCapture(
         "-e",
         `${key}=${value}`,
       ]),
-      IMAGE,
+      "--entrypoint",
+      "node",
+      image,
+      "--v8-pool-size=1",
+      "--input-type=module",
+      "-e",
+      CAPTURE_BOOTSTRAP,
       source,
     ],
     { stdio: ["pipe", "pipe", "pipe"] },
@@ -431,7 +490,12 @@ async function runCapture(
     number | null
   >();
   child.once("close", resolveExit);
-  let writing = Promise.resolve();
+  // The leading file frame is consumed by the bootstrap, never by the capture host.
+  const fileFrame = Promise.withResolvers<void>();
+  child.stdin.write(`${JSON.stringify(files)}\n`, (error) =>
+    error ? fileFrame.reject(failed()) : fileFrame.resolve(),
+  );
+  let writing = fileFrame.promise;
   function send(frame: Record<string, unknown>): Promise<void> {
     const line = `${JSON.stringify(frame)}\n`;
     if (Buffer.byteLength(line) > FRAME) throw failed();
