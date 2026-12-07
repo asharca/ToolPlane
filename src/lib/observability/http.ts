@@ -7,6 +7,20 @@ import {
 import { getLogContext, newRequestId, withLogContext } from "./context";
 import { recordEvent } from "./events";
 
+/** The one 503 body for a runtime that is starting or recovering; `code` is stable, `error` is display text. */
+export function runtimeNotReadyResponse(): Response {
+  return Response.json(
+    {
+      code: "runtime_not_ready",
+      error: "The service is starting or recovering. Try again shortly.",
+    },
+    {
+      status: 503,
+      headers: { "Retry-After": "5", "cache-control": "no-store" },
+    },
+  );
+}
+
 export function withRequestLogging<
   A extends unknown[],
   R extends Response | undefined,
@@ -58,13 +72,7 @@ export function withRequestLogging<
                 httpStatus: 503,
                 durationMs: Math.round(performance.now() - start),
               });
-              return Response.json(
-                { error: "runtime_not_ready" },
-                {
-                  status: 503,
-                  headers: { "Retry-After": "5", "cache-control": "no-store" },
-                },
-              ) as Exclude<R, undefined>;
+              return runtimeNotReadyResponse() as Exclude<R, undefined>;
             }
             const response = await handler(req, ...args);
             if (!response)

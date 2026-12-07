@@ -24,12 +24,20 @@ import {
   serializeProviderCredential,
 } from "./provider-credentials";
 
+export type ProviderModelLimitRecord = {
+  modelId: string;
+  contextWindow?: number | null;
+  maxInputTokens?: number | null;
+  maxOutputTokens?: number | null;
+};
+
 export type ProviderConfig = {
   id?: string;
   name: string;
   format: string;
   baseUrl: string;
   apiKey: string;
+  modelRecords?: ReadonlyArray<ProviderModelLimitRecord>;
 };
 
 export type ModelParameters = {
@@ -47,9 +55,32 @@ export type PiModel = Model<Api>;
 export type PiModelRuntime = { models: MutableModels; model: PiModel };
 export type ModelContext = {
   maxTokens: number;
+  maxOutputTokens: number;
   modelName: string;
   estimated: boolean;
 };
+
+function positiveTokenLimit(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.round(value)
+    : null;
+}
+
+function providerModelRecord(
+  provider: ProviderConfig,
+  modelId: string,
+): ProviderModelLimitRecord | undefined {
+  return provider.modelRecords?.find((record) => record.modelId === modelId);
+}
+
+function configuredContextWindow(
+  record?: ProviderModelLimitRecord,
+): number | null {
+  return (
+    positiveTokenLimit(record?.contextWindow) ??
+    positiveTokenLimit(record?.maxInputTokens)
+  );
+}
 
 function providerId(provider: ProviderConfig): string {
   return (
@@ -250,12 +281,23 @@ export function createPiModel(
   provider: ProviderConfig,
   modelId: string,
 ): PiModel {
+  const record = providerModelRecord(provider, modelId);
+  const contextWindow = configuredContextWindow(record);
+  const maxOutputTokens = positiveTokenLimit(record?.maxOutputTokens);
   const builtin = builtinProvider(provider);
   if (builtin) {
     const template =
       builtin.getModels().find((model) => model.id === modelId) ??
       builtin.getModels()[0];
-    if (template) return { ...template, id: modelId, name: modelId };
+    if (template) {
+      return {
+        ...template,
+        id: modelId,
+        name: modelId,
+        ...(contextWindow !== null ? { contextWindow } : {}),
+        ...(maxOutputTokens !== null ? { maxTokens: maxOutputTokens } : {}),
+      };
+    }
   }
   return {
     id: modelId,
@@ -266,8 +308,8 @@ export function createPiModel(
     reasoning: false,
     input: ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 16_384,
+    contextWindow: contextWindow ?? 128_000,
+    maxTokens: maxOutputTokens ?? 16_384,
   } as PiModel;
 }
 
@@ -311,12 +353,13 @@ export function modelImageInputSupported(
 
 /** Model IDs offered to composer/settings reasoning controls for one provider. */
 export function reasoningModelIds(
-  provider: ProviderConfig & {
+  provider: Omit<ProviderConfig, "modelRecords"> & {
     models: readonly string[];
-    modelRecords?: ReadonlyArray<{
-      modelId: string;
-      capabilities: readonly string[];
-    }>;
+    modelRecords?: ReadonlyArray<
+      ProviderModelLimitRecord & {
+        capabilities: readonly string[];
+      }
+    >;
   },
 ): string[] {
   return provider.models.filter((modelId) =>
@@ -333,10 +376,14 @@ export function resolveModelContext(
   modelId: string,
 ): ModelContext {
   const model = createPiModel(provider, modelId);
+  const record = providerModelRecord(provider, modelId);
   return {
     maxTokens: model.contextWindow,
+    maxOutputTokens: model.maxTokens,
     modelName: model.name,
-    estimated: providerModelIds(provider)?.includes(modelId) !== true,
+    estimated:
+      configuredContextWindow(record) === null &&
+      providerModelIds(provider)?.includes(modelId) !== true,
   };
 }
 

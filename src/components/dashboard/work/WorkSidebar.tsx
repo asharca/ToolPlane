@@ -72,7 +72,13 @@ import {
 import {
   DeleteConversationDialog,
   type DeleteConversationTarget,
+  type DeletedWorkSessions,
 } from "./DeleteConversationDialog";
+import {
+  CleanupSessionsDialog,
+  type CleanupAction,
+  type CleanedSessions,
+} from "./CleanupSessionsDialog";
 import {
   DELETABLE_STATUSES,
   agentSettingsHref,
@@ -229,6 +235,7 @@ export function WorkSidebar({
   onNewWork,
   onNavigate,
   onWorkSessionDeleted,
+  onSessionsCleaned,
   onDeleteAgent,
 }: {
   slug: string;
@@ -249,9 +256,9 @@ export function WorkSidebar({
   onNewWork: (agentId: string) => void;
   /** A sidebar selection leaves any unsent draft view. */
   onNavigate: () => void;
-  onWorkSessionDeleted: (
-    target: ConversationSummary & { workSessionId: string },
-  ) => void;
+  onWorkSessionDeleted: (deleted: DeletedWorkSessions) => void;
+  /** Applies a cleanup run's removals and navigation. */
+  onSessionsCleaned: (action: CleanupAction, cleaned: CleanedSessions) => void;
   /** Removes the Agent from view, moves off it, then deletes it. */
   onDeleteAgent: (agent: WorkAgent) => void;
 }) {
@@ -299,6 +306,7 @@ export function WorkSidebar({
     useState<DeleteConversationTarget | null>(null);
   const [exportConversationTarget, setExportConversationTarget] =
     useState<ConversationExportTarget | null>(null);
+  const [cleanupAgent, setCleanupAgent] = useState<WorkAgent | null>(null);
   const [groupEditor, setGroupEditor] = useState<{
     id: string | null;
     name: string;
@@ -1360,6 +1368,12 @@ export function WorkSidebar({
                               ),
                             ),
                           )}
+                          {itemAgent.supportsWork &&
+                          items.some((item) => item.agentId === itemAgent.id)
+                            ? action(t("cleanup.open"), () =>
+                                setCleanupAgent(itemAgent),
+                              )
+                            : null}
                           {action(
                             tAgents("deleteAgent"),
                             () => setDeleteAgentTarget(itemAgent),
@@ -1485,6 +1499,12 @@ export function WorkSidebar({
         target={deleteConversationTarget}
         onClose={() => setDeleteConversationTarget(null)}
         onWorkSessionDeleted={onWorkSessionDeleted}
+      />
+      <CleanupSessionsDialog
+        key={`cleanup:${cleanupAgent?.id ?? "closed"}`}
+        agent={cleanupAgent}
+        onClose={() => setCleanupAgent(null)}
+        onCleaned={onSessionsCleaned}
       />
       <CenterMorphModal
         open={Boolean(deleteAgentTarget)}

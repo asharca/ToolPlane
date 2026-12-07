@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { PI_DEBUGPY_CAPTURE_IMAGE } from "@/lib/agents/pi-version";
+import { PI_RUNTIME_IMAGE } from "@/lib/agents/pi-version";
 
 // SANDBOX_DOCKER_SMOKE=1 pnpm vitest run tests/integration/pi-sdk-install.live.test.ts
 const run = process.env.SANDBOX_DOCKER_SMOKE === "1";
@@ -73,7 +73,7 @@ await (async () => {
         "/workspace:rw,exec,nosuid,nodev,uid=1000,gid=1000,size=512m",
         "--entrypoint",
         "node",
-        "toolplane-pi-package-capture:1.5.2",
+        PI_RUNTIME_IMAGE,
         "--input-type=module",
         "-",
       ],
@@ -172,7 +172,7 @@ try {
         "/tmp:rw,exec,nosuid,nodev,size=512m",
         "--entrypoint",
         "node",
-        PI_DEBUGPY_CAPTURE_IMAGE,
+        PI_RUNTIME_IMAGE,
         "--input-type=module",
         "-",
       ],

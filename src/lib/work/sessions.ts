@@ -89,7 +89,6 @@ async function planNewWorkSession(
       runtimeKind: true,
       systemPrompt: true,
       maxSteps: true,
-      provider: true,
       servers: { select: { deploymentId: true } },
       skills: { select: { installedSkillId: true } },
       toolkits: {
@@ -118,7 +117,12 @@ async function planNewWorkSession(
   const revision = await selectNewSessionRevision(tx, agent.id);
   const config = revision.config;
   const pinnedProvider =
-    agent.provider?.id === config.providerId ? agent.provider : null;
+    config.providerId && config.model
+      ? await tx.modelProvider.findFirst({
+          where: { id: config.providerId, workspaceId: input.workspaceId },
+          include: { modelRecords: { where: { modelId: config.model } } },
+        })
+      : null;
   const modelContext =
     pinnedProvider && config.model
       ? resolveModelContext(pinnedProvider, config.model)

@@ -652,14 +652,39 @@ describe("local Agent authorization and native continuations", () => {
       where: { id: running.id },
       data: { deadlineAt: new Date(0) },
     });
-    await finishTask(
+    const finished = await finishTask(
       running.id,
       assertDefined(running.leaseToken),
       TaskState.TASK_STATE_FAILED,
+      "PI_EXECUTION_FAILED: Agent task execution failed. No automatic replay was performed.",
     );
+    expect(finished).toEqual({
+      state: TaskState.TASK_STATE_CANCELED,
+      detail: undefined,
+    });
     const result = await getTask(grant, running.id);
     expect(result.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(result.status?.message).toBeUndefined();
     expect(taskRuntimeFailure(result)).toBeUndefined();
+    expect(JSON.stringify(Task.toJSON(result))).not.toContain(
+      "PI_EXECUTION_FAILED",
+    );
+
+    const queued = await submitTask(grant, request());
+    await db.a2ATask.update({
+      where: { id: queued.id },
+      data: { cancelRequestedAt: new Date() },
+    });
+    await interruptTask(
+      queued.id,
+      "PI_SANDBOX_PREPARATION_FAILED: The Agent sandbox could not be prepared.",
+    );
+    const interrupted = await getTask(grant, queued.id);
+    expect(interrupted.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(interrupted.status?.message).toBeUndefined();
+    expect(JSON.stringify(Task.toJSON(interrupted))).not.toContain(
+      "PI_SANDBOX_PREPARATION_FAILED",
+    );
   });
 
   it("projects bound native progress without spending journal sequence or event storage", async () => {

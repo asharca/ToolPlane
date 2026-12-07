@@ -827,10 +827,20 @@ export async function stopAgentSandboxSessionMcp(
   }
 }
 
+type ManagedSandboxRemoval = {
+  /**
+   * Checkpoint the Pi session and keep the conversation instead of deleting it.
+   * With `usedBefore`, idle reclaim defers to a sandbox used since then or with
+   * an open terminal; without it, an explicit release reports the terminal as busy.
+   */
+  reclaim?: { usedBefore?: number };
+  cleanup?: () => Promise<void>;
+};
+
 async function removeManagedSandbox(
   sandboxId: string,
   workspaceId: string,
-  options: { reclaimBefore?: number; cleanup?: () => Promise<void> } = {},
+  options: ManagedSandboxRemoval = {},
 ): Promise<void> {
   const result = await enqueueSandboxOperation(
     workspaceId,
@@ -868,18 +878,15 @@ async function removeManagedSandbox(
           "sandbox_work_active",
           "Conversation sandbox still has queued or active work; cancel it before deletion.",
         );
-      const reclaim = options.reclaimBefore !== undefined;
+      const reclaim = options.reclaim !== undefined;
+      const idleBefore = options.reclaim?.usedBefore;
       const status = reclaim ? "reclaiming" : "deleting";
       const continuing = sandbox.deployment.status === status;
       const lastActivity = Math.max(
         sandbox.lastActiveAt.getTime(),
         accesses.get(sandboxId)?.usedAt ?? 0,
       );
-      if (
-        !continuing &&
-        options.reclaimBefore !== undefined &&
-        lastActivity >= options.reclaimBefore
-      )
+      if (!continuing && idleBefore !== undefined && lastActivity >= idleBefore)
         return true;
       if (
         !continuing &&
@@ -887,7 +894,7 @@ async function removeManagedSandbox(
           sandbox.deployment.status === "running")
       ) {
         if (!(await terminalIdle(sandbox.deploymentId))) {
-          if (reclaim) {
+          if (idleBefore !== undefined) {
             await recordSandboxActivity(sandboxId);
             return true;
           }
@@ -1137,10 +1144,13 @@ export async function deleteAgentContextSandbox(input: {
     include: { sandbox: true },
   });
   if (!context) return;
-  if (
-    context.sandbox &&
-    managed(context.sandbox.config)?.agentId !== input.agentId
-  )
+  // A context may still point at its Agent's legacy shared sandbox. Only a
+  // session sandbox the context owns is removed below; another Agent's
+  // managed sandbox is never accepted.
+  const sandboxOwner = context.sandbox
+    ? managed(context.sandbox.config)?.agentId
+    : undefined;
+  if (sandboxOwner !== undefined && sandboxOwner !== input.agentId)
     throw new Error("Invalid context sandbox.");
   if (context.agentRevisionId)
     await stopSessionMcp({
@@ -1162,6 +1172,101 @@ export async function deleteAgentContextSandbox(input: {
     await withAgentSessionMaintenanceLease(input.agentId, context.id, () =>
       removeManagedSandbox(owned.id, input.workspaceId),
     );
+}
+
+const RECLAIMABLE_SANDBOX_STATUSES = [
+  "running",
+  "stopped",
+  "error",
+  "reclaiming",
+];
+
+/** A2A tasks that still own their session's runtime. */
+export const activeSessionTaskWhere: Prisma.A2ATaskWhereInput = {
+  OR: [
+    { completedAt: null },
+    { nativeOperationId: { not: null }, state: { in: [1, 2, 3, 6, 8] } },
+  ],
+};
+
+export type SessionSandboxOwner = {
+  kind: "conversation" | "context";
+  id: string;
+};
+
+/** Database prefilter for {@link canReclaimSessionSandbox}; owner identity is checked per row. */
+export function reclaimableSessionSandboxWhere(
+  ownerKind: SessionSandboxOwner["kind"],
+): Prisma.SandboxWhereInput {
+  return {
+    kind: "docker",
+    deployment: { status: { in: RECLAIMABLE_SANDBOX_STATUSES } },
+    AND: [
+      { config: { path: ["managedBy"], equals: "agent-conversation" } },
+      { config: { path: ["scope"], equals: "session" } },
+      { config: { path: ["ownerKind"], equals: ownerKind } },
+    ],
+  };
+}
+
+/** The owner's own writable session sandbox: never a legacy archive, VM computer or attached sandbox. */
+export function ownsSessionSandbox(
+  owner: SessionSandboxOwner,
+  sandbox: { kind: string; config: Prisma.JsonValue },
+): boolean {
+  const config = managed(sandbox.config);
+  return (
+    sandbox.kind === "docker" &&
+    config?.scope === "session" &&
+    config.ownerKind === owner.kind &&
+    config.ownerId === owner.id &&
+    config.readOnly !== true
+  );
+}
+
+export function canReclaimSessionSandbox(
+  owner: SessionSandboxOwner,
+  sandbox: {
+    kind: string;
+    config: Prisma.JsonValue;
+    deployment: { status: string };
+  },
+): boolean {
+  return (
+    ownsSessionSandbox(owner, sandbox) &&
+    RECLAIMABLE_SANDBOX_STATUSES.includes(sandbox.deployment.status)
+  );
+}
+
+/**
+ * Releases a conversation's or unbound A2A context's session sandbox now
+ * through the idle reclaim path: the Pi session is checkpointed, container and
+ * volume are removed, and the next turn re-provisions and restores it.
+ * Returns false when none is bound.
+ */
+export async function reclaimAgentSessionSandbox(input: {
+  workspaceId: string;
+  agentId: string;
+  owner: SessionSandboxOwner;
+}): Promise<boolean> {
+  assertRuntimeOwner();
+  return withAgentSessionMaintenanceLease(input.agentId, input.owner.id, () =>
+    trackRuntimeOperation(async () => {
+      const { sandbox } = await binding(db, {
+        workspaceId: input.workspaceId,
+        agentId: input.agentId,
+        ...(input.owner.kind === "conversation"
+          ? { conversationId: input.owner.id }
+          : { contextId: input.owner.id }),
+      });
+      if (!sandbox || !canReclaimSessionSandbox(input.owner, sandbox))
+        return false;
+      await removeManagedSandbox(sandbox.id, input.workspaceId, {
+        reclaim: {},
+      });
+      return true;
+    }),
+  );
 }
 
 function sessionSandboxWhere(
@@ -1217,20 +1322,7 @@ export async function stopIdleAgentConversationSandboxes(): Promise<void> {
         take: 1,
       },
       a2aContexts: {
-        include: {
-          tasks: {
-            where: {
-              OR: [
-                { completedAt: null },
-                {
-                  nativeOperationId: { not: null },
-                  state: { in: [1, 2, 3, 6, 8] },
-                },
-              ],
-            },
-            take: 1,
-          },
-        },
+        include: { tasks: { where: activeSessionTaskWhere, take: 1 } },
       },
     },
   });
@@ -1331,7 +1423,7 @@ export async function stopIdleAgentConversationSandboxes(): Promise<void> {
             usedAt < reclaimBefore)
         ) {
           await removeManagedSandbox(sandbox.id, sandbox.workspaceId, {
-            reclaimBefore,
+            reclaim: { usedBefore: reclaimBefore },
           });
         } else if (
           sandbox.deployment.status === "stopping" ||

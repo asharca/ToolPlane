@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { db } from "@/lib/db";
-import { modelReasoningSupported } from "../model";
+import { modelReasoningSupported, resolveModelContext } from "../model";
 import {
   AgentRevisionConfigSchema,
   type AgentRevisionConfig,
@@ -27,6 +27,7 @@ import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { HOST_ONLY_COMMAND_NAMES } from "../runtime-commands";
 import { z } from "zod";
 import { prepareLspRuntime } from "../lsp-runtime";
+import { maxAgentAttachmentBytes } from "../attachment-limits";
 import { prepareTurnPluginEnv } from "@/lib/plugins/runtime-env";
 import { observeAgentExecutionStage } from "../execution-stages";
 import { PI_SDK_VERSION, PI_SDK_VERSIONS } from "../pi-version";
@@ -191,6 +192,7 @@ export async function runPiSdk(
     debugpyArtifact,
     primaryModelInput,
     revision,
+    maxFileBytes,
   ] = await Promise.all([
     prepareTurnPluginEnv({
       workspaceId: options.workspaceId,
@@ -230,6 +232,7 @@ export async function runPiSdk(
           select: { config: true },
         })
       : Promise.resolve(null),
+    maxAgentAttachmentBytes(),
   ]);
   const turnSecrets = [
     options.runtimeAccessToken,
@@ -396,12 +399,15 @@ export async function runPiSdk(
           !provider.models.includes(selected.model)
         )
           throw new Error("ADVISOR_MODEL_UNAVAILABLE");
+        const advisorContext = resolveModelContext(provider, selected.model);
         const modelConfig = JSON.parse(
           buildPiModelsConfig({
             provider,
             modelId: selected.model,
             modelProxyBase: runtimeModelProxyBase(provider.id),
             input: advisorInput,
+            contextWindow: advisorContext.maxTokens,
+            maxOutputTokens: advisorContext.maxOutputTokens,
           }),
         ).providers.toolplane;
         advisor = {
@@ -732,7 +738,7 @@ export async function runPiSdk(
       configPath,
       hostSourceChecksum: hostSources.digest("hex"),
       packageSetChecksum,
-      mcpConfig: JSON.parse(buildPiMcpConfig(mcpServers)),
+      mcpConfig: JSON.parse(buildPiMcpConfig(mcpServers, maxFileBytes)),
       model: sessionModel,
       advisor,
       revisionConfig,

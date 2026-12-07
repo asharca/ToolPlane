@@ -1143,6 +1143,7 @@ export async function resolvePinnedAgent<
     const provider = config.providerId
       ? await tx.modelProvider.findFirst({
           where: { id: config.providerId, workspaceId: agent.workspaceId },
+          include: { modelRecords: true },
         })
       : null;
     if (config.providerId && !provider?.apiKey.trim())

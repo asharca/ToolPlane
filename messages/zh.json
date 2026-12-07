@@ -4288,6 +4288,52 @@
         "workspace_deleting": "工作区正在清理中，请稍后重试。"
       },
       "conversationDeleted": "对话已删除。",
+      "cleanup": {
+        "open": "清理会话",
+        "title": "清理会话 · {name}",
+        "action": "清理方式",
+        "release": "释放资源，保留对话",
+        "delete": "删除会话",
+        "kinds": "类型",
+        "kindLabels": {
+          "work": "Work 会话",
+          "channel": "频道会话",
+          "a2a": "A2A 会话"
+        },
+        "kindShortLabels": {
+          "work": "Work",
+          "channel": "频道",
+          "a2a": "A2A"
+        },
+        "kindUnavailable": "你无权清理此 Agent 的此类会话",
+        "idleDays": "空闲时长",
+        "idleRangeAll": "全部",
+        "idleRange": "{days} 天以上",
+        "previewing": "正在统计…",
+        "previewError": "无法统计可清理的会话。",
+        "candidates": "{count, plural, =0 {没有可清理的会话} other {# 个会话可清理}}",
+        "breakdown": "（{items}）",
+        "breakdownItem": "{kind} {count}",
+        "skipped": "{count} 个会话正在运行或使用中，将跳过。",
+        "truncated": "本次最多处理 {count} 个，完成后可再次清理。",
+        "releaseWarning": "会话工作区中的文件将被移除；对话保留，下次发消息时恢复。",
+        "deleteWarning": "删除后无法恢复。",
+        "confirmRelease": "释放",
+        "confirmDelete": "删除",
+        "progress": "正在处理 {done} / {total}",
+        "released": "已释放 {count} 个会话的资源。",
+        "deleted": "已删除 {count} 个会话。",
+        "notCleaned": "{count} 个会话未处理：{reason}",
+        "failed": "清理失败，请稍后重试。",
+        "failures": {
+          "not_found": "会话不存在或已删除",
+          "not_eligible": "会话已不符合清理条件",
+          "work_active": "会话正在排队或运行",
+          "sandbox_busy": "会话沙箱正在使用中",
+          "forbidden": "无权清理此会话",
+          "failed": "操作失败"
+        }
+      },
       "exportConversation": "导出",
       "exportJsonl": "JSONL（Pi）",
       "exportHtml": "HTML",

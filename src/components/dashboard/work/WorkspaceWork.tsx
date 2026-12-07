@@ -74,6 +74,8 @@ import {
   useAgentMessageQueue,
 } from "@/components/dashboard/AgentMessageQueue";
 import { A2AContextView, useA2AContexts } from "./A2AContextView";
+import type { DeletedWorkSessions } from "./DeleteConversationDialog";
+import type { CleanedSessions, CleanupAction } from "./CleanupSessionsDialog";
 import {
   ArtifactInspectorContext,
   type SessionArtifactItem,
@@ -1164,35 +1166,71 @@ export function WorkspaceWork({
     workAgents,
   ]);
 
-  /** After deleting the open Work session, show the Agent's next conversation. */
-  function removeWorkSession(
-    target: ConversationSummary & { workSessionId: string },
-  ) {
-    deletedWorkSessionIds.current.add(target.workSessionId);
-    setItems((current) =>
-      current.filter((item) => item.id !== target.workSessionId),
-    );
-    if (activeResourceIdRef.current !== `session:${target.workSessionId}`)
+  /** After deleting Work sessions, show the Agent's next conversation if the open one went away. */
+  function removeWorkSessions({
+    agentId,
+    workSessionIds,
+  }: DeletedWorkSessions) {
+    const removed = new Set(workSessionIds);
+    for (const id of removed) deletedWorkSessionIds.current.add(id);
+    setItems((current) => current.filter((item) => !removed.has(item.id)));
+    const active = activeResourceIdRef.current;
+    if (
+      !active?.startsWith("session:") ||
+      !removed.has(active.slice("session:".length))
+    )
       return;
     const order =
-      sidebarPreferences.groupPreferences.conversationOrder?.[target.agentId];
+      sidebarPreferences.groupPreferences.conversationOrder?.[agentId];
     const nextSession = sortSidebarItems(
       items.filter(
         (item) =>
-          item.agentId === target.agentId && item.id !== target.workSessionId,
+          item.agentId === agentId &&
+          !deletedWorkSessionIds.current.has(item.id),
       ),
       order,
     )[0];
     const nextConversation = sortSidebarItems(
-      conversations.filter((item) => item.agentId === target.agentId),
+      conversations.filter((item) => item.agentId === agentId),
       order,
     )[0];
     const href = nextSession
       ? workHref(slug, nextSession.id)
       : nextConversation
-        ? `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(target.agentId)}&c=${encodeURIComponent(nextConversation.id)}`
-        : `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(target.agentId)}`;
+        ? `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(agentId)}&c=${encodeURIComponent(nextConversation.id)}`
+        : `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(agentId)}`;
     router.replace(href, { scroll: false });
+  }
+
+  /**
+   * After a cleanup run, drops deleted resources and leaves the open one if it
+   * went away, like the single deletes do.
+   */
+  function finishCleanup(action: CleanupAction, cleaned: CleanedSessions) {
+    const { agentId: cleanedAgentId } = cleaned;
+    if (action === "delete") {
+      if (cleaned.workSessionIds.length)
+        removeWorkSessions({
+          agentId: cleanedAgentId,
+          workSessionIds: cleaned.workSessionIds,
+        });
+      if (cleaned.a2aContextIds.length)
+        a2a.removeContexts(cleanedAgentId, cleaned.a2aContextIds);
+      const active = activeResourceIdRef.current;
+      if (
+        (active?.startsWith("conversation:") &&
+          cleaned.conversationIds.includes(
+            active.slice("conversation:".length),
+          )) ||
+        (active?.startsWith("a2a:") &&
+          cleaned.a2aContextIds.includes(active.slice("a2a:".length)))
+      )
+        router.replace(
+          `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(cleanedAgentId)}`,
+          { scroll: false },
+        );
+    }
+    router.refresh();
   }
 
   /** Removes the Agent from the page first, then deletes it on the server. */
@@ -1292,7 +1330,8 @@ export function WorkspaceWork({
                 setDraftSelectionKey(null);
                 setMobilePane("work");
               }}
-              onWorkSessionDeleted={removeWorkSession}
+              onWorkSessionDeleted={removeWorkSessions}
+              onSessionsCleaned={finishCleanup}
               onDeleteAgent={(target) => void deleteAgent(target)}
             />
 

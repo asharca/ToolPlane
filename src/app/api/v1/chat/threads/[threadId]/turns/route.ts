@@ -3,7 +3,10 @@ import {
   workspaceAccessWhere,
   workspaceScopeWhere,
 } from "@/lib/workspace/scope";
-import { withRequestLogging } from "@/lib/observability/http";
+import {
+  runtimeNotReadyResponse,
+  withRequestLogging,
+} from "@/lib/observability/http";
 import { workspaceAccessResponse } from "@/lib/workspace/access-stream";
 import { enrichLogContext } from "@/lib/observability/context";
 import {
@@ -249,13 +252,7 @@ export const POST = withRequestLogging(
       );
     } catch (error) {
       if (error instanceof RuntimeUnavailableError) {
-        return Response.json(
-          { error: "runtime_not_ready" },
-          {
-            status: 503,
-            headers: { "Retry-After": "5", "cache-control": "no-store" },
-          },
-        );
+        return runtimeNotReadyResponse();
       }
       if (error instanceof AttachmentMessageError) {
         return Response.json(

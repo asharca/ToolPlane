@@ -10,7 +10,7 @@ import {
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
 import {
   buildModel,
-  providerModelIds,
+  resolveModelContext,
   type ModelParameters,
   type ProviderConfig,
 } from "./model";
@@ -248,8 +248,10 @@ async function runNativeSteps(options: NativeRunOptions): Promise<string> {
     ...(topP !== undefined ? { top_p: topP } : {}),
     ...customModelParameterPayload(modelParameters?.customParameters),
   };
-  const contextWindowEstimated =
-    providerModelIds(options.provider)?.includes(options.modelId) !== true;
+  const { estimated: contextWindowEstimated } = resolveModelContext(
+    options.provider,
+    options.modelId,
+  );
   const tools = Object.values(options.tools);
   const maxSteps = resolveMaxSteps(options.maxSteps);
   const context: Context = {

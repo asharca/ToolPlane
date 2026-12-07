@@ -54,9 +54,9 @@ docker compose up -d
 
 应用默认端口为 `10030`。公网部署前，请配置 HTTPS、端口访问控制及备份，详见[运行与维护](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS)。
 
-Compose 同时准备独立的 LSP 依赖镜像 `ghcr.io/asharca/toolplane-lsp-tools:1`；该准备容器立即退出，语言服务器仅在获授权的 Agent 沙箱中运行。可通过 `TOOLPLANE_LSP_TOOLS_IMAGE` 固定到已发布的应用版本标签或私有镜像；不使用 Compose 时，须提前在应用连接的 Docker daemon 上拉取该镜像。沙箱内不联网安装依赖，也不因准备镜像而自动启用工具。
+Compose 同时准备独立的 LSP 依赖镜像 `ghcr.io/asharca/toolplane-lsp-tools:1`；该准备容器立即退出，语言服务器仅在获授权的 Agent 沙箱中运行。可通过 `TOOLPLANE_LSP_TOOLS_IMAGE` 固定到已发布的应用版本标签或私有镜像；不使用 Compose 时，首个启用 LSP 的修订会在应用连接的 Docker daemon 上拉取该镜像。沙箱内不联网安装依赖，也不因准备镜像而自动启用工具。
 
-容器化应用的原生能力预检还需要专用 `TMPDIR` 与 daemon 宿主同路径挂载，并在该 daemon 准备 `toolplane-pi-package-capture:1.5.2`；启动 Compose 本身不证明 Agent 已可执行。默认沙箱、LSP 和 debugpy 使用不同镜像，按[工具镜像部署](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#agent-工具镜像部署)及[运行时运维](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS)准备后，实际创建／应用修订并执行一次原生工具。
+容器化应用的原生能力预检还需要专用 `TMPDIR` 与 daemon 宿主同路径挂载；启动 Compose 本身不证明 Agent 已可执行。Pi 运行时镜像（`src/lib/agents/pi-version.ts` 中的 `PI_RUNTIME_IMAGE`，当前为 `ghcr.io/asharca/toolplane:pi-capture-1.5.2-debugpy-1.8.17-r1`）无需手动构建：应用启动和每次使用前都会在其连接的 daemon 上检查，缺失（包括被 `docker image prune -a` 清理）时自动拉取。离线或无法访问 ghcr.io 的部署须提前用 `docker pull` 或 `docker load` 在该 daemon 上载入同名镜像。默认沙箱和 LSP 使用独立镜像，按[工具镜像部署](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#agent-工具镜像部署)及[运行时运维](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS)准备后，实际创建／应用修订并执行一次原生工具。
 
 ### 本地开发
 

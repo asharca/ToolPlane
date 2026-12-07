@@ -100,6 +100,72 @@ const state: State = globalState.__nativeA2AWorker ?? {
   prunedAt: 0,
 };
 globalState.__nativeA2AWorker = state;
+function safeErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error))
+    return undefined;
+  const code = String(error.code);
+  return /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : undefined;
+}
+async function recordWorkerFailureFeedback(
+  id: string,
+  row: Pick<A2ATask, "executionBackend">,
+  grant: TaskGrant,
+  detail: string | undefined,
+) {
+  const parsedFailure = parseRuntimeFailure(detail);
+  if (!parsedFailure) return;
+  await db
+    .$transaction((tx) =>
+      recordSystemFailureFeedback(tx, {
+        code: parsedFailure.code,
+        reason: parsedFailure.reason ?? null,
+        stage: "execution",
+        runtimeKind: row.executionBackend,
+        sourceKind: "a2a_task",
+        sourceId: id,
+        workspaceId: grant.workspaceId,
+        agentId: isLocalGrant(grant) ? grant.agentId : null,
+        conversationId: isLocalGrant(grant)
+          ? (grant.entryPolicy?.conversationId ?? null)
+          : null,
+        taskId: id,
+      }),
+    )
+    .catch(() => {});
+}
+async function settleWorkerExecutionFailure(
+  id: string,
+  row: Pick<A2ATask, "executionBackend">,
+  grant: TaskGrant,
+  leaseToken: string,
+  error: unknown,
+  nativeResult?: { nativeOperationId: string },
+) {
+  const failureMessage = nativeFailure(error);
+  const finished = await (nativeResult
+    ? finishTask(
+        id,
+        leaseToken,
+        TaskState.TASK_STATE_FAILED,
+        failureMessage,
+        undefined,
+        nativeResult,
+      )
+    : finishTask(id, leaseToken, TaskState.TASK_STATE_FAILED, failureMessage));
+  if (!finished || finished.state !== TaskState.TASK_STATE_FAILED) return;
+  const parsedFailure = parseRuntimeFailure(finished.detail);
+  if (parsedFailure?.code === "PI_EXECUTION_FAILED") {
+    logSystemEvent("agent.task.execution_failed", {
+      domain: "agent",
+      workspaceId: grant.workspaceId,
+      ...(isLocalGrant(grant) ? { agentId: grant.agentId } : {}),
+      taskId: id,
+      errorCode: safeErrorCode(error) ?? "PI_EXECUTION_FAILED",
+      error,
+    });
+  }
+  await recordWorkerFailureFeedback(id, row, grant, finished.detail);
+}
 function nativeFailure(error: unknown) {
   if (
     error instanceof SandboxExecutionBusyError ||
@@ -351,7 +417,7 @@ export function executeAgentTask(
           }
           const leaseToken = row.leaseToken;
           if (!leaseToken) throw new Error("Task execution lease unavailable.");
-          await finishTask(
+          const finished = await finishTask(
             id,
             leaseToken,
             result.state,
@@ -361,28 +427,8 @@ export function executeAgentTask(
               ? { nativeOperationId }
               : undefined,
           );
-          if (result.state === TaskState.TASK_STATE_FAILED) {
-            const parsedFailure = parseRuntimeFailure(result.message);
-            if (parsedFailure) {
-              await db
-                .$transaction((tx) =>
-                  recordSystemFailureFeedback(tx, {
-                    code: parsedFailure.code,
-                    reason: parsedFailure.reason ?? null,
-                    stage: "execution",
-                    runtimeKind: row.executionBackend,
-                    sourceKind: "a2a_task",
-                    sourceId: id,
-                    workspaceId: grant.workspaceId,
-                    agentId: isLocalGrant(grant) ? grant.agentId : null,
-                    conversationId: isLocalGrant(grant)
-                      ? (grant.entryPolicy?.conversationId ?? null)
-                      : null,
-                    taskId: id,
-                  }),
-                )
-                .catch(() => {});
-            }
+          if (finished?.state === TaskState.TASK_STATE_FAILED) {
+            await recordWorkerFailureFeedback(id, row, grant, finished.detail);
           }
         } catch (cause) {
           const error =
@@ -419,38 +465,16 @@ export function executeAgentTask(
               select: { leaseToken: true, nativeOperationId: true },
             });
             if (current?.leaseToken === row.leaseToken) {
-              const failureMessage = nativeFailure(error);
-              await finishTask(
+              await settleWorkerExecutionFailure(
                 id,
+                row,
+                grant,
                 row.leaseToken,
-                TaskState.TASK_STATE_FAILED,
-                failureMessage,
-                undefined,
+                error,
                 current.nativeOperationId
                   ? { nativeOperationId: current.nativeOperationId }
                   : undefined,
               );
-              const parsedFailure = parseRuntimeFailure(failureMessage);
-              if (parsedFailure) {
-                await db
-                  .$transaction((tx) =>
-                    recordSystemFailureFeedback(tx, {
-                      code: parsedFailure.code,
-                      reason: parsedFailure.reason ?? null,
-                      stage: "execution",
-                      runtimeKind: row.executionBackend,
-                      sourceKind: "a2a_task",
-                      sourceId: id,
-                      workspaceId: grant.workspaceId,
-                      agentId: isLocalGrant(grant) ? grant.agentId : null,
-                      conversationId: isLocalGrant(grant)
-                        ? (grant.entryPolicy?.conversationId ?? null)
-                        : null,
-                      taskId: id,
-                    }),
-                  )
-                  .catch(() => {});
-              }
             }
             return;
           }
@@ -463,34 +487,13 @@ export function executeAgentTask(
             return;
           }
           if (row.leaseToken) {
-            const failureMessage = nativeFailure(error);
-            await finishTask(
+            await settleWorkerExecutionFailure(
               id,
+              row,
+              grant,
               row.leaseToken,
-              TaskState.TASK_STATE_FAILED,
-              failureMessage,
+              error,
             );
-            const parsedFailure = parseRuntimeFailure(failureMessage);
-            if (parsedFailure) {
-              await db
-                .$transaction((tx) =>
-                  recordSystemFailureFeedback(tx, {
-                    code: parsedFailure.code,
-                    reason: parsedFailure.reason ?? null,
-                    stage: "execution",
-                    runtimeKind: row.executionBackend,
-                    sourceKind: "a2a_task",
-                    sourceId: id,
-                    workspaceId: grant.workspaceId,
-                    agentId: isLocalGrant(grant) ? grant.agentId : null,
-                    conversationId: isLocalGrant(grant)
-                      ? (grant.entryPolicy?.conversationId ?? null)
-                      : null,
-                    taskId: id,
-                  }),
-                )
-                .catch(() => {});
-            }
           } else throw error;
         } finally {
           clearTimeout(timeout);
@@ -634,8 +637,10 @@ export function executeAgentTask(
       logSystemEvent("agent.task.preparation_failed", {
         domain: "agent",
         workspaceId: grant.workspaceId,
+        agentId: grant.agentId,
         taskId: id,
         errorCode: parseRuntimeFailure(failure)?.code,
+        error,
       });
       await interruptTask(id, failure, {
         phase: queued.phase,
@@ -679,6 +684,36 @@ async function expireTasks(
       }),
     );
   }
+}
+
+/** A2A contexts with no submitted, working or interrupted task. */
+export const idleAgentContextWhere = {
+  tasks: { none: { state: { in: [...ACTIVE, 6, 8] } } },
+} satisfies Prisma.A2AContextWhereInput;
+
+/**
+ * Context teardown shared by the expiry reaper and manual cleanup: session MCP
+ * and sandbox first, then each row that is still idle and matches `scope`.
+ */
+export async function deleteIdleAgentContexts(
+  contexts: { id: string; workspaceId: string; agentId: string | null }[],
+  scope: Prisma.A2AContextWhereInput = {},
+): Promise<void> {
+  if (!contexts.length) return;
+  for (const context of contexts)
+    if (context.agentId)
+      await deleteAgentContextSandbox({
+        workspaceId: context.workspaceId,
+        agentId: context.agentId,
+        contextId: context.id,
+      });
+  await db.a2AContext.deleteMany({
+    where: {
+      id: { in: contexts.map((context) => context.id) },
+      ...idleAgentContextWhere,
+      AND: [scope],
+    },
+  });
 }
 
 async function maintainAgentTasks() {
@@ -753,27 +788,11 @@ async function maintainAgentTasks() {
       });
       await expireTasks(staleDelivery, "retention");
       const contexts = await db.a2AContext.findMany({
-        where: {
-          expiresAt: { lte: new Date() },
-          tasks: { none: { state: { in: [...ACTIVE, 6, 8] } } },
-        },
+        where: { expiresAt: { lte: new Date() }, ...idleAgentContextWhere },
         take: 25,
         select: { id: true, workspaceId: true, agentId: true },
       });
-      for (const context of contexts)
-        if (context.agentId)
-          await deleteAgentContextSandbox({
-            workspaceId: context.workspaceId,
-            agentId: context.agentId,
-            contextId: context.id,
-          });
-      if (contexts.length)
-        await db.a2AContext.deleteMany({
-          where: {
-            id: { in: contexts.map((row) => row.id) },
-            tasks: { none: { state: { in: [...ACTIVE, 6, 8] } } },
-          },
-        });
+      await deleteIdleAgentContexts(contexts);
       // Task FK is SetNull: cascades retain cleanup records and paths until blob deletion succeeds.
       await cleanupTaskFiles();
     }

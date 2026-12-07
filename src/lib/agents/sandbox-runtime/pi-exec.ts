@@ -7,7 +7,8 @@ import {
   AgentRevisionConfigSchema,
   type AgentRevisionConfig,
 } from "../revision-types";
-import { resolveAgentModelOverride } from "../turn-model";
+import { resolveModelContext } from "../model";
+import { resolveOptionalRoutingModel } from "../turn-model";
 import { runtimeModelProxyBase } from "../runtime-access";
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
 import { preparePiRuntime } from "../pi-runtime";
@@ -224,6 +225,69 @@ export async function reportActivities(
   }
 }
 
+export async function resolveTurnRoutingModels(
+  options: Pick<
+    RunSandboxAgentTurnOptions,
+    "workspaceId" | "agentId" | "conversationId"
+  >,
+  routing: Pick<AgentRevisionConfig, "fallbackModels" | "roleModels"> | null,
+) {
+  const descriptor = async (
+    target: { providerId: string; model: string },
+    role: "fallback" | "compaction",
+  ) => {
+    const selected = await resolveOptionalRoutingModel(
+      options.workspaceId,
+      target,
+      "pi-sdk",
+      {
+        role,
+        agentId: options.agentId,
+        conversationId: options.conversationId,
+      },
+    );
+    if (!selected) return null;
+    const input = await piModelInput(selected.provider.id, selected.model);
+    const routingContext = resolveModelContext(
+      selected.provider,
+      selected.model,
+    );
+    const definition = JSON.parse(
+      buildPiModelsConfig({
+        provider: selected.provider,
+        modelId: selected.model,
+        modelProxyBase: runtimeModelProxyBase(selected.provider.id),
+        input,
+        contextWindow: routingContext.maxTokens,
+        maxOutputTokens: routingContext.maxOutputTokens,
+      }),
+    ).providers.toolplane;
+    return {
+      ...definition.models[0],
+      provider: `toolplane-${selected.provider.id}`,
+      api: definition.api,
+      baseUrl: definition.baseUrl,
+      toolplaneProviderId: selected.provider.id,
+    };
+  };
+  const [rawFallbackModels, compactionModel] = await Promise.all([
+    Promise.all(
+      (routing?.fallbackModels ?? []).map((target) =>
+        descriptor(target, "fallback"),
+      ),
+    ),
+    routing?.roleModels?.compaction
+      ? descriptor(routing.roleModels.compaction, "compaction")
+      : Promise.resolve(null),
+  ]);
+  return {
+    fallbackModels: rawFallbackModels.filter(
+      (model): model is NonNullable<typeof model> => model !== null,
+    ),
+    compactionModel: compactionModel ?? undefined,
+  };
+}
+
 export async function runNativeSessionExec(
   options: RunSandboxAgentTurnOptions,
   exec: DockerExecOptions,
@@ -269,32 +333,6 @@ export async function runNativeSessionExec(
       });
       return revision ? AgentRevisionConfigSchema.parse(revision.config) : null;
     };
-    const descriptor = async (target: {
-      providerId: string;
-      model: string;
-    }) => {
-      const selected = await resolveAgentModelOverride(
-        options.workspaceId,
-        target,
-        "pi-sdk",
-      );
-      const input = await piModelInput(selected.provider.id, selected.model);
-      const definition = JSON.parse(
-        buildPiModelsConfig({
-          provider: selected.provider,
-          modelId: selected.model,
-          modelProxyBase: runtimeModelProxyBase(selected.provider.id),
-          input,
-        }),
-      ).providers.toolplane;
-      return {
-        ...definition.models[0],
-        provider: `toolplane-${selected.provider.id}`,
-        api: definition.api,
-        baseUrl: definition.baseUrl,
-        toolplaneProviderId: selected.provider.id,
-      };
-    };
     // Live workspace setting, read for every turn; not part of the revision.
     const [retrySetting, routing] = await Promise.all([
       db.workspace.findUnique({
@@ -303,12 +341,10 @@ export async function runNativeSessionExec(
       }),
       resolveRouting(),
     ]);
-    const [fallbackModels, compactionModel] = await Promise.all([
-      Promise.all((routing?.fallbackModels ?? []).map(descriptor)),
-      routing?.roleModels?.compaction
-        ? descriptor(routing.roleModels.compaction)
-        : Promise.resolve(undefined),
-    ]);
+    const { fallbackModels, compactionModel } = await resolveTurnRoutingModels(
+      options,
+      routing,
+    );
     const job = {
       runId: id,
       kind: "pi-sdk",

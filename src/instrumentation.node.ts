@@ -271,7 +271,8 @@ async function registerNodeOwned() {
     );
 
   // Warm shared read-only Pi/LSP volumes and debugpy disk cache in the background
-  // so the first agent turn does not pay container export/unpack latency.
+  // so the first agent turn does not pay container export/unpack latency. The Pi
+  // runtime image is pulled here when missing; LSP stays opt-in (only if present).
   void warmupRuntimeArtifacts();
 }
 
@@ -310,10 +311,8 @@ async function warmupRuntimeArtifacts(): Promise<void> {
       }),
     import("@/lib/agents/sandbox-runtime/preflight")
       .then(async (mod) => {
-        if (await mod.debugpyImagePresent()) {
-          await mod.prepareDebugpyArtifact();
-          warmed.push("debugpy");
-        }
+        await mod.prepareDebugpyArtifact();
+        warmed.push("debugpy");
       })
       .catch((error) => {
         logSystemEvent("runtime.artifacts.warmup_failed", {

@@ -72,12 +72,7 @@ async function parentDirectory(root, path, create = false) {
   }
 }
 
-export async function readWorkspaceFile(
-  root,
-  path,
-  destination,
-  { maxBytes, signal } = {},
-) {
+export async function openWorkspaceFileForRead(root, path, { maxBytes } = {}) {
   const limit = fileLimit(maxBytes);
   const parent = await parentDirectory(root, path);
   let file;
@@ -92,21 +87,48 @@ export async function readWorkspaceFile(
         "Only regular, single-linked workspace files can be shared.",
       );
     if (info.size > limit) throw exceeds(limit);
+    return {
+      size: info.size,
+      absolute: parent.absolute,
+      file,
+      limit,
+      async close() {
+        try {
+          await file?.close();
+        } finally {
+          await parent.close();
+        }
+      },
+    };
+  } catch (error) {
+    await file?.close();
+    await parent.close();
+    throw error;
+  }
+}
+
+export async function readWorkspaceFile(
+  root,
+  path,
+  destination,
+  { maxBytes, signal } = {},
+) {
+  const opened = await openWorkspaceFileForRead(root, path, { maxBytes });
+  try {
     let bytes = 0;
     await pipeline(
-      file.createReadStream({ autoClose: true }),
+      opened.file.createReadStream({ autoClose: true }),
       new Transform({
         transform(chunk, _encoding, callback) {
           bytes += chunk.length;
-          callback(bytes > limit ? exceeds(limit) : null, chunk);
+          callback(bytes > opened.limit ? exceeds(opened.limit) : null, chunk);
         },
       }),
       destination,
       { signal },
     );
   } finally {
-    await file?.close();
-    await parent.close();
+    await opened.close();
   }
 }
 

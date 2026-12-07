@@ -62,8 +62,9 @@
 - **本地重建迁移遗漏（2026-11-05，用户反馈 Work 页面报错）**：替换 `toolplane-3000` 时复制旧容器的 `Entrypoint=[node]` 与启动命令，绕过镜像的 `docker-entrypoint.sh`；首页及 readiness 均为 200，登录后的 `/app/smoke/work` 却因 `Agent.monthlyBudgetMicros` 缺失报 P2022。核实本地目标库并备份、受控停止应用后，恢复镜像默认入口，成功应用唯一待执行的 `20261105030000_agent_triggers_usage`；smoke 账户实际登录后的 Work 页面 HTTP 200，列表和输入区可见。下次保留部署环境和挂载不等于盲目复制入口覆盖；替换前检查 `prisma migrate status`，并验收带认证的实际业务路由。依据：[镜像入口](docker-entrypoint.sh)、[字段迁移](prisma/migrations/20261105030000_agent_triggers_usage/migration.sql)。
 - **本地 :3000 预检复发（2026-11-06，用户报告创建智能体 `PI_CAPABILITY_PREFLIGHT_FAILED`）**：前一日重建 `toolplane-3000` 时沿用旧容器的环境和挂载，仍缺上文“生产 Pi 迁移补充”要求的同绝对路径 `TMPDIR` 挂载；容器内 `docker create --mount type=bind,source=/tmp/...` 实测返回 `bind source path does not exist`，readiness 仍为 200。确认无活动 Work／助手 Run 后受控停止，保留旧容器为 `toolplane-3000-pre-tmpdir-20261106`，以相同镜像、入口、环境追加 `TMPDIR=/home/ashark/Services/toolplane-3000/runtime-tmp` 及同路径 bind 重建；readiness 200，真实浏览器创建无资源及含 MCP＋技能的 Pi 智能体均发布修订 1，新 Work 原生 bash 返回 `TMPDIR_FIX_OK`。下次替换任何容器化实例，除迁移状态和入口外，还须核对 `TMPDIR` 挂载并完成一次真实创建／发布修订。
 - **开发实例运行时模块不随 HMR 更新（2026-11-27）**：把修订里的 `resourceLimits` 改为可选后，`:3000` 上用新代码创建的 Agent 首轮报 `PI_SANDBOX_PREPARATION_FAILED`，之后几轮 Work 报 ZodError：由 instrumentation 启动的 Work 协调器和执行 worker 仍在使用旧版 schema，把缺少该字段的新修订判为非法。重启开发服务器后，同一个 Agent 正常执行。此外，重启前已在运行的沙箱服务进程不随开发服务器退出，会被新进程按 registry 复用，因此 `scripts/sandbox-mcp-server.mjs` 的改动要等该沙箱重新启动后才生效。下次改动执行链路上的 schema，或修改沙箱服务脚本后，先重启开发服务器，并重启受影响的沙箱服务，再做真实验收。
+- **辅助镜像被清理（2026-12-07，用户报告 10030 `PI_SDK_IMAGE_COMMAND_FAILED`）**：12-07 00:20（+08）宿主 daemon 上执行了一次 `docker image prune -a`（dockerd 日志有 80 条 `failed to prune`；来源未查明，不是 Coolify 定时清理，它最后一次执行在 10-27）。本地构建的 `toolplane-pi-package-capture:1.5.2` 没有容器引用，被一并删除；0.87.1 和 debugpy 镜像因为还有已退出的预检容器引用而保留。00:43 重建的 10030 容器启动预热就记了 `runtime.artifacts.warmup_failed`（`No such image`），之后所有 Pi 回合和修订保存都失败，readiness 仍是 200。SDK 归档缓存在容器 HOME 里，容器重建后要重新导出，而导出前总会先 inspect 这个镜像，所以已有的 SDK 卷也救不了。当时手工重建镜像恢复。之后改为结构约束：本地 tag 与 debugpy 镜像合并为已发布的 `PI_RUNTIME_IMAGE`，镜像只含依赖，捕获脚本和其他宿主脚本一样经 stdin 由应用传入；所有使用方经 [`runtime-images.ts`](src/lib/agents/runtime-images.ts) 的 `ensureRuntimeImage` 取镜像 ID，缺失时自动拉取，失败给出 `PI_RUNTIME_IMAGE_UNAVAILABLE`。下次新增辅助镜像时也走这个入口，不要依赖运维手工构建出来、又没有容器引用的本地 tag。
 - **约束层（结构＋检查）**：生产沙箱和捕获回归共用 [`pi-host-files.ts`](src/lib/agents/sandbox-runtime/pi-host-files.ts)；[`pi-host-files.test.ts`](tests/unit/pi-host-files.test.ts) 检查宿主的传递本地依赖。可达性仍用真实沙箱回合验证：绑定回环地址的开发服务器即使 readiness 为 200，沙箱也不能经 Docker 网关访问它。
-- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06、2026-11-27 实测确认。
+- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06、2026-11-27、2026-12-07 实测确认。
 
 ### TP-L002：构建成功，不代表最终镜像里的原生依赖能启动
 
@@ -167,6 +168,15 @@
 - **下次怎么验证**：在真实电脑里执行 `apt-cache policy firefox`，Ubuntu 的版本应为 -1；`/usr/lib/firefox/firefox` 存在；手动运行安装脚本后从面板打开 Firefox。
 - **约束层（结构）**：[`setup-templates.ts`](src/lib/sandboxes/vm/setup-templates.ts) 与 [`build-vm-desktop-image.sh`](scripts/build-vm-desktop-image.sh) 的固定优先级和检查；迁移 `20261207000000_computer_firefox_pin` 把未改过的桌面安装条目换成新版。
 - **确认日期**：2026-12-06（用户反馈）。
+
+### TP-L081：辅助路由模型漂移不能阻断健康主模型，取消任务不能保留失败文案或写入故障反馈
+
+**规则**：1）`fallbackModels`、`roleModels.compaction`、`roleModels.title` 等辅助模型在修订已固定后若因提供商刷新丢失模型，执行或命名路径只能记告警并跳过／回退主模型，禁止阻断主模型执行；修订发布、运行时代理鉴权与显式用户模型覆盖仍保持强校验。2）`finishTask`／`interruptTask` 落为 `TASK_STATE_CANCELED` 时必须清空非原生失败细节，且 `worker.ts` 仅在真实终态为 `TASK_STATE_FAILED` 时记录反馈与兜底诊断日志；回落到 `PI_EXECUTION_FAILED` 时必须通过 `domain: "agent"` 记录安全的 `errorType`／`errorCode` 遥测，禁止无日志吞错。
+
+- **错误与原因（2026-12-07，线上 10030 连续两次报错 `PI_EXECUTION_FAILED`）**：一次因 `rhzy-model-minimax` 刷新模型列表后丢掉 `MiniMax-M2.7-highspeed`，`pi-exec.ts` 用 `Promise.all` 强校验所有 `fallbackModels` 抛出 `AgentModelOverrideError`，未触达 `qwen4` 主模型即直接失败，且 `worker.ts` 未记安全诊断日志；另一次任务被上游 `CancelTask` 主动取消，`worker.ts` catch 仍传 `PI_EXECUTION_FAILED: ...` 给 `finishTask` 并记入 `Feedback`，`store.ts` 改状态为 `TASK_STATE_CANCELED` 却保留了 `detail`。
+- **下次怎么验证**：`tests/integration/work-agent-revisions.test.ts` 验证提供商移除辅助模型后 `resolveTurnRoutingModels`／`resolveOptionalRoutingModel` 跳过缺失项并落盘 `agent.routing_model.unavailable` 告警、同时运行时授权仍拒绝已移除模型；`tests/integration/a2a-local.test.ts` 与 `tests/unit/a2a-worker-boundaries.test.ts` 验证取消任务不保留失败文案与反馈、未映射 `PI_EXECUTION_FAILED` 输出安全诊断日志。
+- **约束层（结构）**：[`turn-model.ts`](src/lib/agents/turn-model.ts) 的 `resolveOptionalRoutingModel`、[`pi-exec.ts`](src/lib/agents/sandbox-runtime/pi-exec.ts) 的 `resolveTurnRoutingModels`、[`conversation-naming.ts`](src/lib/agents/conversation-naming.ts)、[`store.ts`](src/lib/a2a/store.ts) 的 `finishTask`／`interruptTask`、[`worker.ts`](src/lib/agents/execution/worker.ts) 的 `settleWorkerExecutionFailure`。
+- **确认日期**：2026-12-07。
 
 ## 开发工具与验证
 

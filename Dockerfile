@@ -52,9 +52,11 @@ RUN set -eux; \
       tar; \
     rm -rf /var/lib/apt/lists/*
 
-# ---- pi-package-capture: isolated package capture sandbox ----
-# Used to capture npm/git packages for the Pi extension market.
-# Runs as non-root node user; network=none at runtime; proxy via stdin/stdout.
+# ---- pi-package-capture: dependency-only Pi runtime image (PI_RUNTIME_IMAGE) ----
+# Pinned SDK and debugpy for package capture, preflight, SDK/debugpy export and
+# isolated evaluation. No app scripts: the app sends its trusted scripts over
+# stdin, so any app build works with the published image. Consumers always pass
+# --entrypoint and run it with network=none.
 FROM python-runtime-base AS pi-package-capture
 ARG PNPM_VERSION
 WORKDIR /opt/pi-sdk
@@ -73,10 +75,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3-pip \
     && python3 -m pip install --no-cache-dir --no-compile --no-deps --target /opt/toolplane-tools/debugpy debugpy==1.8.17 \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/pi-package-capture.mjs scripts/pi-package-archive.py scripts/omp-plugin-resources.mjs /app/scripts/
 WORKDIR /app
 USER node
-ENTRYPOINT ["node", "/app/scripts/pi-package-capture.mjs"]
 
 # ---- sandbox-desktop: Agent sandbox image with a takeover-capable desktop ----
 # Agent sandboxes run `sleep infinity`; the entrypoint starts a loopback-only
