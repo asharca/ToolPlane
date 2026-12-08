@@ -595,6 +595,18 @@ describe("immutable Pi package manifests", () => {
     expect(JSON.stringify(result)).not.toContain(secret);
   });
 
+  it("blocks GitHub token shapes but not documentation placeholders", () => {
+    const scan = (text: string) =>
+      scanPiPackageReleaseManifest(
+        withEntries([file("package/README.md", text)]),
+      ).status;
+    expect(scan("export GH_TOKEN=ghp_your_new_github_token")).toBe("passed");
+    expect(scan(`ghp_${"A1b2".repeat(9)}`)).toBe("blocked");
+    expect(scan(`github_pat_${"A1".repeat(11)}_${"b2C3".repeat(15)}`)).toBe(
+      "blocked",
+    );
+  });
+
   it("returns stable safe errors rather than untrusted paths or package content", () => {
     const secret = "sk-proj-1234567890abcdefghijklmnop";
     try {

@@ -780,7 +780,7 @@
         "registry_not_found": "Source not found or deleted.",
         "registry_access_denied": "Cannot access the GitHub repository. Check PAT permissions.",
         "registry_sync_failed": "Sync failed. Check the repository, branch and PAT, then sync again.",
-        "registry_index_invalid": "The repository root has no valid registry.json (v3 format, at most 256 KB). Add or fix it following the contributing guide, then sync again.",
+        "registry_index_invalid": "The repository root has no valid registry.json (v3 format, at most 256 KB), and the repository contains no SKILL.md skill directories. Add a registry.json following the contributing guide, or add skill directories that each contain a SKILL.md, then sync again.",
         "registry_index_v2_unsupported": "registry.json still uses v2, which is no longer supported. Set schemaVersion to 3, list plugins in the v3 format, then sync again.",
         "registry_json_invalid": "A JSON file in the repository could not be parsed (registry.json, package.json or toolplane.plugin.json). Fix the syntax error, then sync again.",
         "registry_too_large": "This sync would download more than the 64 MB limit. Slim down plugin files or split plugins across several sources.",

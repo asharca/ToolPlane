@@ -780,7 +780,7 @@
         "registry_not_found": "来源不存在或已删除。",
         "registry_access_denied": "无法访问 GitHub 仓库，请检查 PAT 权限。",
         "registry_sync_failed": "同步失败。请检查仓库、分支和 PAT 配置后重新同步。",
-        "registry_index_invalid": "仓库根目录缺少有效的 registry.json（需为 v3 格式且不超过 256 KB）。请按贡献指南添加或修正后重新同步。",
+        "registry_index_invalid": "仓库根目录缺少有效的 registry.json（需为 v3 格式且不超过 256 KB），仓库中也没有包含 SKILL.md 的技能目录。请按贡献指南添加 registry.json，或添加各自包含 SKILL.md 的技能目录后重新同步。",
         "registry_index_v2_unsupported": "registry.json 仍是 v2 格式，已不再支持。请将 schemaVersion 改为 3 并按 v3 格式列出插件后重新同步。",
         "registry_json_invalid": "仓库中的 JSON 文件无法解析（registry.json、package.json 或 toolplane.plugin.json）。请修正语法错误后重新同步。",
         "registry_too_large": "本次同步需要下载的内容超过 64 MB 上限。请精简插件文件，或把插件拆分到多个来源。",
