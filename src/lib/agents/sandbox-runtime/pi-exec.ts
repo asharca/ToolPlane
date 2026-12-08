@@ -380,6 +380,7 @@ export async function runNativeSessionExec(
         .digest("hex"),
       command: options.command,
       navigateBeforeEntryId: options.navigateBeforeEntryId,
+      navigateToEntryId: options.navigateToEntryId,
       message: buildSandboxTranscript(
         options.messages.slice(-1),
         options.conversationId || options.a2aContextId

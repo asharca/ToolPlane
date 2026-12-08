@@ -735,7 +735,7 @@ export function WorkspaceWork({
           agent?.ready && isExecutableAgentRuntimeKind(agent.runtimeKind),
         ));
   const describeRuntimeError = useRuntimeErrorText();
-  const { startFeedbackCapture, capturing: capturingFeedback } =
+  const { openFeedbackDrawer, capturing: capturingFeedback } =
     useFeedbackCapture();
   const composer = useWorkComposer({
     slug,
@@ -896,10 +896,9 @@ export function WorkspaceWork({
     !sessionReadOnly &&
     selected.runtimeKind === "pi-sdk" &&
     !selectedActive &&
-    !busy &&
     !composerPending &&
     !conversationAccessRevoked &&
-    lastUserMessage?.piEntryId
+    lastUserMessage
       ? lastUserMessage.id
       : null;
   const showConfigurationNotice =
@@ -946,6 +945,7 @@ export function WorkspaceWork({
             {retryableMessageId ? (
               <button
                 type="button"
+                disabled={Boolean(busy)}
                 className={conversationErrorActionClassName}
                 onClick={() =>
                   void composer.mutateConversationTree({
@@ -963,14 +963,14 @@ export function WorkspaceWork({
               className={conversationErrorSubtleActionClassName}
               disabled={capturingFeedback}
               onClick={() => {
-                void startFeedbackCapture({
+                openFeedbackDrawer({
                   workspaceSlug: slug,
                   category: "failure",
                   errorText: displayedErrorText ?? "",
                   failureCode:
                     runtimeError?.code ?? workFailureCode ?? undefined,
                   workSessionId: selected?.id,
-                  conversationId: conversation?.id,
+                  conversationId: conversation?.id ?? selected?.conversationId,
                   agentId: controlAgent?.id ?? agent?.id,
                   agentName: controlAgent?.name ?? agent?.name,
                   sessionTitle:
@@ -1943,6 +1943,16 @@ export function WorkspaceWork({
                               }
                               onTakeoverRequest={panels.openTakeoverScreen}
                               onTakeoverAnswered={panels.releaseScreenControl}
+                              onRetry={
+                                retryableMessageId
+                                  ? () =>
+                                      void composer.mutateConversationTree({
+                                        kind: "retry",
+                                        messageId: retryableMessageId,
+                                      })
+                                  : undefined
+                              }
+                              retrying={Boolean(busy)}
                               feedbackContext={{
                                 workspaceSlug: slug,
                                 workSessionId: selected.id,

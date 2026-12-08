@@ -9,6 +9,7 @@ import {
   type AdminBadgeTone,
 } from "@/components/admin/AdminUI";
 import { AdminFeedbackStatusForm } from "@/components/admin/AdminFeedbackStatusForm";
+import { AdminFeedbackScreenshot } from "@/components/admin/AdminFeedbackScreenshot";
 import { getAdminFeedbackDetail } from "@/lib/admin/feedback";
 import { requireAdmin } from "@/lib/auth/admin";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
@@ -141,11 +142,9 @@ export default async function AdminFeedbackDetailPage({
               title={t("screenshotPanelTitle")}
               description={t("screenshotPanelDescription")}
             >
-              {/* biome-ignore lint/performance/noImgElement: Inline base64 data URL screenshot cannot use next/image optimizer. */}
-              <img
+              <AdminFeedbackScreenshot
                 src={item.screenshotDataUrl}
                 alt={t("screenshotAlt")}
-                className="max-h-96 w-auto rounded-lg border border-border object-contain"
               />
             </AdminPanel>
           ) : null}

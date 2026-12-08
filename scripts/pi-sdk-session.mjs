@@ -2008,6 +2008,39 @@ async function handle(request) {
       });
       if (navigation.cancelled || navigation.aborted)
         fail("PI_SDK_NAVIGATION_CANCELLED");
+    } else if (request.navigateToEntryId !== undefined) {
+      const manager = runtime.session.sessionManager;
+      const entry = manager.getEntry(request.navigateToEntryId);
+      if (!entry) fail("PI_SDK_ENTRY_NOT_FOUND");
+      if (manager.getLeafId() !== entry.id) {
+        let targetId = entry.id;
+        // Pi's navigateTree moves to parent for user/custom_message targets.
+        // If our exact target leaf is a user/custom_message and has a child on
+        // the current branch, navigate to that child when it is a user message
+        // so Pi lands directly on entry.id; otherwise verify exact leaf match.
+        if (
+          (entry.type === "message" && entry.message.role === "user") ||
+          entry.type === "custom_message"
+        ) {
+          const isUserChild = (candidate) =>
+            candidate.parentId === entry.id &&
+            ((candidate.type === "message" &&
+              candidate.message.role === "user") ||
+              candidate.type === "custom_message");
+          const child =
+            manager.getBranch().find(isUserChild) ??
+            manager.getEntries().find(isUserChild);
+          if (!child) fail("PI_SDK_NAVIGATION_CANCELLED");
+          targetId = child.id;
+        }
+        const navigation = await runtime.session.navigateTree(targetId, {
+          summarize: false,
+        });
+        if (navigation.cancelled || navigation.aborted)
+          fail("PI_SDK_NAVIGATION_CANCELLED");
+        if (manager.getLeafId() !== entry.id)
+          fail("PI_SDK_NAVIGATION_CANCELLED");
+      }
     }
     turnExistingEntries = new Set(
       runtime.session.sessionManager.getEntries().map((entry) => entry.id),

@@ -680,7 +680,7 @@ export function AgentConversation({
   }, [apiPath, getServerResponse, serverManaged, stopLocalChat, work]);
   const chatBusy = chat.status === "submitted" || chat.status === "streaming";
   const describeRuntimeError = useRuntimeErrorText();
-  const { startFeedbackCapture, capturing: capturingFeedback } =
+  const { openFeedbackDrawer, capturing: capturingFeedback } =
     useFeedbackCapture();
   // The SDK error's text is matched against known failure codes, never shown raw.
   const chatErrorCode = chat.error?.message;
@@ -1326,6 +1326,16 @@ export function AgentConversation({
                     runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE") &&
                   Boolean(settingsHref);
                 const showQuotaManage = submitError === STORAGE_QUOTA_EXCEEDED;
+                const lastChatMessage = chat.messages.at(-1);
+                const canRetry = Boolean(
+                  allowRegenerate &&
+                    ready &&
+                    !composerDisabled &&
+                    !nativeRunning &&
+                    !configurationError &&
+                    !showQuotaManage &&
+                    lastChatMessage,
+                );
                 const canReportIssue = Boolean(
                   workspaceSlug && !configurationError && !showQuotaManage,
                 );
@@ -1333,7 +1343,10 @@ export function AgentConversation({
                   <ConversationErrorCard
                     className="mb-3"
                     actions={
-                      showConfigure || showQuotaManage || canReportIssue ? (
+                      showConfigure ||
+                      showQuotaManage ||
+                      canRetry ||
+                      canReportIssue ? (
                         <>
                           {showConfigure && settingsHref ? (
                             <Link
@@ -1348,12 +1361,34 @@ export function AgentConversation({
                             </Link>
                           ) : null}
                           {showQuotaManage ? <ManageFilesButton /> : null}
+                          {canRetry ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                void runAction(() =>
+                                  regenerate(
+                                    lastChatMessage?.role === "assistant"
+                                      ? { messageId: lastChatMessage.id }
+                                      : undefined,
+                                  ),
+                                );
+                              }}
+                              className={conversationErrorActionClassName}
+                            >
+                              <RotateCcw
+                                aria-hidden="true"
+                                className="size-3.5"
+                              />
+                              <span>{t("retryResponse")}</span>
+                            </button>
+                          ) : null}
                           {canReportIssue && workspaceSlug ? (
                             <button
                               type="button"
                               disabled={capturingFeedback}
                               onClick={() => {
-                                void startFeedbackCapture({
+                                openFeedbackDrawer({
                                   workspaceSlug,
                                   category: "failure",
                                   errorText: displayedError,

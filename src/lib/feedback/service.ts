@@ -893,6 +893,27 @@ export async function submitUserFeedback(
       });
     }
   }
+  let pageLogEntry: FeedbackDiagnosticLogItem | null = null;
+  if (shouldCollectLogs && input.pagePath) {
+    const cleanPath = redactText(input.pagePath).trim().slice(0, 500);
+    if (
+      cleanPath &&
+      !diagnosticLogs.some(
+        (entry) => entry.source === "page" && entry.message === cleanPath,
+      )
+    ) {
+      pageLogEntry = {
+        level: "info",
+        source: "page",
+        code: null,
+        stage: null,
+        message: cleanPath,
+      };
+    }
+  }
+  const boundedDiagnosticLogs = pageLogEntry
+    ? [...diagnosticLogs.slice(0, MAX_DIAGNOSTIC_LOG_ITEMS - 1), pageLogEntry]
+    : diagnosticLogs.slice(0, MAX_DIAGNOSTIC_LOG_ITEMS);
 
   const storedAttachments = serializeFeedbackAttachments({
     messages:
@@ -900,12 +921,50 @@ export async function submitUserFeedback(
         ? conversationSnippet
         : undefined,
     screenshotDataUrl: input.screenshotDataUrl ?? null,
-    diagnosticLogs: diagnosticLogs.slice(0, MAX_DIAGNOSTIC_LOG_ITEMS),
+    diagnosticLogs: boundedDiagnosticLogs,
   });
 
+  const redactedBody = input.body
+    ? redactText(input.body).trim().slice(0, 4000)
+    : "";
+  const explicitTitle = input.title
+    ? redactText(input.title).trim().slice(0, 200)
+    : "";
+  const derivedBodyTitle = (() => {
+    if (!redactedBody) return "";
+    const firstLine =
+      redactedBody
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\s+/g, " ").trim())
+        .find(Boolean) ?? "";
+    if (!firstLine) return "";
+    return firstLine.length > 80
+      ? `${firstLine.slice(0, 79).trimEnd()}…`
+      : firstLine;
+  })();
+  const derivedErrorTitle = (() => {
+    if (targets.resolvedFailureCode) {
+      return `Execution failure (${targets.resolvedFailureCode})`.slice(0, 200);
+    }
+    if (input.clientErrorText) {
+      const clean = redactText(input.clientErrorText)
+        .replace(/\s+/g, " ")
+        .trim();
+      if (clean) {
+        return clean.length > 80 ? `${clean.slice(0, 79).trimEnd()}…` : clean;
+      }
+    }
+    return "";
+  })();
   const redactedTitle =
-    redactText(input.title).trim().slice(0, 200) || "Feedback";
-  const redactedBody = redactText(input.body).trim().slice(0, 4000);
+    explicitTitle || derivedBodyTitle || derivedErrorTitle || "Feedback";
+  const persistedBody =
+    redactedBody ||
+    (input.clientErrorText
+      ? redactText(input.clientErrorText).trim().slice(0, 4000)
+      : targets.resolvedFailureReason
+        ? redactText(targets.resolvedFailureReason).trim().slice(0, 4000)
+        : null);
   const platformVersion = await safeReadPlatformVersion();
 
   const created = await db.feedback.create({
@@ -914,7 +973,7 @@ export async function submitUserFeedback(
       category: input.category,
       status: "open",
       title: redactedTitle,
-      body: redactedBody,
+      body: persistedBody,
       failureCode: targets.resolvedFailureCode,
       failureReason: targets.resolvedFailureReason,
       executionStage: targets.resolvedExecutionStage,

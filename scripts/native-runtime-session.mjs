@@ -427,7 +427,7 @@ async function serve(input, socketPath) {
         if (!child) start();
         const args = job.command?.match(/^\/compact(?:\s+([\s\S]*))?$/);
         child.stdin.write(
-          `${JSON.stringify({ id: sdkRequestId, type: job.type === "fork" ? "fork" : args ? "compact" : "prompt", ...(job.type === "fork" ? { entryId: job.entryId, target: job.target } : args ? { customInstructions: args[1] } : { message: job.command || job.message }), navigateBeforeEntryId: job.navigateBeforeEntryId, context: job.context })}\n`,
+          `${JSON.stringify({ id: sdkRequestId, type: job.type === "fork" ? "fork" : args ? "compact" : "prompt", ...(job.type === "fork" ? { entryId: job.entryId, target: job.target } : args ? { customInstructions: args[1] } : { message: job.command || job.message }), navigateBeforeEntryId: job.navigateBeforeEntryId, navigateToEntryId: job.navigateToEntryId, context: job.context })}\n`,
         );
       } catch {
         fail("PI_SDK_RUNTIME_FAILED");

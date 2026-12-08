@@ -38,6 +38,7 @@ import {
   stageLocalTaskFiles,
 } from "@/lib/a2a/local-sandbox";
 import type { StagedTaskFile } from "@/lib/a2a/local-sandbox";
+import { parsePiRewindTarget } from "@/lib/agents/pi-rewind";
 import { resolvePiSessionPackages } from "@/lib/agents/pi-session-packages";
 import {
   resolveAgentModelOverride,
@@ -378,8 +379,9 @@ export async function localTaskOptions(
   return {
     ...(work
       ? {
-          navigateBeforeEntryId:
-            work.conversation.messages[0]?.piRewindEntryId ?? undefined,
+          ...parsePiRewindTarget(
+            work.conversation.messages[0]?.piRewindEntryId,
+          ),
           onSessionEntries: async (entries) => {
             const user = work.conversation.messages[0];
             if (!user) throw new Error("Work user message unavailable.");

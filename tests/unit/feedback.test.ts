@@ -109,6 +109,29 @@ describe("feedback schemas", () => {
     expect(rejected.success).toBe(false);
   });
 
+  it("validates user feedback input with optional title and error-context-only submissions", () => {
+    const bodyOnly = SubmitUserFeedbackInputSchema.safeParse({
+      category: "suggestion",
+      body: "Add keyboard shortcut for opening feedback drawer.",
+      pagePath: "/app/smoke/work",
+    });
+    expect(bodyOnly.success).toBe(true);
+
+    const errorOnly = SubmitUserFeedbackInputSchema.safeParse({
+      category: "failure",
+      failureCode: "PI_EXECUTION_FAILED",
+      clientErrorText: "Sandbox failed to start",
+      workSessionId: "ws_123",
+    });
+    expect(errorOnly.success).toBe(true);
+
+    const emptyRejected = SubmitUserFeedbackInputSchema.safeParse({
+      category: "bug",
+      body: "   ",
+    });
+    expect(emptyRejected.success).toBe(false);
+  });
+
   it("validates model feedback tool input", () => {
     const parsed = ModelFeedbackToolInputSchema.safeParse({
       category: "failure",

@@ -263,6 +263,7 @@ export type RunSandboxAgentTurnOptions = {
   command?: string;
   historyRequired?: boolean;
   navigateBeforeEntryId?: string;
+  navigateToEntryId?: string;
   onSessionEntries?: (entries: PiSessionEntries) => void | Promise<void>;
   reasoningEffort?: ReasoningEffort;
   streamRules?: readonly StreamRule[];
