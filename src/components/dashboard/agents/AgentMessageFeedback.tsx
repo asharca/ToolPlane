@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { MessageSquare, ThumbsDown, ThumbsUp } from "lucide-react";
+import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { Button } from "@/components/motion/button";
 import type { FeedbackDto } from "@/lib/agents/evolution/contracts";
 import { evolutionErrorCode, evolutionRequest } from "./evolution-client";
@@ -20,21 +20,18 @@ export function AgentMessageFeedback({
   initialFeedback?: FeedbackDto | null;
 }) {
   const t = useTranslations("console.evolution");
-  const id = useId();
   const url = `/api/v1/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/feedback`;
   const [feedback, setFeedback] = useState<FeedbackDto | null>(
     initialFeedback ?? null,
   );
   const [loaded, setLoaded] = useState(initialFeedback !== undefined);
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [comment, setComment] = useState(initialFeedback?.comment ?? "");
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState(false);
+
   useEffect(() => {
     if (initialFeedback !== undefined) {
       setFeedback(initialFeedback);
-      setComment(initialFeedback?.comment ?? "");
       setLoaded(true);
       setError("");
       setUnavailable(false);
@@ -53,7 +50,6 @@ export function AgentMessageFeedback({
     )
       .then((value) => {
         setFeedback(value);
-        setComment(value?.comment ?? "");
         setLoaded(true);
       })
       .catch((cause) => {
@@ -67,17 +63,16 @@ export function AgentMessageFeedback({
       });
     return () => controller.abort();
   }, [initialFeedback, url]);
+
   async function save(rating: FeedbackDto["rating"] | null) {
     setBusy(true);
     setError("");
     try {
       const saved = await evolutionRequest<FeedbackDto | null>(url, "PUT", {
         rating,
-        comment,
+        comment: rating ? (feedback?.comment ?? "") : "",
       });
       setFeedback(saved);
-      setComment(saved?.comment ?? "");
-      setOpen(false);
       notify(t("feedbackSaved"));
     } catch (cause) {
       const code = evolutionErrorCode(cause);
@@ -92,7 +87,9 @@ export function AgentMessageFeedback({
       setBusy(false);
     }
   }
+
   if (unavailable) return null;
+
   return (
     <div
       className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
@@ -117,48 +114,6 @@ export function AgentMessageFeedback({
           )}
         </Button>
       ))}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-7"
-        aria-label={t("comment")}
-        aria-expanded={open}
-        aria-controls={id}
-        disabled={!loaded || busy}
-        onClick={() => setOpen(!open)}
-      >
-        <MessageSquare className="size-3.5" />
-      </Button>
-      {open ? (
-        <form
-          id={id}
-          className="flex w-full flex-wrap items-end gap-2 p-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (feedback) void save(feedback.rating);
-          }}
-        >
-          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
-            {t("comment")}
-            <textarea
-              value={comment}
-              onChange={(event) => setComment(event.target.value)}
-              maxLength={10000}
-              rows={3}
-              className="w-full rounded-lg border border-border bg-background p-2"
-            />
-          </label>
-          <Button type="submit" size="sm" disabled={!feedback || busy}>
-            {t("save")}
-          </Button>
-          {!feedback ? (
-            <p className="w-full text-xs text-muted-foreground">
-              {t("ratingFirst")}
-            </p>
-          ) : null}
-        </form>
-      ) : null}
       {error ? (
         <span role="alert" className="text-xs text-destructive">
           {t.has(`errors.${error}`)

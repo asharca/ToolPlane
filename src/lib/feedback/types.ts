@@ -46,9 +46,11 @@ export type FeedbackDiagnosticLogItem = z.infer<
   typeof FeedbackDiagnosticLogItemSchema
 >;
 
+export const MAX_FEEDBACK_SCREENSHOT_DATA_URL_CHARS = 2_200_000;
+
 export const FeedbackScreenshotDataUrlSchema = z
   .string()
-  .max(600_000)
+  .max(MAX_FEEDBACK_SCREENSHOT_DATA_URL_CHARS)
   .regex(
     /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
     "Invalid screenshot data URL",
@@ -57,8 +59,9 @@ export const FeedbackScreenshotDataUrlSchema = z
 export const SubmitUserFeedbackInputSchema = z
   .object({
     category: z.enum(FEEDBACK_CATEGORIES),
-    title: z.string().trim().min(1).max(200),
-    body: z.string().trim().min(1).max(4000),
+    title: z.string().trim().max(200).optional(),
+    body: z.string().trim().max(4000).optional(),
+    pagePath: z.string().trim().max(500).optional(),
     workspaceId: z.string().trim().min(1).max(128).optional(),
     agentId: z.string().trim().min(1).max(128).optional(),
     conversationId: z.string().trim().min(1).max(128).optional(),
@@ -71,7 +74,21 @@ export const SubmitUserFeedbackInputSchema = z
     includeDiagnosticLogs: z.boolean().optional(),
     clientErrorText: z.string().trim().max(2000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const hasTitle = Boolean(data.title?.trim());
+    const hasBody = Boolean(data.body?.trim());
+    const hasErrorContext = Boolean(
+      data.failureCode?.trim() || data.clientErrorText?.trim(),
+    );
+    if (!hasBody && !hasTitle && !hasErrorContext) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["body"],
+        message: "Feedback description is required.",
+      });
+    }
+  });
 export type SubmitUserFeedbackInput = z.infer<
   typeof SubmitUserFeedbackInputSchema
 >;

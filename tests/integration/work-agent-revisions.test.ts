@@ -646,6 +646,115 @@ describe.sequential("Work and local A2A owner revisions", () => {
     ).toBe(1);
   });
 
+  it("retries failed Work turns without a Pi entry mapping while preserving prior-turn leaf rewind", async () => {
+    const { agent } = await fixture();
+    const work = await createWorkSession({
+      workspaceId,
+      agentId: agent.id,
+      a2aActorId: userId,
+      task: "first turn failed before pi entry",
+    });
+    if (!work) throw new Error("Work fixture unavailable");
+    await db.workSession.update({
+      where: { id: work.id },
+      data: { status: "failed", error: "PI_SANDBOX_PREPARATION_FAILED" },
+    });
+    const kick = vi
+      .spyOn(workCoordinator, "kickWorkCoordinator")
+      .mockImplementation(() => {});
+    try {
+      const firstRetry = await mutateWorkConversationTree({
+        workspaceId,
+        agentId: agent.id,
+        conversationId: work.conversationId,
+        actorId: userId,
+        action: "retry",
+      });
+      expect(firstRetry).toMatchObject({ kind: "queued" });
+      if (firstRetry.kind !== "queued")
+        throw new Error("Failed first turn must queue a retry");
+      const firstReplacement = await db.message.findUnique({
+        where: { id: firstRetry.messageId },
+      });
+      expect(firstReplacement).toMatchObject({
+        piRewindEntryId: null,
+        piEntryId: null,
+      });
+
+      // Mark turn 1 as committed with a leaf ID, then add a turn 2 that fails before Pi entry.
+      await db.message.update({
+        where: { id: firstRetry.messageId },
+        data: { piEntryId: "native-u1", piTurnLeafId: "native-a1-leaf" },
+      });
+      await db.message.create({
+        data: {
+          conversationId: work.conversationId,
+          role: "assistant",
+          parts: [{ type: "text", text: "turn 1 reply" }],
+          piEntryId: "native-a1-leaf",
+          createdAt: new Date(Date.now() + 10),
+        },
+      });
+      const failedTurn2 = await db.message.create({
+        data: {
+          conversationId: work.conversationId,
+          role: "user",
+          parts: [{ type: "text", text: "turn 2 failed before pi" }],
+          createdAt: new Date(Date.now() + 20),
+        },
+      });
+      await db.workSession.update({
+        where: { id: work.id },
+        data: { status: "failed", error: "PI_MCP_TOOLS_UNAVAILABLE" },
+      });
+
+      const secondRetry = await mutateWorkConversationTree({
+        workspaceId,
+        agentId: agent.id,
+        conversationId: work.conversationId,
+        actorId: userId,
+        action: "retry",
+      });
+      expect(secondRetry).toMatchObject({ kind: "queued" });
+      if (secondRetry.kind !== "queued")
+        throw new Error("Failed follow-up turn must queue a retry");
+      expect(
+        await db.message.findUnique({ where: { id: secondRetry.messageId } }),
+      ).toMatchObject({
+        piRewindEntryId: "leaf:native-a1-leaf",
+        piEntryId: null,
+      });
+      expect(
+        await db.message.findUnique({ where: { id: failedTurn2.id } }),
+      ).toMatchObject({
+        supersededById: secondRetry.messageId,
+      });
+
+      // If the retry itself fails before reaching Pi, another retry preserves piRewindEntryId.
+      await db.workSession.update({
+        where: { id: work.id },
+        data: { status: "failed", error: "PI_SANDBOX_PREPARATION_FAILED" },
+      });
+      const thirdRetry = await mutateWorkConversationTree({
+        workspaceId,
+        agentId: agent.id,
+        conversationId: work.conversationId,
+        actorId: userId,
+        action: "retry",
+      });
+      expect(thirdRetry).toMatchObject({ kind: "queued" });
+      if (thirdRetry.kind !== "queued")
+        throw new Error("Repeated failed retry must queue cleanly");
+      expect(
+        await db.message.findUnique({ where: { id: thirdRetry.messageId } }),
+      ).toMatchObject({
+        piRewindEntryId: "leaf:native-a1-leaf",
+      });
+    } finally {
+      kick.mockRestore();
+    }
+  });
+
   it("keeps archived Work and an unfinished branch read-only", async () => {
     expectTypeOf<"undeclared">().not.toExtend<WorkSessionStatus>();
     const { agent } = await fixture();

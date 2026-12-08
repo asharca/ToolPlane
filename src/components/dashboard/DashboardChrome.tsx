@@ -227,7 +227,7 @@ export function DashboardChrome({
 
   return (
     <DashboardRuntimeConfigProvider supportEmail={supportEmail}>
-      <FeedbackCaptureProvider>
+      <FeedbackCaptureProvider workspaceId={workspaceId} workspaceSlug={slug}>
         <WorkspaceShell
           className="h-dvh [--dashboard-page-header-height:2.75rem]"
           open={effectiveOpen}

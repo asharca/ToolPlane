@@ -673,6 +673,9 @@ export function AssistantConversation({
   }, [editingMessageId]);
   const [files, setFiles] = useState<FileUIPart[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [retryingSubmission, setRetryingSubmission] = useState(false);
+  const retryingSubmissionRef = useRef(false);
+  const [hasPendingSubmission, setHasPendingSubmission] = useState(false);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     initialAutoSubmit?.threadId === threadId &&
@@ -871,6 +874,7 @@ export function AssistantConversation({
     onFinish: ({ isError, isDisconnect }) => {
       if (!isError && !isDisconnect) {
         pending.current = null;
+        setHasPendingSubmission(false);
       }
       onConversationChanged();
     },
@@ -1096,43 +1100,59 @@ export function AssistantConversation({
         webSearchEnabled: turnWebSearch,
         modelOverride,
       };
+      setHasPendingSubmission(true);
       await executePendingTurn(false);
     },
     [executePendingTurn],
   );
   const submit = async (retry: boolean) => {
-    if (readOnly || running || uploading || !restored) return;
+    if (
+      readOnly ||
+      running ||
+      uploading ||
+      !restored ||
+      retryingSubmission ||
+      retryingSubmissionRef.current
+    )
+      return;
     setError(null);
     if (retry) {
       const request = pending.current;
       if (!request) return;
-      const identity = turnIdentity.current;
-      if (identity?.clientMessageId === request.messageId) {
-        // The server binds an admitted request's idempotency key to its exact
-        // body, so resending it can only reattach to that Run. Once the Run has
-        // ended, answer the same saved user message again with the composer's
-        // current selection instead of replaying the failure.
-        if (
-          snapshot?.runId === identity.runId &&
-          snapshot.status !== "pending" &&
-          snapshot.phase !== "execution_unknown" &&
-          lastReceiptMessageId
-        ) {
-          await regenerate(lastReceiptMessageId);
-          return;
+      retryingSubmissionRef.current = true;
+      setRetryingSubmission(true);
+      try {
+        const identity = turnIdentity.current;
+        if (identity?.clientMessageId === request.messageId) {
+          // The server binds an admitted request's idempotency key to its exact
+          // body, so resending it can only reattach to that Run. Once the Run has
+          // ended, answer the same saved user message again with the composer's
+          // current selection instead of replaying the failure.
+          if (
+            snapshot?.runId === identity.runId &&
+            snapshot.status !== "pending" &&
+            snapshot.phase !== "execution_unknown" &&
+            lastReceiptMessageId
+          ) {
+            await regenerate(lastReceiptMessageId);
+            return;
+          }
+        } else {
+          // Never admitted (for example, rejected for model capability): resend
+          // the same user message and idempotency key with the current selection.
+          pending.current = {
+            ...request,
+            reasoningEffort: reasoningAvailable ? reasoningEffort : undefined,
+            webSearchEnabled,
+            modelOverride: modelSelection ?? undefined,
+          };
+          admittedBody.current = null;
         }
-      } else {
-        // Never admitted (for example, rejected for model capability): resend
-        // the same user message and idempotency key with the current selection.
-        pending.current = {
-          ...request,
-          reasoningEffort: reasoningAvailable ? reasoningEffort : undefined,
-          webSearchEnabled,
-          modelOverride: modelSelection ?? undefined,
-        };
-        admittedBody.current = null;
+        await executePendingTurn(true);
+      } finally {
+        retryingSubmissionRef.current = false;
+        setRetryingSubmission(false);
       }
-      await executePendingTurn(true);
       return;
     }
     if (!text.trim() && !files.length) return;
@@ -1215,6 +1235,7 @@ export function AssistantConversation({
         webSearchEnabled,
         modelOverride: modelSelection ?? undefined,
       };
+      setHasPendingSubmission(true);
       // The retry path of `submit`, which never reads the composer draft.
       if (uploading || !restored) return;
       setError(null);
@@ -1689,6 +1710,16 @@ export function AssistantConversation({
           actions={
             liveError === STORAGE_QUOTA_EXCEEDED ? (
               <ManageFilesButton />
+            ) : !readOnly && !running && hasPendingSubmission ? (
+              <button
+                type="button"
+                disabled={retryingSubmission || uploading || !restored}
+                className={conversationErrorActionClassName}
+                onClick={() => void submit(true)}
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                <span>{t("retrySubmission")}</span>
+              </button>
             ) : undefined
           }
         >
@@ -1716,7 +1747,8 @@ export function AssistantConversation({
                 className={conversationErrorActionClassName}
                 onClick={() => void regenerate(lastReceiptMessageId)}
               >
-                {composerT("retryResponse")}
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                <span>{composerT("retryResponse")}</span>
               </button>
             ) : undefined
           }
@@ -1894,17 +1926,6 @@ export function AssistantConversation({
                   onClick={() => void stop()}
                 >
                   <Square className="size-3 fill-current" aria-hidden="true" />
-                </Button>
-              )}
-              {liveError && pending.current && !running && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 rounded-lg text-xs"
-                  onClick={() => void submit(true)}
-                >
-                  {t("retrySubmission")}
                 </Button>
               )}
             </div>

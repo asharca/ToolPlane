@@ -42,7 +42,7 @@ export function FeedbackCaptureTrigger({
   icon: ReactNode;
   onBeforeCapture?: () => void;
 }) {
-  const { startFeedbackCapture, capturing } = useFeedbackCapture();
+  const { openFeedbackDrawer, capturing } = useFeedbackCapture();
   const href = `/app/${slug}/${FEEDBACK_NAV_ITEM.segment}`;
   const itemClassName = `flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg px-2 text-left text-sm text-foreground transition-colors [&_svg]:size-[18px] ${
     active ? "bg-foreground/[0.08] font-medium" : "hover:bg-foreground/5"
@@ -80,9 +80,8 @@ export function FeedbackCaptureTrigger({
           onClick={() => {
             onBeforeCapture?.();
             const inferred = inferRouteFeedbackContext(slug);
-            void startFeedbackCapture({
+            openFeedbackDrawer({
               workspaceSlug: slug,
-              category: "bug",
               ...inferred,
             });
           }}
