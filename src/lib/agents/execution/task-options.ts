@@ -57,7 +57,7 @@ import {
   recordLocalPromptInvocation,
 } from "@/lib/a2a/store";
 
-const LOCAL_FILE_INSTRUCTIONS = `Files: for large MCP results use mcp_result_to_file with the authorized tool name and its unchanged arguments. It saves the complete result (up to the administrator-configured file limit) and returns only a local path; normal MCP calls are unchanged. Publish deliverable files with a2a_publish_artifact parts:[{path,mediaType}] or [{fileId}], not pasted bytes or private URLs. Never replay a tool after an unknown outcome or a result-save failure.`;
+const LOCAL_FILE_INSTRUCTIONS = `Files: for large MCP results use mcp_result_to_file with the authorized tool name and its unchanged arguments. It saves the complete result (up to the administrator-configured file limit) and returns only a local path; normal MCP calls are unchanged. When publishing deliverable files with a2a_publish_artifact, use parts:[{path,mediaType}] or [{fileId}], not pasted bytes or private URLs. Never replay a tool after an unknown outcome or a result-save failure.`;
 const TASK_WORKFLOW_INSTRUCTIONS = [
   "Task execution workflow:",
   "- For quick questions or 1–2 step requests, respond or act directly without creating a todo list.",
@@ -452,7 +452,7 @@ export async function localTaskOptions(
               : [
                   "Your current model cannot view images: desktop screenshots are shown to the user but not to you. When a task depends on seeing the screen, say so and suggest switching to an image-capable model instead of guessing coordinates or reconstructing the screen with OCR.",
                 ]),
-            "Use the local gVisor session sandbox only for uploaded inputs and deliverables. Use sandbox_file_transfer to push inputs into the computer and pull deliverables into outputs/ before calling a2a_publish_artifact.",
+            "Use the local gVisor session sandbox only for uploaded inputs and deliverables. Use sandbox_file_transfer to push inputs into the computer and pull deliverables into outputs/ (which attaches them automatically when the turn completes; call a2a_publish_artifact only when an explicit artifactId or metadata is required).",
             "If the dedicated computer tools are unavailable or report that the computer is offline or in an error state, inform the user clearly instead of installing heavy system packages (such as LibreOffice, browsers, or compilers) in the local session container.",
             ...(computerState?.status === "error" &&
             !computerState.autoRecoverable

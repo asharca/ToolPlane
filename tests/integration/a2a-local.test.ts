@@ -22,13 +22,20 @@ vi.mock("next-intl/server", () => ({
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+} from "../../scripts/a2a-sandbox-files.mjs";
+import { publishTurnOutputs } from "@/lib/agents/execution/outputs";
+import { parseSandboxFileList } from "@/lib/a2a/local-sandbox";
+import type * as LocalSandbox from "@/lib/a2a/local-sandbox";
 import { POST as runtimeToolsPost } from "@/app/api/v1/agent-runtime/tasks/[taskId]/tools/route";
 import {
   isolateRevisionRuntime,
@@ -253,6 +260,28 @@ vi.mock("@/lib/process/supervisor", async (original) => ({
   ...(await original<typeof ProcessSupervisor>()),
   startProcess: vi.fn((id: string) => assertMappedDeployment(id)),
 }));
+const localSandboxMock = vi.hoisted(() => ({
+  listSandboxFiles: null as null | typeof LocalSandbox.listSandboxFiles,
+  storeSandboxTaskFile: null as null | typeof LocalSandbox.storeSandboxTaskFile,
+}));
+vi.mock("@/lib/a2a/local-sandbox", async (original) => {
+  const actual = await original<typeof LocalSandbox>();
+  return {
+    ...actual,
+    listSandboxFiles: (
+      ...args: Parameters<typeof LocalSandbox.listSandboxFiles>
+    ) =>
+      localSandboxMock.listSandboxFiles
+        ? localSandboxMock.listSandboxFiles(...args)
+        : actual.listSandboxFiles(...args),
+    storeSandboxTaskFile: (
+      ...args: Parameters<typeof LocalSandbox.storeSandboxTaskFile>
+    ) =>
+      localSandboxMock.storeSandboxTaskFile
+        ? localSandboxMock.storeSandboxTaskFile(...args)
+        : actual.storeSandboxTaskFile(...args),
+  };
+});
 
 async function claimTask(id: string) {
   const row = await claimStoredTask(id);
@@ -2385,6 +2414,242 @@ describe("scoped native task artifacts", () => {
       textArtifact('{"not":"parsed"}'),
     );
     expect((await getTask(grant, missing.id)).status?.state).toBe(4);
+  });
+
+  async function withTempOutputsWorkspace<T>(
+    run: (workspaceRoot: string) => Promise<T>,
+  ): Promise<T> {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "a2a-outputs-dedup-"));
+    await mkdir(join(workspaceRoot, "outputs"), { recursive: true });
+    localSandboxMock.listSandboxFiles = async (_row, path, options) => {
+      const chunks: Buffer[] = [];
+      const output = new Writable({
+        write(chunk, _encoding, callback) {
+          chunks.push(Buffer.from(chunk));
+          callback();
+        },
+      });
+      await listWorkspaceFiles(workspaceRoot, path, output, options);
+      return parseSandboxFileList(
+        Buffer.concat(chunks).toString("utf8"),
+        options,
+      );
+    };
+    localSandboxMock.storeSandboxTaskFile = async (
+      row,
+      sourceKey,
+      path,
+      filename,
+      mimeType,
+      signal,
+    ) => {
+      const chunks: Buffer[] = [];
+      const output = new Writable({
+        write(chunk, _encoding, callback) {
+          chunks.push(Buffer.from(chunk));
+          callback();
+        },
+      });
+      await readWorkspaceFile(workspaceRoot, path, output, {
+        maxBytes: 10 * 1024 * 1024,
+      });
+      return storeTaskFile(
+        row.id,
+        sourceKey,
+        filename ?? posix.basename(path),
+        mimeType ?? "application/octet-stream",
+        Readable.from([Buffer.concat(chunks)]),
+        signal,
+      );
+    };
+    try {
+      return await run(workspaceRoot);
+    } finally {
+      localSandboxMock.listSandboxFiles = null;
+      localSandboxMock.storeSandboxTaskFile = null;
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  }
+
+  it("skips toolplane-outputs when outputs files were already published via a2a_publish_artifact", async () => {
+    await withTempOutputsWorkspace(async (workspaceRoot) => {
+      const task = await root();
+      const lease = assertDefined(task.leaseToken);
+      const bytes = Buffer.from("already-published-png-bytes");
+      await writeFile(join(workspaceRoot, "outputs", "report.png"), bytes);
+
+      await publishLocalArtifact(task.id, lease, {
+        artifactId: "explicit-report",
+        name: "report.png",
+        parts: [
+          {
+            path: "outputs/report.png",
+            filename: "report.png",
+            mediaType: "image/png",
+          },
+        ],
+      });
+      const eventsBefore = (await eventsAfter(grant, task.id, 0)).length;
+
+      await publishTurnOutputs(task, new AbortController().signal);
+
+      const current = await getTask(grant, task.id);
+      expect(current.artifacts).toHaveLength(1);
+      expect(current.artifacts[0].artifactId).toBe("explicit-report");
+      expect(await db.a2ATaskFile.count({ where: { taskId: task.id } })).toBe(
+        1,
+      );
+      expect((await eventsAfter(grant, task.id, 0)).length).toBe(eventsBefore);
+    });
+  });
+
+  it("publishes only unpublished outputs files when mixed with already-published files", async () => {
+    await withTempOutputsWorkspace(async (workspaceRoot) => {
+      const task = await root();
+      const lease = assertDefined(task.leaseToken);
+      await writeFile(
+        join(workspaceRoot, "outputs", "published.png"),
+        Buffer.from("published-content"),
+      );
+      await writeFile(
+        join(workspaceRoot, "outputs", "extra.txt"),
+        Buffer.from("unpublished-content"),
+      );
+
+      await publishLocalArtifact(task.id, lease, {
+        artifactId: "explicit-one",
+        name: "published.png",
+        parts: [
+          {
+            path: "outputs/published.png",
+            filename: "published.png",
+            mediaType: "image/png",
+          },
+        ],
+      });
+
+      await publishTurnOutputs(task, new AbortController().signal);
+
+      const current = await getTask(grant, task.id);
+      expect(current.artifacts).toHaveLength(2);
+      expect(current.artifacts.map((a) => a.artifactId)).toEqual([
+        "explicit-one",
+        "toolplane-outputs",
+      ]);
+      const outputsArtifact = assertDefined(current.artifacts[1]);
+      expect(outputsArtifact.parts).toHaveLength(1);
+      expect(outputsArtifact.parts[0].filename).toBe("extra.txt");
+      expect(await db.a2ATaskFile.count({ where: { taskId: task.id } })).toBe(
+        2,
+      );
+    });
+  });
+
+  it("publishes an outputs file overwritten with same size but different bytes after explicit publication", async () => {
+    await withTempOutputsWorkspace(async (workspaceRoot) => {
+      const task = await root();
+      const lease = assertDefined(task.leaseToken);
+      const target = join(workspaceRoot, "outputs", "result.txt");
+      await writeFile(target, Buffer.from("version-1111"));
+      expect(Buffer.byteLength("version-1111")).toBe(
+        Buffer.byteLength("version-2222"),
+      );
+
+      await publishLocalArtifact(task.id, lease, {
+        artifactId: "v1-artifact",
+        name: "result.txt",
+        parts: [
+          {
+            path: "outputs/result.txt",
+            filename: "result.txt",
+            mediaType: "text/plain",
+          },
+        ],
+      });
+
+      await writeFile(target, Buffer.from("version-2222"));
+      await publishTurnOutputs(task, new AbortController().signal);
+
+      const current = await getTask(grant, task.id);
+      expect(current.artifacts.map((a) => a.artifactId)).toEqual([
+        "v1-artifact",
+        "toolplane-outputs",
+      ]);
+      expect(await db.a2ATaskFile.count({ where: { taskId: task.id } })).toBe(
+        2,
+      );
+    });
+  });
+
+  it("does not suppress outputs publication when an identical file exists only as a task input", async () => {
+    await withTempOutputsWorkspace(async (workspaceRoot) => {
+      const task = await root();
+      const sharedBytes = Buffer.from("input-copied-to-outputs");
+      await storeTaskFile(
+        task.id,
+        "input:same-hash:0",
+        "origin.txt",
+        "text/plain",
+        Readable.from([sharedBytes]),
+      );
+      await writeFile(
+        join(workspaceRoot, "outputs", "origin.txt"),
+        sharedBytes,
+      );
+
+      await publishTurnOutputs(task, new AbortController().signal);
+
+      const current = await getTask(grant, task.id);
+      expect(current.artifacts.map((a) => a.artifactId)).toEqual([
+        "toolplane-outputs",
+      ]);
+      expect(current.artifacts[0].parts[0].filename).toBe("origin.txt");
+      expect(await db.a2ATaskFile.count({ where: { taskId: task.id } })).toBe(
+        2,
+      );
+    });
+  });
+
+  it("uses headroom so 1 already-published file does not drop the 9th unpublished outputs file", async () => {
+    await withTempOutputsWorkspace(async (workspaceRoot) => {
+      const task = await root();
+      const lease = assertDefined(task.leaseToken);
+      const baseTime = Math.ceil((task.createdAt.getTime() + 1000) / 1000);
+      const firstPath = join(workspaceRoot, "outputs", "00-published.txt");
+      await writeFile(firstPath, Buffer.from("already-published-file"));
+      await utimes(firstPath, baseTime, baseTime);
+
+      await publishLocalArtifact(task.id, lease, {
+        artifactId: "first-file",
+        name: "00-published.txt",
+        parts: [
+          {
+            path: "outputs/00-published.txt",
+            filename: "00-published.txt",
+            mediaType: "text/plain",
+          },
+        ],
+      });
+
+      for (let i = 1; i <= 8; i++) {
+        const filePath = join(workspaceRoot, "outputs", `0${i}-extra.txt`);
+        await writeFile(filePath, Buffer.from(`extra-file-${i}`));
+        await utimes(filePath, baseTime + i, baseTime + i);
+      }
+
+      await publishTurnOutputs(task, new AbortController().signal);
+
+      const current = await getTask(grant, task.id);
+      expect(current.artifacts.map((a) => a.artifactId)).toEqual([
+        "first-file",
+        "toolplane-outputs",
+      ]);
+      const outputsArtifact = assertDefined(current.artifacts[1]);
+      expect(outputsArtifact.parts).toHaveLength(8);
+      expect(outputsArtifact.parts.map((part) => part.filename)).toEqual(
+        Array.from({ length: 8 }, (_, idx) => `0${idx + 1}-extra.txt`),
+      );
+    });
   });
 });
 
