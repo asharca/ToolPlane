@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, opendir, rename, unlink } from "node:fs/promises";
-import { basename, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Transform, Writable } from "node:stream";
@@ -201,11 +201,51 @@ function compareFiles(a, b) {
   );
 }
 
+function validHashSizes(hashSizes) {
+  if (hashSizes === undefined) return null;
+  if (
+    !Array.isArray(hashSizes) ||
+    hashSizes.some((size) => !Number.isSafeInteger(size) || size <= 0)
+  )
+    throw new Error("Invalid sandbox file listing limits.");
+  return hashSizes.length ? new Set(hashSizes) : null;
+}
+
+async function hashWorkspaceFile(root, filePath, expectedSize) {
+  let opened;
+  try {
+    opened = await openWorkspaceFileForRead(root, filePath, {
+      maxBytes: expectedSize,
+    });
+    if (opened.size !== expectedSize) return undefined;
+    const hash = createHash("sha256");
+    let bytes = 0;
+    for await (const chunk of opened.file.createReadStream({
+      autoClose: true,
+    })) {
+      bytes += chunk.length;
+      if (bytes > expectedSize) return undefined;
+      hash.update(chunk);
+    }
+    return bytes === expectedSize ? hash.digest("hex") : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await opened?.close().catch(() => undefined);
+  }
+}
+
+/**
+ * @param {string} root
+ * @param {string} path
+ * @param {NodeJS.WritableStream} destination
+ * @param {{ maxEntries: number, newerThanMs: number, hashSizes?: readonly number[] }} options
+ */
 export async function listWorkspaceFiles(
   root,
   path,
   destination,
-  { maxEntries, newerThanMs },
+  { maxEntries, newerThanMs, hashSizes },
 ) {
   if (
     !Number.isSafeInteger(maxEntries) ||
@@ -213,6 +253,7 @@ export async function listWorkspaceFiles(
     !Number.isFinite(newerThanMs)
   )
     throw new Error("Invalid sandbox file listing limits.");
+  const hashSizeSet = validHashSizes(hashSizes);
 
   const files = [];
   let truncated = false;
@@ -272,6 +313,17 @@ export async function listWorkspaceFiles(
   if (parent) {
     try {
       await walk(parent.path, "", 1);
+      if (hashSizeSet) {
+        for (const file of files) {
+          if (!hashSizeSet.has(file.size)) continue;
+          const sha256 = await hashWorkspaceFile(
+            root,
+            join(path, file.path),
+            file.size,
+          );
+          if (sha256) file.sha256 = sha256;
+        }
+      }
     } finally {
       await parent.close();
     }

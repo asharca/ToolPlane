@@ -204,15 +204,21 @@ export function sandboxFilePath(path: string): string {
   return absolute;
 }
 
-type SandboxListOptions = { maxEntries: number; newerThanMs: number };
+type SandboxListOptions = {
+  maxEntries: number;
+  newerThanMs: number;
+  hashSizes?: readonly number[];
+};
 type SandboxFileList = {
-  files: { path: string; size: number; mtimeMs: number }[];
+  files: { path: string; size: number; mtimeMs: number; sha256?: string }[];
   truncated: boolean;
 };
 type FileOperation =
   | { action: "read"; maxBytes: number }
   | { action: "write"; maxBytes: number; expectedHash?: string }
-  | ({ action: "list" } & SandboxListOptions);
+  | ({ action: "list" } & Omit<SandboxListOptions, "hashSizes"> & {
+        hashSizes?: number[];
+      });
 
 const sandboxFilesHelperPath = `${process.cwd()}/scripts/a2a-sandbox-files.mjs`;
 let cachedSandboxFilesHelper: { content: string; mtimeMs?: number } | undefined;
@@ -318,9 +324,9 @@ function validListedPath(path: unknown): path is string {
 
 // Treat sandbox stdout as untrusted. Never normalize a reported path into a
 // different lookup, or forward unchecked fields to artifact publication.
-function parseSandboxFileList(
+export function parseSandboxFileList(
   text: string,
-  { maxEntries, newerThanMs }: SandboxListOptions,
+  { maxEntries, newerThanMs, hashSizes }: SandboxListOptions,
 ): SandboxFileList {
   const result = JSON.parse(text);
   if (
@@ -331,10 +337,11 @@ function parseSandboxFileList(
   )
     throw new Error("Invalid sandbox file listing.");
 
+  const hashSizeSet = hashSizes?.length ? new Set(hashSizes) : null;
   const files: SandboxFileList["files"] = [];
   const paths = new Set<string>();
   for (const entry of result.files) {
-    const { path, size, mtimeMs } = entry ?? {};
+    const { path, size, mtimeMs, sha256 } = entry ?? {};
     const previous = files.at(-1);
     if (
       !validListedPath(path) ||
@@ -343,13 +350,22 @@ function parseSandboxFileList(
       size <= 0 ||
       !Number.isFinite(mtimeMs) ||
       mtimeMs < newerThanMs ||
+      (sha256 !== undefined &&
+        (!hashSizeSet?.has(size) ||
+          typeof sha256 !== "string" ||
+          !/^[a-f0-9]{64}$/.test(sha256))) ||
       (previous &&
         (previous.mtimeMs > mtimeMs ||
           (previous.mtimeMs === mtimeMs && previous.path >= path)))
     )
       throw new Error("Invalid sandbox file listing entry.");
     paths.add(path);
-    files.push({ path, size, mtimeMs });
+    files.push({
+      path,
+      size,
+      mtimeMs,
+      ...(sha256 ? { sha256 } : {}),
+    });
   }
   return { files, truncated: result.truncated };
 }
@@ -357,18 +373,28 @@ function parseSandboxFileList(
 export async function listSandboxFiles(
   row: A2ATask,
   path: string,
-  { maxEntries, newerThanMs }: SandboxListOptions,
+  { maxEntries, newerThanMs, hashSizes }: SandboxListOptions,
   signal?: AbortSignal,
   lease?: LocalTaskSandboxLease,
 ): Promise<SandboxFileList> {
   if (
     !Number.isSafeInteger(maxEntries) ||
     maxEntries < 0 ||
-    !Number.isFinite(newerThanMs)
+    !Number.isFinite(newerThanMs) ||
+    (hashSizes !== undefined &&
+      (!Array.isArray(hashSizes) ||
+        hashSizes.some((size) => !Number.isSafeInteger(size) || size <= 0)))
   )
     throw new Error("Invalid sandbox file listing limits.");
+  const normalizedHashSizes = hashSizes?.length
+    ? [...new Set(hashSizes)]
+    : undefined;
   return trackRuntimeOperation(async () => {
-    const options = { maxEntries, newerThanMs };
+    const options = {
+      maxEntries,
+      newerThanMs,
+      ...(normalizedHashSizes ? { hashSizes: normalizedHashSizes } : {}),
+    };
     const transfer = await fileProcess(
       row,
       { action: "list", ...options },
@@ -378,8 +404,8 @@ export async function listSandboxFiles(
     );
     transfer.child.stdin.end();
     // Each path has at most four 255-byte names, doubled at worst by JSON
-    // quote escaping. Allow the separators, numeric metadata and envelope.
-    const maxBytes = 64 + maxEntries * (2 * 1024 + 128);
+    // quote escaping. Allow the separators, numeric metadata, optional sha256 and envelope.
+    const maxBytes = 64 + maxEntries * (2 * 1024 + 256);
     const chunks: Buffer[] = [];
     let bytes = 0;
     try {

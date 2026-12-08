@@ -180,6 +180,15 @@
 - **约束层（结构）**：[`turn-model.ts`](src/lib/agents/turn-model.ts) 的 `resolveOptionalRoutingModel`、[`pi-exec.ts`](src/lib/agents/sandbox-runtime/pi-exec.ts) 的 `resolveTurnRoutingModels`、[`conversation-naming.ts`](src/lib/agents/conversation-naming.ts)、[`store.ts`](src/lib/a2a/store.ts) 的 `finishTask`／`interruptTask`、[`worker.ts`](src/lib/agents/execution/worker.ts) 的 `settleWorkerExecutionFailure`。
 - **确认日期**：2026-12-07。
 
+### TP-L082：回合结束自动扫描 `outputs/` 必须按已发布内容摘要去重，提示词不得诱导双发
+
+**规则**：1）`publishTurnOutputs()` 扫描沙箱 `outputs/` 时，必须先从任务最新 `snapshot` 提取已发布 artifact 引用的 `A2ATaskFile`（不能用认领时传入的旧 `row`，也不能把 `input:...` 输入文件算进去），在列表阶段对匹配大小的候选文件校验 SHA-256，跳过内容摘要已发布过的文件，仅发布未发布部分；若已全部发布则跳过 `toolplane-outputs`，避免同一文件被二次落库和双发。2）专属电脑和通用文件提示词必须与 `outputsInstruction()` 一致，不得要求模型把文件拉进 `outputs/` 后再调用 `a2a_publish_artifact`。
+
+- **错误与原因（2026-12-08，线上 10030 任务同一图片被发布两次）**：`task-options.ts` 的专属电脑提示词要求 `pull deliverables into outputs/ before calling a2a_publish_artifact`，同时 `outputsInstruction()` 又说明 `outputs/` 文件会在回合结束自动附带；模型把文件拉到 `outputs/` 后再调用 `a2a_publish_artifact` 生成稳定 `artifactId`，回合结束时 `publishTurnOutputs()` 又无条件将同一文件再发布一次为 `toolplane-outputs`。线上自 2026-12-01 起累计 9 个任务出现同任务内相同 SHA-256 的重复 artifact。
+- **下次怎么验证**：[`a2a-sandbox-files.test.ts`](tests/unit/a2a-sandbox-files.test.ts) 验证 `listWorkspaceFiles` 仅对命中 `hashSizes` 的条目计算 SHA-256，且 `parseSandboxFileList` 拒绝未授权或非法的摘要；[`a2a-local.test.ts`](tests/integration/a2a-local.test.ts) 的 `scoped native task artifacts` 验证全已发布跳过、混合部分发布、同大小改写后仍发布、同名输入文件不误伤以及 `outputs/` 超出基础上限时的去重余量。
+- **约束层（结构）**：[`a2a-sandbox-files.mjs`](scripts/a2a-sandbox-files.mjs) 的 `listWorkspaceFiles`（`hashSizes`）、[`local-sandbox.ts`](src/lib/a2a/local-sandbox.ts) 的 `parseSandboxFileList`／`listSandboxFiles`、[`outputs.ts`](src/lib/agents/execution/outputs.ts) 的 `publishTurnOutputs`、`loadPublishedArtifactFiles`（复用 [`reply-artifacts.ts`](src/lib/agents/execution/reply-artifacts.ts) 的 `publishedFileIds`）、[`task-options.ts`](src/lib/agents/execution/task-options.ts)。
+- **确认日期**：2026-12-08（线上反馈）。
+
 ## 开发工具与验证
 
 ### TP-L003：检查暂存文件，也要使用暂存版本的项目上下文

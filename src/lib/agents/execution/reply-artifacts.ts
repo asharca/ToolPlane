@@ -44,7 +44,7 @@ type PublishedSnapshot = {
   artifacts?: { parts?: { metadata?: { toolplaneFileId?: unknown } }[] }[];
 };
 
-function publishedFileIds(snapshot: Prisma.JsonValue): string[] {
+export function publishedFileIds(snapshot: Prisma.JsonValue): string[] {
   const ids: string[] = [];
   for (const artifact of (snapshot as PublishedSnapshot | null)?.artifacts ??
     []) {
