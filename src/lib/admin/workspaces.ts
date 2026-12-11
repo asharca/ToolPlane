@@ -1,5 +1,5 @@
 import "server-only";
-import { WorkspaceStatus, type Prisma } from "@prisma/client";
+import { Prisma, WorkspaceStatus } from "@prisma/client";
 import { db } from "@/lib/db";
 import { normalizeAdminPage } from "@/lib/admin/pagination";
 import { effectiveStatuses } from "@/lib/process/supervisor";
@@ -98,25 +98,90 @@ export async function getWorkspaceDetail(id: string) {
   if (!workspace) return null;
 
   const statuses = effectiveStatuses(workspace.deployments);
-  const recentErrors = await db.logEvent.findMany({
-    where: {
-      workspaceId: id,
-      outcome: { in: ["error", "timeout"] },
-      createdAt: { gte: new Date(Date.now() - 86400_000) },
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 8,
-    select: {
-      id: true,
-      message: true,
-      eventName: true,
-      createdAt: true,
-      outcome: true,
-    },
-  });
+  const now = new Date();
+  const since24h = new Date(now.getTime() - 86_400_000);
+  const since7d = new Date(now.getTime() - 7 * 86_400_000);
+  const since30d = new Date(now.getTime() - 30 * 86_400_000);
+
+  const [
+    recentErrors,
+    usage30dRows,
+    usage7dRows,
+    log24hRows,
+    openFeedbackCount,
+  ] = await Promise.all([
+    db.logEvent.findMany({
+      where: {
+        workspaceId: id,
+        outcome: { in: ["error", "timeout"] },
+        createdAt: { gte: since24h },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 8,
+      select: {
+        id: true,
+        message: true,
+        eventName: true,
+        createdAt: true,
+        outcome: true,
+      },
+    }),
+    db.$queryRaw<
+      Array<{
+        turns: number;
+        failedTurns: number;
+        costUsd: number;
+        totalTokens: number;
+      }>
+    >(Prisma.sql`
+        SELECT
+          count(*)::int AS turns,
+          count(*) FILTER (WHERE succeeded = false)::int AS "failedTurns",
+          (COALESCE(SUM("costMicros"), 0) / 1000000.0)::float8 AS "costUsd",
+          COALESCE(SUM("inputTokens" + "outputTokens" + "cacheReadTokens" + "cacheWriteTokens"), 0)::float8 AS "totalTokens"
+        FROM "AgentUsage"
+        WHERE "workspaceId" = ${id} AND "createdAt" >= ${since30d}`),
+    db.$queryRaw<
+      Array<{ turns: number; failedTurns: number; costUsd: number }>
+    >(Prisma.sql`
+        SELECT
+          count(*)::int AS turns,
+          count(*) FILTER (WHERE succeeded = false)::int AS "failedTurns",
+          (COALESCE(SUM("costMicros"), 0) / 1000000.0)::float8 AS "costUsd"
+        FROM "AgentUsage"
+        WHERE "workspaceId" = ${id} AND "createdAt" >= ${since7d}`),
+    db.$queryRaw<
+      Array<{ total: number; errors: number; p95Ms: number }>
+    >(Prisma.sql`
+        SELECT
+          count(*)::int AS total,
+          count(*) FILTER (WHERE outcome IN ('error', 'timeout') OR level = 'error')::int AS errors,
+          coalesce(percentile_disc(0.95) WITHIN GROUP (ORDER BY "durationMs"), 0)::int AS "p95Ms"
+        FROM "LogEvent"
+        WHERE "workspaceId" = ${id} AND "createdAt" >= ${since24h}`),
+    db.feedback.count({
+      where: { workspaceId: id, status: "open" },
+    }),
+  ]);
+
+  const usage30d = usage30dRows[0] ?? {
+    turns: 0,
+    failedTurns: 0,
+    costUsd: 0,
+    totalTokens: 0,
+  };
+  const usage7d = usage7dRows[0] ?? { turns: 0, failedTurns: 0, costUsd: 0 };
+  const logs24h = log24hRows[0] ?? { total: 0, errors: 0, p95Ms: 0 };
+
   return {
     ...workspace,
     recentErrors,
+    analytics: {
+      usage30d,
+      usage7d,
+      logs24h,
+      openFeedbackCount,
+    },
     sandboxes: workspace.sandboxes.map((sandbox) => ({
       ...sandbox,
       status: statuses.get(sandbox.deploymentId) ?? "stopped",

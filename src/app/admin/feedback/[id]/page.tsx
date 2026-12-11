@@ -11,10 +11,10 @@ import {
 import { AdminFeedbackStatusForm } from "@/components/admin/AdminFeedbackStatusForm";
 import { AdminFeedbackScreenshot } from "@/components/admin/AdminFeedbackScreenshot";
 import { getAdminFeedbackDetail } from "@/lib/admin/feedback";
+import { adminHref } from "@/lib/admin/navigation";
 import { requireAdmin } from "@/lib/auth/admin";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 import type { FeedbackSource, FeedbackStatus } from "@/lib/feedback/types";
-
 export const dynamic = "force-dynamic";
 
 function sourceTone(source: FeedbackSource): AdminBadgeTone {
@@ -80,9 +80,13 @@ export default async function AdminFeedbackDetailPage({
         )
       : "—";
 
+  const selfHref = adminHref(`/admin/feedback/${id}`, {
+    returnTo: backHref,
+  });
   const metadataRows: Array<{
     label: string;
     value: string | null;
+    href?: string;
     mono?: boolean;
   }> = [
     { label: t("platformVersion"), value: item.platformVersion, mono: true },
@@ -100,12 +104,27 @@ export default async function AdminFeedbackDetailPage({
       value: item.workspaceName
         ? `${item.workspaceName}${item.workspaceSlug ? ` (${item.workspaceSlug})` : ""}`
         : item.workspaceSlug,
+      href: item.workspaceId
+        ? adminHref(`/admin/workspaces/${item.workspaceId}`, {
+            returnTo: selfHref,
+          })
+        : undefined,
     },
-    { label: t("agentLabel"), value: item.agentName ?? item.agentId },
+    {
+      label: t("agentLabel"),
+      value: item.agentName ?? item.agentId,
+      href: item.agentId
+        ? adminHref("/admin/logs", {
+            tab: "runs",
+            agentId: item.agentId,
+            workspaceId: item.workspaceId ?? undefined,
+            returnTo: selfHref,
+          })
+        : undefined,
+    },
     { label: t("submittedBy"), value: item.submittedByEmail },
     { label: t("approvedBy"), value: item.approvedByEmail },
   ];
-
   return (
     <AdminPage className="max-w-5xl">
       <AdminPageHeader
@@ -209,26 +228,51 @@ export default async function AdminFeedbackDetailPage({
                   <dd
                     className={`mt-0.5 break-words text-foreground ${row.mono ? "font-mono text-xs" : ""}`}
                   >
-                    {row.value || "—"}
+                    {row.href && row.value ? (
+                      <Link href={row.href} className="hover:underline">
+                        {row.value}
+                      </Link>
+                    ) : (
+                      row.value || "—"
+                    )}
                   </dd>
                 </div>
               ))}
             </dl>
 
-            {item.taskId ? (
+            {item.taskId || item.workspaceId || item.failureCode ? (
               <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4 text-xs">
-                <Link
-                  href={`/admin/logs/a2a/${encodeURIComponent(item.taskId)}`}
-                  className="rounded-lg border border-border px-3 py-1.5 font-medium text-foreground transition-colors hover:bg-muted"
-                >
-                  {t("viewA2aLog")}
-                </Link>
-                <Link
-                  href={`/admin/logs/runs/${encodeURIComponent(item.taskId)}`}
-                  className="rounded-lg border border-border px-3 py-1.5 font-medium text-foreground transition-colors hover:bg-muted"
-                >
-                  {t("viewRunLog")}
-                </Link>
+                {item.taskId ? (
+                  <>
+                    <Link
+                      href={`/admin/logs/a2a/${encodeURIComponent(item.taskId)}`}
+                      className="rounded-lg border border-border px-3 py-1.5 font-medium text-foreground transition-colors hover:bg-muted"
+                    >
+                      {t("viewA2aLog")}
+                    </Link>
+                    <Link
+                      href={`/admin/logs/runs/${encodeURIComponent(item.taskId)}`}
+                      className="rounded-lg border border-border px-3 py-1.5 font-medium text-foreground transition-colors hover:bg-muted"
+                    >
+                      {t("viewRunLog")}
+                    </Link>
+                  </>
+                ) : null}
+                {item.workspaceId || item.failureCode ? (
+                  <Link
+                    href={adminHref("/admin/logs", {
+                      tab: "all",
+                      outcome: "error",
+                      workspaceId: item.workspaceId ?? undefined,
+                      agentId: item.agentId ?? undefined,
+                      errorCode: item.failureCode ?? undefined,
+                      returnTo: selfHref,
+                    })}
+                    className="rounded-lg border border-border px-3 py-1.5 font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    {t("viewRelatedErrors")}
+                  </Link>
+                ) : null}
               </div>
             ) : null}
           </AdminPanel>
