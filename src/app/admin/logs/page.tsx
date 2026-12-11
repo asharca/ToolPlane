@@ -24,6 +24,7 @@ import { TabBar } from "@/components/dashboard/TabBar";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { DialogBody, DialogHeader } from "@/components/dashboard/dialog";
 import type { Prisma } from "@prisma/client";
+import { resolveUserTimeZone } from "@/lib/timezone";
 import { requireAdmin } from "@/lib/auth/admin";
 import { db } from "@/lib/db";
 import {
@@ -223,11 +224,22 @@ export default async function AdminLogsPage({
   const query = new URLSearchParams(
     Object.entries(raw) as Array<[string, string]>,
   );
-  if (protocol) query.set("domain", protocolDomain);
+  const exportQuery = new URLSearchParams(query);
   if (protocol) {
+    query.set("domain", protocolDomain);
     query.delete("cursor");
     if (raw.method) query.set("rpcMethod", raw.method);
+    exportQuery.set("domain", protocolDomain);
+    exportQuery.delete("cursor");
+    if (raw.method) exportQuery.set("rpcMethod", raw.method);
+    if (raw.tool) exportQuery.set("toolName", raw.tool);
+    if (tab === "tools") exportQuery.set("eventName", "sandbox.tool");
+    else if (tab === "internal") exportQuery.set("eventName", "mcp.internal");
+    else if (tab === "mcp")
+      exportQuery.set("eventNames", "gateway.request,mcp.rpc");
   }
+  exportQuery.set("since", filters.since.toISOString());
+  exportQuery.set("until", filters.until.toISOString());
   query.set("since", filters.since.toISOString());
   query.set("until", filters.until.toISOString());
   const listHref = `/admin/logs?${query}`;
@@ -245,8 +257,9 @@ export default async function AdminLogsPage({
   );
   const number = (value: number) => value.toLocaleString(locale);
   const rowCount = events?.rows.length ?? visibleAudits?.length ?? 0;
+  const timeZone = resolveUserTimeZone(admin);
   const windowFormat = new Intl.DateTimeFormat(locale, {
-    timeZone: "UTC",
+    timeZone,
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -304,7 +317,7 @@ export default async function AdminLogsPage({
         actions={
           <>
             <ButtonLink
-              href={`/api/v1/admin/logs/export?${query}`}
+              href={`/api/v1/admin/logs/export?${exportQuery}`}
               title={t("logsExport")}
               variant="secondary"
               size="sm"
@@ -446,7 +459,7 @@ export default async function AdminLogsPage({
             </h2>
             <span className="text-xs text-muted-foreground">
               {windowFormat.format(filters.since)} -{" "}
-              {windowFormat.format(filters.until)} UTC
+              {windowFormat.format(filters.until)}
             </span>
           </div>
           {rowCount ? (

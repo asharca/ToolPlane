@@ -37,16 +37,14 @@ export const GET = withRequestLogging(
     const audit = query.tab === "audit";
     const auditFilter = audit ? auditWhere(filters) : undefined;
     const eventFilter = audit ? undefined : await logWhere(filters);
-    const rows = audit
-      ? await db.auditEvent.count({ where: auditFilter })
-      : await db.logEvent.count({ where: eventFilter });
+    const MAX_EXPORT_ROWS = 50_000;
     await writeAudit(db, {
       actorId: user.id,
       action: "logging.exported",
       targetType: audit ? "auditEvent" : "logEvent",
       targetId: "export",
       changes: {
-        rows,
+        maxRows: MAX_EXPORT_ROWS,
         since: filters.since,
         until: filters.until,
         workspaceId: filters.workspaceId,
@@ -54,6 +52,7 @@ export const GET = withRequestLogging(
     });
     const encoder = new TextEncoder();
     let after: { createdAt: Date; id: string } | undefined;
+    let exported = 0;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -66,18 +65,25 @@ export const GET = withRequestLogging(
                 ],
               }
             : {};
+          const remaining = MAX_EXPORT_ROWS - exported;
+          if (remaining <= 0) {
+            controller.close();
+            return;
+          }
+          const take = Math.min(500, remaining);
           const page = audit
             ? await db.auditEvent.findMany({
                 where: { AND: [auditFilter ?? {}, cursor] },
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-                take: 500,
+                take,
               })
             : await db.logEvent.findMany({
                 where: { AND: [eventFilter ?? {}, cursor] },
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-                take: 500,
+                take,
               });
           if (page.length) {
+            exported += page.length;
             after = page[page.length - 1];
             controller.enqueue(
               encoder.encode(
@@ -85,7 +91,8 @@ export const GET = withRequestLogging(
               ),
             );
           }
-          if (page.length < 500) controller.close();
+          if (page.length < take || exported >= MAX_EXPORT_ROWS)
+            controller.close();
         } catch (error) {
           controller.error(error);
         }

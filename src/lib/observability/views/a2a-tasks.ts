@@ -7,12 +7,7 @@ import { fileSafeLogPayload } from "@/lib/a2a/remote-wire";
 import { writeAudit } from "../audit";
 import { getLogContext } from "../context";
 import { sanitizeLog } from "../redaction";
-import {
-  authorizeLogs,
-  getA2aMetadata,
-  getLogEvent,
-  resolveLogFilters,
-} from "../queries";
+import { authorizeLogs, getA2aMetadata, resolveLogFilters } from "../queries";
 import { resolveNames, type NameReference, type ResolvedNames } from "./names";
 import { entryRootSql } from "./task-origin";
 import type {
@@ -528,9 +523,12 @@ export async function getLedgerTaskDetail(
           message: string;
           attributes: JsonValue | null;
           eventName: string;
+          domain: string;
+          outcome: string;
+          agentId: string | null;
         }[]
       >(Prisma.sql`
-      WITH ${tables} SELECT e.id, e."createdAt", e.level, e.message, e.attributes, e."eventName"
+      WITH ${tables} SELECT e.id, e."createdAt", e.level, e.message, e.attributes, e."eventName", e.domain, e.outcome, e."agentId"
       FROM scoped_events e JOIN tasks t ON t."taskId" = e.meta->>'taskId' AND t."workspaceId" = e."workspaceId"
       WHERE t."rootTaskId" = ${task.rootTaskId} AND t."workspaceId" = ${task.workspaceId} ORDER BY e."createdAt", e.id`),
       db.$queryRaw<
@@ -578,6 +576,15 @@ export async function getLedgerTaskDetail(
   const protocol: A2ATaskDetail["protocol"] = [];
   const taskIds = new Set(treeRows.map((row) => row.taskId));
   const timeline: TimelineEntry[] = [];
+  const eventIds = events.map((event) => event.id);
+  const detailRows = eventIds.length
+    ? await db.logDetail.findMany({
+        where: { eventId: { in: eventIds } },
+        select: { eventId: true, data: true, truncated: true, expiresAt: true },
+      })
+    : [];
+  const detailByEventId = new Map(detailRows.map((row) => [row.eventId, row]));
+  const nowMs = Date.now();
   for (const event of events) {
     const metadata = getA2aMetadata(event.attributes);
     timeline.push({
@@ -589,42 +596,58 @@ export async function getLedgerTaskDetail(
       taskId: metadata?.taskId,
       eventName: event.eventName,
     });
-    const detail = await getLogEvent(logScope(scope), event.id);
-    if (!detail) continue;
-    const payload = object(
-      object(detail.detail?.data as JsonValue | undefined)?.payload,
-    );
-    const request = payload?.request ?? null;
-    const response = payload?.response ?? null;
+    const detailRow = detailByEventId.get(event.id) ?? null;
+    // Lifecycle/metadata-only events (e.g. a2a.task.started) never record protocol bodies.
+    if (!detailRow && event.eventName === "a2a.task.started") continue;
+    const workspaceReadable =
+      event.domain === "a2a" &&
+      ["a2a.request", "a2a.task.settled"].includes(event.eventName) &&
+      event.outcome !== "denied" &&
+      !!metadata &&
+      !!(event.agentId || metadata.endpointId);
+    const bodyState: A2ATaskDetail["protocol"][number]["bodyState"] = !detailRow
+      ? "unavailable"
+      : detailRow.expiresAt.getTime() <= nowMs
+        ? "expired"
+        : scope.kind === "workspace" && !workspaceReadable
+          ? "restricted"
+          : detailRow.truncated
+            ? "truncated"
+            : "available";
+    const visible = bodyState === "available" || bodyState === "truncated";
+    const payload = visible
+      ? object(object(detailRow?.data as JsonValue | undefined)?.payload)
+      : null;
+    const request = payload?.request;
+    const response = payload?.response;
     protocol.push({
       eventId: event.id,
       source: "log",
       taskId: metadata?.taskId,
-      request,
-      response,
-      bodyState: detail.detailState,
+      ...(request !== undefined ? { request } : {}),
+      ...(response !== undefined ? { response } : {}),
+      bodyState,
     });
-    if (
-      detail.detailState === "available" ||
-      detail.detailState === "truncated"
-    ) {
+    if (visible) {
       const id = metadata?.taskId ?? task.rootTaskId;
-      collectContent(
-        request,
-        id,
-        event.createdAt.toISOString(),
-        messages,
-        artifacts,
-        taskIds,
-      );
-      collectContent(
-        response,
-        id,
-        event.createdAt.toISOString(),
-        messages,
-        artifacts,
-        taskIds,
-      );
+      if (request !== undefined)
+        collectContent(
+          request,
+          id,
+          event.createdAt.toISOString(),
+          messages,
+          artifacts,
+          taskIds,
+        );
+      if (response !== undefined)
+        collectContent(
+          response,
+          id,
+          event.createdAt.toISOString(),
+          messages,
+          artifacts,
+          taskIds,
+        );
     }
   }
   // Replay ledger events once, then apply each authoritative final snapshot once.

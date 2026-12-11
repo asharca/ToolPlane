@@ -9,6 +9,7 @@ import { Input } from "@/components/motion/input";
 import { FormCheckbox } from "@/components/ui/FormCheckbox";
 import { CircleStop, Clock3, Play, Save } from "lucide-react";
 import { AdminPanel } from "@/components/admin/AdminUI";
+import { LogTimestamp } from "@/components/admin/LogUI";
 import { notify } from "@/components/dashboard/Toaster";
 import { updateLogSettings } from "@/lib/admin/log-actions";
 import type { LogSettings as SettingsValue } from "@/lib/observability/settings";
@@ -147,8 +148,18 @@ export function LogSettings({ settings }: { settings: SettingsValue }) {
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
                     <Clock3 className="size-3.5" aria-hidden="true" />
-                    {t("logsExpires")}: {item.expiresAt}
+                    {t("logsExpires")}:{" "}
+                    <LogTimestamp date={new Date(item.expiresAt)} />
                   </span>
+                  <form action={action}>
+                    <input type="hidden" name="intent" value="stop-one" />
+                    <input type="hidden" name="field" value={item.field} />
+                    <input type="hidden" name="id" value={item.id} />
+                    <Button type="submit" variant="ghost" size="sm">
+                      <CircleStop className="size-3.5" aria-hidden="true" />
+                      {t("logsStopCapture")}
+                    </Button>
+                  </form>
                 </li>
               ))}
             </ul>

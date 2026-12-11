@@ -665,6 +665,8 @@ model LogEvent {
   @@index([runId, createdAt])
   @@index([taskId, createdAt])
   @@index([channelId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([domain, eventName, createdAt])
 }
 
 model LogDetail {

@@ -421,24 +421,28 @@ export function A2ATaskDetail({ detail }: { detail: A2ATaskDetailView }) {
                 {event.eventId}
               </p>
               <BodyNotice state={event.bodyState} />
-              <div className="grid min-w-0 gap-3 xl:grid-cols-2">
-                {event.request !== undefined && (
-                  <JsonPanel
-                    title={t(
-                      event.source === "ledger" ? "ledgerRequest" : "request",
-                    )}
-                    value={event.request}
-                  />
-                )}
-                {event.response !== undefined && (
-                  <JsonPanel
-                    title={t(
-                      event.source === "ledger" ? "ledgerResponse" : "response",
-                    )}
-                    value={event.response}
-                  />
-                )}
-              </div>
+              {(event.request != null || event.response != null) && (
+                <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+                  {event.request != null && (
+                    <JsonPanel
+                      title={t(
+                        event.source === "ledger" ? "ledgerRequest" : "request",
+                      )}
+                      value={event.request}
+                    />
+                  )}
+                  {event.response != null && (
+                    <JsonPanel
+                      title={t(
+                        event.source === "ledger"
+                          ? "ledgerResponse"
+                          : "response",
+                      )}
+                      value={event.response}
+                    />
+                  )}
+                </div>
+              )}
             </section>
           ))}
         </CollapsibleContent>
