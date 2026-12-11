@@ -446,6 +446,7 @@ export function assertRuntimeProviderFormat(
   if (!agentRuntimeSupportsProviderFormat(runtime, format)) {
     throw new AgentConfigurationError(
       `${agentRuntimeDisplayName(runtime)} does not support provider format "${format}".`,
+      "AGENT_MODEL_UNAVAILABLE",
     );
   }
 }
@@ -465,6 +466,7 @@ export async function validateNativeModelSelection(
     if (model && !selected.models.includes(model))
       throw new AgentConfigurationError(
         `Unknown or unavailable model: ${model}`,
+        "AGENT_MODEL_UNAVAILABLE",
       );
   }
   return selected?.id ?? null;

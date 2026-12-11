@@ -279,6 +279,13 @@ export function AgentSettingsForm(props: Props) {
         agentRuntimeSupportsProviderFormat(runtimeKind, item.format),
       )
     : [];
+  const primaryModelUnavailable = Boolean(
+    provider &&
+      model &&
+      !compatibleProviders.some(
+        (item) => item.id === provider && item.models.includes(model),
+      ),
+  );
   const modelProviders = compatibleProviders.map((item) => ({
     ...item,
     models: item.models.filter((id) =>
@@ -650,7 +657,9 @@ export function AgentSettingsForm(props: Props) {
       await operation();
     } catch (failure) {
       const code = failure instanceof DisplayError ? failure.message : null;
-      if (
+      if (code === "AGENT_MODEL_UNAVAILABLE") {
+        reveal("general");
+      } else if (
         code === "AGENT_FALLBACK_MODELS_INVALID" ||
         code === "AGENT_ROLE_MODELS_INVALID" ||
         code === t("advisorInvalid")
@@ -662,11 +671,13 @@ export function AgentSettingsForm(props: Props) {
           ? settingsState("operationFailed")
           : t.has(`modelRouting.errors.${code}`)
             ? t(`modelRouting.errors.${code}`)
-            : r.has(`credentialErrors.${code}`)
-              ? r(`credentialErrors.${code}`)
-              : t.has(code)
-                ? t(code)
-                : code;
+            : t.has(`piPackageErrors.${code}`)
+              ? t(`piPackageErrors.${code}`)
+              : r.has(`credentialErrors.${code}`)
+                ? r(`credentialErrors.${code}`)
+                : t.has(code)
+                  ? t(code)
+                  : code;
       if (code === "AGENT_REVISION_CONFLICT") setReview(null);
       setError(text);
       notify(text, { severity: "error" });
@@ -710,8 +721,8 @@ export function AgentSettingsForm(props: Props) {
         throw new DisplayError(
           result.error === "AGENT_ADVISOR_INVALID"
             ? t("advisorInvalid")
-            : t.has(result.error)
-              ? t(result.error)
+            : result.error === "pi_package_unavailable"
+              ? t("piPackageErrors.unavailable")
               : result.error,
         );
       }
@@ -980,36 +991,46 @@ export function AgentSettingsForm(props: Props) {
                       dirty={fieldDirty.model}
                       layout="row"
                     >
-                      <ModelPicker
-                        className="flex w-72 max-w-full"
-                        providers={compatibleProviders}
-                        value={
-                          provider && model
-                            ? { providerId: provider, model }
-                            : null
-                        }
-                        onSelect={(selection) => {
-                          setProvider(selection.providerId);
-                          setModel(selection.model);
-                          changed();
-                        }}
-                        onConfigure={() =>
-                          window.location.assign(
-                            `/app/${encodeURIComponent(slug)}/providers`,
-                          )
-                        }
-                        trigger={
-                          <ModelPickerTrigger
-                            label={model || t("selectModel")}
-                            placeholder={!model}
-                            provider={
-                              providers.find((item) => item.id === provider)
-                                ?.name
-                            }
-                            aria-label={t("model")}
-                          />
-                        }
-                      />
+                      <div className="flex max-w-full flex-col items-end gap-1.5">
+                        <ModelPicker
+                          className="flex w-72 max-w-full"
+                          providers={compatibleProviders}
+                          value={
+                            provider && model && !primaryModelUnavailable
+                              ? { providerId: provider, model }
+                              : null
+                          }
+                          onSelect={(selection) => {
+                            setProvider(selection.providerId);
+                            setModel(selection.model);
+                            changed();
+                          }}
+                          onConfigure={() =>
+                            window.location.assign(
+                              `/app/${encodeURIComponent(slug)}/providers`,
+                            )
+                          }
+                          trigger={
+                            <ModelPickerTrigger
+                              label={model || t("selectModel")}
+                              placeholder={!model}
+                              provider={
+                                providers.find((item) => item.id === provider)
+                                  ?.name
+                              }
+                              aria-label={t("model")}
+                            />
+                          }
+                        />
+                        {primaryModelUnavailable ? (
+                          <p
+                            role="status"
+                            className="max-w-72 text-right text-xs text-destructive"
+                          >
+                            {t("modelRouting.errors.AGENT_MODEL_UNAVAILABLE")}
+                          </p>
+                        ) : null}
+                      </div>
                     </DialogField>
                     {selectionSupportsReasoning(providers, {
                       providerId: provider,

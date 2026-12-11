@@ -519,18 +519,23 @@ export async function createConfiguredAgent(
         "workspace",
       );
       if (cfg.model && !cfg.providerId) {
-        throw new AgentConfigurationError("A model requires a model provider.");
+        throw new AgentConfigurationError(
+          "A model requires a model provider.",
+          "AGENT_MODEL_UNAVAILABLE",
+        );
       }
       if (cfg.providerId) {
         const provider = await lockProvider(tx, workspaceId, cfg.providerId);
         if (!provider)
           throw new AgentConfigurationError(
             `Unknown model provider: ${cfg.providerId}`,
+            "AGENT_MODEL_UNAVAILABLE",
           );
         assertRuntimeProviderFormat(runtime, provider.format);
         if (cfg.model && !provider.models.includes(cfg.model)) {
           throw new AgentConfigurationError(
             `Unknown or unavailable model: ${cfg.model}`,
+            "AGENT_MODEL_UNAVAILABLE",
           );
         }
       }

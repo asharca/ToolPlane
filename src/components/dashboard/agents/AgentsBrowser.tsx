@@ -606,9 +606,13 @@ export function AgentsBrowser({
               {createState.error === AGENT_QUOTA_EXCEEDED
                 ? t(AGENT_QUOTA_EXCEEDED)
                 : t("createFailed", {
-                    reason: t.has(createState.error)
-                      ? t(createState.error)
-                      : createState.error,
+                    reason: t.has(`modelRouting.errors.${createState.error}`)
+                      ? t(`modelRouting.errors.${createState.error}`)
+                      : t.has(`piPackageErrors.${createState.error}`)
+                        ? t(`piPackageErrors.${createState.error}`)
+                        : t.has(createState.error)
+                          ? t(createState.error)
+                          : createState.error,
                   })}
             </p>
           ) : null}
