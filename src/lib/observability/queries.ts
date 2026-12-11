@@ -508,3 +508,51 @@ export async function getErrorGroups(
     FROM "LogEvent" WHERE ${logSqlWhere(filters)} AND outcome IN ('error', 'timeout')
     GROUP BY "errorType", "errorCode", "eventName", outcome ORDER BY count DESC LIMIT 20`);
 }
+
+export type LogHistogramBucket = {
+  start: string;
+  end: string;
+  total: number;
+  errors: number;
+};
+
+export async function getLogHistogram(
+  scope: LogScope,
+  input: Record<string, unknown>,
+  bucketCount = 24,
+): Promise<LogHistogramBucket[]> {
+  await authorizeLogs(scope);
+  const filters = resolveLogFilters(input);
+  if ("workspaceId" in scope) filters.workspaceId = scope.workspaceId;
+  const count = Math.min(48, Math.max(6, Math.floor(bucketCount)));
+  const startMs = filters.since.getTime();
+  const endMs = filters.until.getTime();
+  const spanMs = Math.max(count * 1_000, endMs - startMs);
+  const bucketMs = spanMs / count;
+
+  const rows = await db.$queryRaw<
+    Array<{ idx: number; total: number; errors: number }>
+  >(Prisma.sql`
+    SELECT
+      LEAST(${count - 1}, GREATEST(0, floor((extract(epoch FROM ("createdAt" - ${filters.since})) * 1000.0) / ${bucketMs})::int)) AS idx,
+      count(*)::int AS total,
+      count(*) FILTER (WHERE outcome IN ('error', 'timeout') OR level = 'error')::int AS errors
+    FROM "LogEvent"
+    WHERE ${logSqlWhere(filters)}
+    GROUP BY 1
+    ORDER BY 1 ASC`);
+
+  const byIdx = new Map(rows.map((row) => [row.idx, row]));
+  return Array.from({ length: count }, (_, idx) => {
+    const bStart = Math.round(startMs + idx * bucketMs);
+    const bEnd =
+      idx === count - 1 ? endMs : Math.round(startMs + (idx + 1) * bucketMs);
+    const hit = byIdx.get(idx);
+    return {
+      start: new Date(bStart).toISOString(),
+      end: new Date(bEnd).toISOString(),
+      total: hit?.total ?? 0,
+      errors: hit?.errors ?? 0,
+    };
+  });
+}
