@@ -11,9 +11,6 @@ import { redirect } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import {
   ArrowDown,
-  ArrowUpRight,
-  Bot,
-  ChevronDown,
   ChevronRight,
   CircleAlert,
   Clock3,
@@ -21,10 +18,9 @@ import {
   Gauge,
   RefreshCw,
   ScrollText,
-  Server,
-  ShieldCheck,
 } from "lucide-react";
 import { DashboardTable } from "@/components/dashboard/DashboardUI";
+import { TabBar } from "@/components/dashboard/TabBar";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { DialogBody, DialogHeader } from "@/components/dashboard/dialog";
 import type { Prisma } from "@prisma/client";
@@ -33,10 +29,10 @@ import { db } from "@/lib/db";
 import {
   AdminBadge,
   AdminEmptyState,
-  AdminMetric,
   AdminPage,
   AdminPageHeader,
 } from "@/components/admin/AdminUI";
+import { AdminErrorGroups } from "@/components/admin/AdminErrorGroups";
 import { AdminHistogram } from "@/components/admin/AdminHistogram";
 import { LogFilters } from "@/components/admin/LogFilters";
 import { LogOutcomeBadge, LogTimestamp } from "@/components/admin/LogUI";
@@ -60,15 +56,14 @@ import { LogExplorer } from "@/components/observability/LogExplorer";
 export const dynamic = "force-dynamic";
 
 const tabs = [
-  { value: "all", icon: ScrollText },
-  { value: "runs", icon: Bot },
-  { value: "mcp", icon: Server },
-  { value: "tools", icon: Bot },
-  { value: "internal", icon: Server },
-  { value: "a2a", icon: Bot },
-  { value: "audit", icon: ShieldCheck },
+  { value: "all" },
+  { value: "runs" },
+  { value: "mcp" },
+  { value: "tools" },
+  { value: "internal" },
+  { value: "a2a" },
+  { value: "audit" },
 ] as const;
-
 export default async function AdminLogsPage({
   searchParams,
 }: {
@@ -162,8 +157,8 @@ export default async function AdminLogsPage({
             take: 51,
           })
         : null,
-      tab !== "audit" ? getErrorGroups(scope, filters) : [],
-      tab !== "audit" ? aggregateLogs(filters) : null,
+      tab === "all" ? getErrorGroups(scope, filters) : [],
+      tab === "all" ? aggregateLogs(filters) : null,
       tab === "all" ? getLogHistogram(scope, filters, 32) : [],
       tab === "audit" ? db.auditEvent.count({ where: auditFilter }) : 0,
     ]);
@@ -259,24 +254,62 @@ export default async function AdminLogsPage({
     hourCycle: "h23",
   });
 
+  const tabQuery: Record<string, string | undefined> = {};
+  for (const key of [
+    "q",
+    "workspaceId",
+    "actorId",
+    "requestId",
+    "traceId",
+    "since",
+    "until",
+  ]) {
+    if (raw[key]) tabQuery[key] = raw[key];
+  }
+
+  const errorGroupItems = groups.map((group) => {
+    const groupQuery = new URLSearchParams(query);
+    groupQuery.set("tab", "all");
+    for (const key of ["cursor", "errorType", "errorCode"])
+      groupQuery.delete(key);
+    groupQuery.set("eventName", group.eventName);
+    groupQuery.set("outcome", group.outcome);
+    if (group.errorType) groupQuery.set("errorType", group.errorType);
+    if (group.errorCode) groupQuery.set("errorCode", group.errorCode);
+    return {
+      key: JSON.stringify([
+        group.eventName,
+        group.outcome,
+        group.errorType,
+        group.errorCode,
+      ]),
+      title: `${group.errorType ?? group.eventName}${group.errorCode ? ` / ${group.errorCode}` : ""}`,
+      eventName: group.eventName,
+      lastIso: group.last.toISOString(),
+      firstIso: group.first.toISOString(),
+      workspaces: group.workspaces,
+      count: group.count,
+      href: `/admin/logs?${groupQuery}`,
+    };
+  });
+
   return (
-    <AdminPage>
+    <AdminPage className="space-y-4">
       <AdminPageHeader
         title={t("logsTitle")}
         backHref={
           raw.returnTo ? adminReturnHref(raw.returnTo, "/admin") : undefined
         }
         backLabel={common("back")}
-        meta={<AdminBadge>{t(`logsTab_${tab}`)}</AdminBadge>}
         actions={
           <>
             <ButtonLink
               href={`/api/v1/admin/logs/export?${query}`}
               title={t("logsExport")}
               variant="secondary"
-              size="md"
+              size="sm"
             >
-              <Download className="size-4" aria-hidden="true" />
+              <Download className="size-3.5" aria-hidden="true" />
               {t("logsExportShort")}
             </ButtonLink>
             <ButtonLink
@@ -285,40 +318,24 @@ export default async function AdminLogsPage({
               title={t("logsRefresh")}
               variant="secondary"
               size="icon"
+              className="size-8"
             >
-              <RefreshCw className="size-4" aria-hidden="true" />
+              <RefreshCw className="size-3.5" aria-hidden="true" />
             </ButtonLink>
           </>
         }
       />
 
-      <nav aria-label={t("logsViews")} className="flex flex-wrap gap-1">
-        {tabs.map(({ value, icon: Icon }) => {
-          const tabQuery = new URLSearchParams({ tab: value });
-          for (const key of [
-            "q",
-            "workspaceId",
-            "actorId",
-            "requestId",
-            "traceId",
-            "since",
-            "until",
-          ]) {
-            if (raw[key]) tabQuery.set(key, raw[key]);
-          }
-          return (
-            <ButtonLink
-              key={value}
-              href={`/admin/logs?${tabQuery}`}
-              variant={tab === value ? "primary" : "ghost"}
-              aria-current={tab === value ? "page" : undefined}
-            >
-              <Icon className="hidden size-4 sm:block" aria-hidden="true" />
-              {t(`logsTab_${value}`)}
-            </ButtonLink>
-          );
-        })}
-      </nav>
+      <TabBar
+        ariaLabel={t("logsViews")}
+        basePath="/admin/logs"
+        current={tab}
+        query={tabQuery}
+        tabs={tabs.map(({ value }) => ({
+          key: value,
+          label: t(`logsTab_${value}`),
+        }))}
+      />
 
       {!protocol && (
         <LogFilters
@@ -329,133 +346,83 @@ export default async function AdminLogsPage({
         />
       )}
 
-      {stats ? (
+      {tab === "all" && stats ? (
         <section
           aria-label={t("logsSummary")}
-          className="grid grid-cols-2 gap-px border-y border-border bg-border xl:grid-cols-4"
+          className="rounded-xl border border-border bg-card/30"
         >
-          <AdminMetric
-            icon={ScrollText}
-            label={t("logsTotal")}
-            value={number(stats.total)}
-            note={t("logsFilteredWindow")}
-          />
-          <AdminMetric
-            icon={CircleAlert}
-            label={t("logsFailures")}
-            value={number(stats.errors)}
-            valueClassName={stats.errors ? "text-destructive" : undefined}
-            note={t("logsFailureTypes")}
-          />
-          <AdminMetric
-            icon={Gauge}
-            label={t("logsErrorRate")}
-            value={
-              stats.total
-                ? `${((stats.errors / stats.total) * 100).toFixed(1)}%`
-                : "-"
-            }
-            note={t("logsFilteredWindow")}
-          />
-          <AdminMetric
-            icon={Clock3}
-            label={t("p95Latency")}
-            value={stats.total ? `${number(stats.p95Ms)} ms` : "-"}
-            note={t("logsAverage", { value: number(stats.avgMs) })}
-          />
+          <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <ScrollText className="size-3.5 shrink-0" aria-hidden="true" />
+                {t("logsTotal")}
+              </span>
+              <strong className="text-sm font-semibold tabular-nums">
+                {number(stats.total)}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+                {t("logsFailures")}
+              </span>
+              <strong
+                className={`text-sm font-semibold tabular-nums ${stats.errors ? "text-destructive" : ""}`}
+              >
+                {number(stats.errors)}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Gauge className="size-3.5 shrink-0" aria-hidden="true" />
+                {t("logsErrorRate")}
+              </span>
+              <strong className="text-sm font-semibold tabular-nums">
+                {stats.total
+                  ? `${((stats.errors / stats.total) * 100).toFixed(1)}%`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <span
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                title={t("logsAverage", { value: number(stats.avgMs) })}
+              >
+                <Clock3 className="size-3.5 shrink-0" aria-hidden="true" />
+                {t("p95Latency")}
+              </span>
+              <strong className="text-sm font-semibold tabular-nums">
+                {stats.total ? `${number(stats.p95Ms)} ms` : "—"}
+              </strong>
+            </div>
+          </div>
+          {histogram.length > 0 ? (
+            <div className="border-t border-border px-4 py-3">
+              <AdminHistogram
+                ariaLabel={t("analyticsLogHistogram")}
+                heightClass="h-16"
+                buckets={histogram.map((bucket) => {
+                  const bucketQuery = new URLSearchParams(query);
+                  bucketQuery.delete("cursor");
+                  bucketQuery.set("since", bucket.start);
+                  bucketQuery.set("until", bucket.end);
+                  return {
+                    start: bucket.start,
+                    end: bucket.end,
+                    value: bucket.total,
+                    errorValue: bucket.errors,
+                    href: `/admin/logs?${bucketQuery}`,
+                  };
+                })}
+              />
+            </div>
+          ) : null}
         </section>
       ) : null}
 
-      {tab === "all" && histogram.length > 0 ? (
-        <div className="border-b border-border pb-4">
-          <AdminHistogram
-            ariaLabel={t("analyticsLogHistogram")}
-            heightClass="h-20"
-            buckets={histogram.map((bucket) => {
-              const bucketQuery = new URLSearchParams(query);
-              bucketQuery.delete("cursor");
-              bucketQuery.set("since", bucket.start);
-              bucketQuery.set("until", bucket.end);
-              return {
-                start: bucket.start,
-                end: bucket.end,
-                value: bucket.total,
-                errorValue: bucket.errors,
-                href: `/admin/logs?${bucketQuery}`,
-              };
-            })}
-          />
-        </div>
+      {tab === "all" && errorGroupItems.length > 0 ? (
+        <AdminErrorGroups groups={errorGroupItems} />
       ) : null}
-
-      {groups.length ? (
-        <details
-          open
-          className="group border-l-2 border-destructive/60 bg-destructive/5 px-4"
-        >
-          <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
-            <CircleAlert
-              className="size-4 shrink-0 text-destructive"
-              aria-hidden="true"
-            />
-            <span className="font-medium">{t("logsErrors")}</span>
-            <AdminBadge tone="danger">{groups.length}</AdminBadge>
-            <ChevronDown
-              className="ml-auto size-4 text-muted-foreground transition-transform group-open:rotate-180"
-              aria-hidden="true"
-            />
-          </summary>
-          <div className="divide-y divide-border pb-2">
-            {groups.map((group) => {
-              const groupQuery = new URLSearchParams(query);
-              groupQuery.set("tab", "all");
-              for (const key of ["cursor", "errorType", "errorCode"])
-                groupQuery.delete(key);
-              groupQuery.set("eventName", group.eventName);
-              groupQuery.set("outcome", group.outcome);
-              if (group.errorType) groupQuery.set("errorType", group.errorType);
-              if (group.errorCode) groupQuery.set("errorCode", group.errorCode);
-              return (
-                <Link
-                  key={JSON.stringify([
-                    group.eventName,
-                    group.outcome,
-                    group.errorType,
-                    group.errorCode,
-                  ])}
-                  href={`/admin/logs?${groupQuery}`}
-                  className="flex flex-wrap items-center gap-3 py-3 text-xs hover:text-destructive"
-                >
-                  <span className="min-w-0 flex-1 basis-48">
-                    <span className="block break-all font-mono font-medium">
-                      {group.errorType ?? group.eventName}
-                      {group.errorCode ? ` / ${group.errorCode}` : ""}
-                    </span>
-                    <span className="mt-1 block break-all text-muted-foreground">
-                      {group.eventName}
-                    </span>
-                  </span>
-                  <span className="text-muted-foreground">
-                    {t("logsHealthLast")}{" "}
-                    <LogTimestamp date={group.last} compact />
-                  </span>
-                  <span
-                    className="text-muted-foreground"
-                    title={`${group.first.toISOString()} / ${group.last.toISOString()}`}
-                  >
-                    {t("logsAffectedWorkspaces", { count: group.workspaces })}
-                  </span>
-                  <AdminBadge tone="danger">
-                    {t("logsOccurrences", { count: group.count })}
-                  </AdminBadge>
-                  <ArrowUpRight className="size-4" aria-hidden="true" />
-                </Link>
-              );
-            })}
-          </div>
-        </details>
-      ) : null}
-
       {protocol ? (
         <LogExplorer
           key={`${raw.workspaceId ?? "all"}:${tab}`}
@@ -487,6 +454,8 @@ export default async function AdminLogsPage({
               ariaLabel={t("logsEvents")}
               minWidth="52rem"
               className="rounded-xl"
+              selectable={false}
+              adjustableColumns={false}
               headers={[
                 { label: t("logsTime"), width: "9rem" },
                 { label: t(tab === "audit" ? "logsResult" : "logsOperation") },
@@ -527,7 +496,7 @@ export default async function AdminLogsPage({
                       <div key="operation" className="min-w-0 max-w-sm">
                         <Link
                           href={detailHref(row.id)}
-                          className="block truncate font-medium hover:underline"
+                          className="block truncate font-medium text-foreground hover:text-primary hover:underline"
                         >
                           {row.rpcMethod ??
                             row.toolName ??
@@ -535,60 +504,79 @@ export default async function AdminLogsPage({
                               ? `${row.method ?? ""} ${row.path}`.trim()
                               : row.eventName)}
                         </Link>
-                        <span className="mt-1 block text-xs text-muted-foreground">
-                          {t.has(`logDomains.${row.domain}`)
-                            ? t(`logDomains.${row.domain}`)
-                            : row.domain}
-                          {a2a
-                            ? ` · ${t(`logsDirections.${a2a.direction}`)}`
-                            : ""}
-                        </span>
-                        {row.requestId ? (
-                          <div className="mt-1 flex items-center gap-2">
-                            <span className="font-mono text-xs">
-                              {row.requestId.slice(0, 12)}
-                            </span>
-                            <CopyButton
-                              text={row.requestId}
-                              label={t("logFields.requestId")}
-                              iconOnly
-                            />
-                          </div>
-                        ) : null}
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <span>
+                            {t.has(`logDomains.${row.domain}`)
+                              ? t(`logDomains.${row.domain}`)
+                              : row.domain}
+                            {a2a
+                              ? ` · ${t(`logsDirections.${a2a.direction}`)}`
+                              : ""}
+                          </span>
+                          {row.requestId ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">
+                                {row.requestId.slice(0, 8)}
+                              </span>
+                              <CopyButton
+                                text={row.requestId}
+                                label={t("logFields.requestId")}
+                                iconOnly
+                              />
+                            </>
+                          ) : null}
+                        </div>
                       </div>,
                       <div
                         key="caller-target"
-                        className="min-w-0 max-w-60 space-y-1 text-xs"
+                        className="min-w-0 max-w-60 text-xs"
                       >
-                        <span className="block truncate">{caller}</span>
-                        <span className="block truncate font-mono text-muted-foreground">
-                          {target ?? t("logsNoTarget")}
+                        <span className="block truncate text-foreground">
+                          {caller}
                         </span>
-                        {row.workspaceId ? (
-                          <Link
-                            href={adminHref(
-                              `/admin/workspaces/${row.workspaceId}`,
-                              { returnTo: listHref },
-                            )}
-                            className="block truncate text-muted-foreground hover:underline"
-                          >
-                            {workspaces.get(row.workspaceId) ?? row.workspaceId}
-                          </Link>
+                        <span className="mt-0.5 flex items-center gap-1.5 truncate text-muted-foreground">
+                          {row.workspaceId ? (
+                            <Link
+                              href={adminHref(
+                                `/admin/workspaces/${row.workspaceId}`,
+                                { returnTo: listHref },
+                              )}
+                              className="truncate hover:text-foreground hover:underline"
+                            >
+                              {workspaces.get(row.workspaceId) ??
+                                row.workspaceId}
+                            </Link>
+                          ) : null}
+                          {row.workspaceId && target ? (
+                            <span aria-hidden="true">·</span>
+                          ) : null}
+                          {target ? (
+                            <span className="truncate font-mono">{target}</span>
+                          ) : null}
+                        </span>
+                      </div>,
+                      <div
+                        key="outcome"
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <LogOutcomeBadge outcome={row.outcome} />
+                        {row.httpStatus !== null &&
+                        row.httpStatus !== undefined ? (
+                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                            {row.httpStatus}
+                          </span>
                         ) : null}
                       </div>,
-                      <div key="outcome">
-                        <LogOutcomeBadge outcome={row.outcome} />
-                        <span className="mt-1 block font-mono text-xs text-muted-foreground">
-                          {row.httpStatus !== null &&
-                          row.httpStatus !== undefined
-                            ? `HTTP ${row.httpStatus}`
-                            : t("logsNoHttp")}
-                        </span>
-                      </div>,
-                      row.durationMs == null
-                        ? "—"
-                        : `${number(row.durationMs)} ms`,
-                      <div key="detail" className="flex items-center gap-2">
+                      <span key="duration" className="tabular-nums">
+                        {row.durationMs == null
+                          ? "—"
+                          : `${number(row.durationMs)} ms`}
+                      </span>,
+                      <div
+                        key="detail"
+                        className="flex items-center justify-end gap-1.5"
+                      >
                         {row.detailState !== "unavailable" && (
                           <AdminBadge>
                             {t(`logsDetailStates.${row.detailState}`)}
@@ -599,6 +587,7 @@ export default async function AdminLogsPage({
                           aria-label={t("logsDetails")}
                           variant="ghost"
                           size="icon"
+                          className="size-7"
                         >
                           <ChevronRight className="size-4" aria-hidden="true" />
                         </ButtonLink>

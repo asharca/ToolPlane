@@ -34,6 +34,7 @@ export function A2ATaskTable({
   return (
     <DashboardTable
       minWidth="48rem"
+      selectable={false}
       adjustableColumns={false}
       headers={[
         ...(showWorkspace ? [{ label: t("workspace") }] : []),
@@ -42,8 +43,8 @@ export function A2ATaskTable({
         { label: t("to") },
         { label: t("originRun") },
         { label: t("status") },
-        { label: t("duration") },
-        { label: t("time") },
+        { label: t("duration"), align: "right" },
+        { label: t("time"), align: "right" },
       ]}
       rows={items.map((item) => ({
         id: item.taskId,

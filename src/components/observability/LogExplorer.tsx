@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ExternalLink, X } from "lucide-react";
+import { ExternalLink, Search, SlidersHorizontal, X } from "lucide-react";
+import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button, ButtonLink } from "@/components/motion/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+} from "@/components/motion/collapsible";
 import { Drawer } from "@/components/motion/drawer";
 import { Input } from "@/components/motion/input";
 import { Loader } from "@/components/motion/loader";
@@ -63,13 +68,15 @@ export function LogExplorer({
   const t = useTranslations("console.observability.viewer");
   const common = useTranslations("common");
   const router = useRouter();
-  const formRef = useRef<HTMLFormElement>(null);
   const fieldId = useId();
   const [page, setPage] = useState<ViewPage<LogItem> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [liveAfter, setLiveAfter] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [searchValue, setSearchValue] = useState(params.q ?? "");
+  const [customRange, setCustomRange] = useState(params.range === "custom");
   const [slowChecked, setSlowChecked] = useState(params.slow === "true");
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectDetail, setInspectDetail] = useState<LogDetail | null>(null);
@@ -120,8 +127,9 @@ export function LogExplorer({
 
   useEffect(() => {
     setSlowChecked(params.slow === "true");
-  }, [params.slow]);
-
+    setSearchValue(params.q ?? "");
+    setCustomRange(params.range === "custom");
+  }, [params.slow, params.q, params.range]);
   useEffect(() => {
     if (!inspectId) {
       setInspectDetail(null);
@@ -147,6 +155,25 @@ export function LogExplorer({
     return () => controller.abort();
   }, [apiBase, inspectId, path, t]);
 
+  function navigateWithUpdates(updates: Record<string, string | undefined>) {
+    const nextParams = new URLSearchParams();
+    nextParams.set("tab", tab);
+    for (const key of keys) {
+      const val = params[key];
+      if (val) nextParams.set(key, val);
+    }
+    if (admin && params.workspaceId)
+      nextParams.set("workspaceId", params.workspaceId);
+    if (deploymentId) nextParams.set("deploymentId", deploymentId);
+    for (const [key, val] of Object.entries(updates)) {
+      const trimmed = val?.trim() ?? "";
+      if (trimmed) nextParams.set(key, trimmed);
+      else nextParams.delete(key);
+    }
+    nextParams.delete("cursor");
+    router.replace(`${base}?${nextParams.toString()}`, { scroll: false });
+  }
+
   function applyFormFilters(form: HTMLFormElement | null) {
     if (!form) return;
     const data = new FormData(form);
@@ -155,9 +182,12 @@ export function LogExplorer({
       const str = String(val).trim();
       if (str) nextParams.set(key, str);
     }
+    if (nextParams.get("range") && nextParams.get("range") !== "custom") {
+      nextParams.delete("since");
+      nextParams.delete("until");
+    }
     router.replace(`${base}?${nextParams.toString()}`, { scroll: false });
   }
-
   useEffect(() => {
     void retry;
     const controller = new AbortController();
@@ -213,32 +243,131 @@ export function LogExplorer({
   const inspectFullHref = inspectId
     ? `${base}/${detailSubpath}/${encodeURIComponent(inspectId)}?returnTo=${encodeURIComponent(returnToHref)}`
     : null;
+  const secondaryChips: Array<{ key: string; label: string; value: string }> =
+    [];
+  if (kind === "mcp") {
+    if (!deploymentId && params.deploymentId) {
+      const name =
+        deployments.find((d) => d.id === params.deploymentId)?.name ??
+        params.deploymentId;
+      secondaryChips.push({
+        key: "deploymentId",
+        label: t("server"),
+        value: name,
+      });
+    }
+    if (params.tool)
+      secondaryChips.push({
+        key: "tool",
+        label: t("tool"),
+        value: params.tool,
+      });
+    if (params.method)
+      secondaryChips.push({
+        key: "method",
+        label: t("method"),
+        value: params.method,
+      });
+    if (params.callerKind)
+      secondaryChips.push({
+        key: "callerKind",
+        label: t("caller"),
+        value: t(`parties.${params.callerKind}`),
+      });
+    if (params.slow === "true")
+      secondaryChips.push({
+        key: "slow",
+        label: t("slow"),
+        value: `≥ ${params.slowMs ?? "2000"} ms`,
+      });
+  } else {
+    if (params.agentId) {
+      const name =
+        agents.find((a) => a.id === params.agentId)?.name ?? params.agentId;
+      secondaryChips.push({
+        key: "agentId",
+        label: t("agent"),
+        value: name,
+      });
+    }
+    if (kind === "runs" && params.entryKind)
+      secondaryChips.push({
+        key: "entryKind",
+        label: t("entryKind"),
+        value: t(`entryKinds.${params.entryKind}`),
+      });
+    if (kind === "a2a" && params.direction)
+      secondaryChips.push({
+        key: "direction",
+        label: t("direction"),
+        value: t(`directions.${params.direction}`),
+      });
+  }
+  const secondaryCount = secondaryChips.length;
+  const hasAnyFilter = Boolean(
+    params.q ||
+      (params.range && params.range !== "24h") ||
+      (admin && params.workspaceId) ||
+      (kind === "mcp" ? params.outcome : params.state) ||
+      secondaryCount > 0,
+  );
+  const resetHref = `${base}?tab=${tab}${deploymentId ? `&deploymentId=${encodeURIComponent(deploymentId)}` : ""}`;
+
   return (
-    <div className="min-w-0 space-y-4">
+    <div className="min-w-0 space-y-3">
       <form
-        ref={formRef}
         key={filterString}
         action={base}
         method="get"
         onSubmit={(event) => {
           event.preventDefault();
           applyFormFilters(event.currentTarget);
+          setMoreOpen(false);
         }}
-        className="flex flex-wrap items-end gap-3"
+        className="space-y-2.5"
       >
         <input type="hidden" name="tab" value={tab} />
-        <TimeRangePicker key={filterString} filter={filter} />
-        {admin && (
-          <div className="grid gap-1 text-xs text-muted-foreground">
-            <label htmlFor={`${fieldId}-workspace`}>{t("workspace")}</label>
+        {deploymentId ? (
+          <input type="hidden" name="deploymentId" value={deploymentId} />
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id={`${fieldId}-q`}
+            name="q"
+            type="search"
+            value={searchValue}
+            onChange={setSearchValue}
+            maxLength={200}
+            aria-label={t("search")}
+            placeholder={t("searchPlaceholder")}
+            leftIcon={<Search aria-hidden="true" />}
+            className="min-w-0 flex-1 basis-56 sm:max-w-xs"
+          />
+          <TimeRangePicker
+            key={filterString}
+            filter={filter}
+            compact
+            onRangeChange={(next) => {
+              if (next === "custom") {
+                setCustomRange(true);
+              } else {
+                setCustomRange(false);
+                navigateWithUpdates({ range: next, since: "", until: "" });
+              }
+            }}
+          />
+          {admin && (
             <FormSelect
               id={`${fieldId}-workspace`}
               name="workspaceId"
               label={t("workspace")}
-              defaultValue={params.workspaceId ?? ""}
-              className="w-44"
+              value={params.workspaceId ?? ""}
+              onValueChange={(value) =>
+                navigateWithUpdates({ workspaceId: value })
+              }
+              className="w-40"
               options={[
-                { value: "", label: t("all") },
+                { value: "", label: `${t("workspace")}: ${t("all")}` },
                 ...workspaces.map((item) => ({
                   value: item.id,
                   label: item.name,
@@ -249,252 +378,302 @@ export function LogExplorer({
                   : []),
               ]}
             />
-          </div>
-        )}
-        <label
-          htmlFor={`${fieldId}-q`}
-          className="grid gap-1 text-xs text-muted-foreground"
-        >
-          {t("search")}
-          <Input
-            id={`${fieldId}-q`}
-            name="q"
-            defaultValue={params.q}
-            maxLength={200}
-            placeholder={t("searchPlaceholder")}
-            className="w-full sm:w-56"
-          />
-        </label>
-        {kind === "mcp" ? (
-          <>
-            {deploymentId ? (
-              <input type="hidden" name="deploymentId" value={deploymentId} />
-            ) : (
-              <div className="grid gap-1 text-xs text-muted-foreground">
-                <label htmlFor={`${fieldId}-deployment`}>{t("server")}</label>
-                <FormSelect
-                  id={`${fieldId}-deployment`}
-                  name="deploymentId"
-                  label={t("server")}
-                  defaultValue={params.deploymentId ?? ""}
-                  className="w-44"
-                  options={[
-                    { value: "", label: t("all") },
-                    ...deployments.map((item) => ({
-                      value: item.id,
-                      label: item.name,
-                    })),
-                    ...(params.deploymentId &&
-                    !deployments.some((item) => item.id === params.deploymentId)
-                      ? [
-                          {
-                            value: params.deploymentId,
-                            label: params.deploymentId,
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
-              </div>
-            )}
-            <label
-              htmlFor={`${fieldId}-tool`}
-              className="grid gap-1 text-xs text-muted-foreground"
-            >
-              {t("tool")}
-              <Input
-                id={`${fieldId}-tool`}
-                name="tool"
-                defaultValue={params.tool}
-                className="w-40"
-              />
-            </label>
-            <label
-              htmlFor={`${fieldId}-method`}
-              className="grid gap-1 text-xs text-muted-foreground"
-            >
-              {t("method")}
-              <Input
-                id={`${fieldId}-method`}
-                name="method"
-                defaultValue={params.method}
-                className="w-40"
-              />
-            </label>
-            <div className="grid gap-1 text-xs text-muted-foreground">
-              <label htmlFor={`${fieldId}-caller`}>{t("caller")}</label>
-              <FormSelect
-                id={`${fieldId}-caller`}
-                name="callerKind"
-                label={t("caller")}
-                defaultValue={params.callerKind ?? ""}
-                className="w-36"
-                options={[
-                  { value: "", label: t("all") },
-                  ...["user", "agent", "token"].map((value) => ({
-                    value,
-                    label: t(`parties.${value}`),
-                  })),
-                ]}
-              />
-            </div>
-            <div className="grid gap-1 text-xs text-muted-foreground">
-              <label htmlFor={`${fieldId}-outcome`}>{t("status")}</label>
-              <FormSelect
-                id={`${fieldId}-outcome`}
-                name="outcome"
-                label={t("status")}
-                defaultValue={params.outcome ?? ""}
-                className="w-36"
-                options={[
-                  { value: "", label: t("all") },
-                  ...["success", "error"].map((value) => ({
-                    value,
-                    label: t(`states.${value}`),
-                  })),
-                ]}
-              />
-            </div>
-            <div className="flex h-10 items-center pb-0.5">
-              <FormCheckbox
-                name="slow"
-                value="true"
-                checked={slowChecked}
-                onCheckedChange={(checked) => {
-                  setSlowChecked(checked);
-                  window.setTimeout(() => applyFormFilters(formRef.current), 0);
-                }}
-                label={t("slow")}
-              />
-            </div>
-            {slowChecked ? (
-              <label
-                htmlFor={`${fieldId}-slow-ms`}
-                className="grid gap-1 text-xs text-muted-foreground"
-              >
-                {t("slowThreshold")}
-                <Input
-                  id={`${fieldId}-slow-ms`}
-                  type="number"
-                  name="slowMs"
-                  min={1}
-                  defaultValue={params.slowMs ?? "2000"}
-                  className="w-24"
-                />
-              </label>
+          )}
+          {kind === "mcp" ? (
+            <FormSelect
+              id={`${fieldId}-outcome`}
+              name="outcome"
+              label={t("status")}
+              value={params.outcome ?? ""}
+              onValueChange={(value) => navigateWithUpdates({ outcome: value })}
+              className="w-32"
+              options={[
+                { value: "", label: `${t("status")}: ${t("all")}` },
+                ...["success", "error"].map((value) => ({
+                  value,
+                  label: t(`states.${value}`),
+                })),
+              ]}
+            />
+          ) : (
+            <FormSelect
+              id={`${fieldId}-state`}
+              name="state"
+              label={t("status")}
+              value={params.state ?? ""}
+              onValueChange={(value) => navigateWithUpdates({ state: value })}
+              className="w-36"
+              options={[
+                { value: "", label: `${t("status")}: ${t("all")}` },
+                ...[
+                  "submitted",
+                  "working",
+                  "input-required",
+                  "auth-required",
+                  "completed",
+                  "failed",
+                  "canceled",
+                  "rejected",
+                  "unknown",
+                ].map((value) => ({
+                  value,
+                  label: t(`states.${value}`),
+                })),
+              ]}
+            />
+          )}
+          <Button
+            type="button"
+            variant={moreOpen || secondaryCount > 0 ? "secondary" : "ghost"}
+            size="sm"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((open) => !open)}
+            className="gap-1.5"
+          >
+            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+            {t("moreFilters")}
+            {secondaryCount > 0 ? (
+              <AnimatedBadge status="info" size="sm">
+                {secondaryCount}
+              </AnimatedBadge>
             ) : null}
-          </>
-        ) : (
-          <>
-            <div className="grid gap-1 text-xs text-muted-foreground">
-              <label htmlFor={`${fieldId}-agent`}>{t("agent")}</label>
-              <FormSelect
-                id={`${fieldId}-agent`}
-                name="agentId"
-                label={t("agent")}
-                defaultValue={params.agentId ?? ""}
-                className="w-44"
-                options={[
-                  { value: "", label: t("all") },
-                  ...agents.map((item) => ({
-                    value: item.id,
-                    label: item.name,
-                  })),
-                  ...(params.agentId &&
-                  !agents.some((item) => item.id === params.agentId)
-                    ? [{ value: params.agentId, label: params.agentId }]
-                    : []),
-                ]}
+          </Button>
+          {customRange ? (
+            <Button type="submit" variant="secondary" size="sm">
+              {t("apply")}
+            </Button>
+          ) : null}
+          {hasAnyFilter ? (
+            <ButtonLink
+              href={resetHref}
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+              {t("reset")}
+            </ButtonLink>
+          ) : null}
+          <div className="ml-auto flex items-center gap-2">
+            {page && !params.cursor && (
+              <LiveToggle<LogItem>
+                key={streamUrl}
+                url={streamUrl}
+                onItems={mergeItems}
               />
-            </div>
-            {kind === "runs" ? (
-              <div className="grid gap-1 text-xs text-muted-foreground">
-                <label htmlFor={`${fieldId}-entry-kind`}>
-                  {t("entryKind")}
-                </label>
-                <FormSelect
-                  id={`${fieldId}-entry-kind`}
-                  name="entryKind"
-                  label={t("entryKind")}
-                  defaultValue={params.entryKind ?? ""}
-                  className="w-40"
-                  options={[
-                    { value: "", label: t("all") },
-                    ...ENTRY_KINDS.map((value) => ({
-                      value,
-                      label: t(`entryKinds.${value}`),
-                    })),
-                  ]}
-                />
-              </div>
-            ) : (
-              <div className="grid gap-1 text-xs text-muted-foreground">
-                <label htmlFor={`${fieldId}-direction`}>{t("direction")}</label>
-                <FormSelect
-                  id={`${fieldId}-direction`}
-                  name="direction"
-                  label={t("direction")}
-                  defaultValue={params.direction ?? ""}
-                  className="w-36"
-                  options={[
-                    { value: "", label: t("all") },
-                    ...["inbound", "outbound", "internal"].map((value) => ({
-                      value,
-                      label: t(`directions.${value}`),
-                    })),
-                  ]}
-                />
-              </div>
             )}
-            <div className="grid gap-1 text-xs text-muted-foreground">
-              <label htmlFor={`${fieldId}-state`}>{t("status")}</label>
-              <FormSelect
-                id={`${fieldId}-state`}
-                name="state"
-                label={t("status")}
-                defaultValue={params.state ?? ""}
-                className="w-40"
-                options={[
-                  { value: "", label: t("all") },
-                  ...[
-                    "submitted",
-                    "working",
-                    "input-required",
-                    "auth-required",
-                    "completed",
-                    "failed",
-                    "canceled",
-                    "rejected",
-                    "unknown",
-                  ].map((value) => ({
-                    value,
-                    label: t(`states.${value}`),
-                  })),
-                ]}
-              />
+          </div>
+        </div>
+
+        {secondaryCount > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {secondaryChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() =>
+                  navigateWithUpdates(
+                    chip.key === "slow"
+                      ? { slow: "", slowMs: "" }
+                      : { [chip.key]: "" },
+                  )
+                }
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs transition-colors hover:bg-muted"
+              >
+                <span className="text-muted-foreground">{chip.label}:</span>
+                <span className="max-w-40 truncate font-mono text-foreground">
+                  {chip.value}
+                </span>
+                <X
+                  className="size-3 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <Collapsible open={moreOpen} onOpenChange={setMoreOpen}>
+          <CollapsibleContent>
+            <div className="rounded-xl border border-border bg-card/50 p-3.5">
+              <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {kind === "mcp" ? (
+                  <>
+                    {!deploymentId ? (
+                      <div className="grid gap-1 text-xs text-muted-foreground">
+                        <label htmlFor={`${fieldId}-deployment`}>
+                          {t("server")}
+                        </label>
+                        <FormSelect
+                          id={`${fieldId}-deployment`}
+                          name="deploymentId"
+                          label={t("server")}
+                          defaultValue={params.deploymentId ?? ""}
+                          options={[
+                            { value: "", label: t("all") },
+                            ...deployments.map((item) => ({
+                              value: item.id,
+                              label: item.name,
+                            })),
+                            ...(params.deploymentId &&
+                            !deployments.some(
+                              (item) => item.id === params.deploymentId,
+                            )
+                              ? [
+                                  {
+                                    value: params.deploymentId,
+                                    label: params.deploymentId,
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+                      </div>
+                    ) : null}
+                    <label
+                      htmlFor={`${fieldId}-tool`}
+                      className="grid gap-1 text-xs text-muted-foreground"
+                    >
+                      {t("tool")}
+                      <Input
+                        id={`${fieldId}-tool`}
+                        name="tool"
+                        defaultValue={params.tool}
+                      />
+                    </label>
+                    <label
+                      htmlFor={`${fieldId}-method`}
+                      className="grid gap-1 text-xs text-muted-foreground"
+                    >
+                      {t("method")}
+                      <Input
+                        id={`${fieldId}-method`}
+                        name="method"
+                        defaultValue={params.method}
+                      />
+                    </label>
+                    <div className="grid gap-1 text-xs text-muted-foreground">
+                      <label htmlFor={`${fieldId}-caller`}>{t("caller")}</label>
+                      <FormSelect
+                        id={`${fieldId}-caller`}
+                        name="callerKind"
+                        label={t("caller")}
+                        defaultValue={params.callerKind ?? ""}
+                        options={[
+                          { value: "", label: t("all") },
+                          ...["user", "agent", "token"].map((value) => ({
+                            value,
+                            label: t(`parties.${value}`),
+                          })),
+                        ]}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-end gap-3 sm:col-span-2">
+                      <div className="flex h-10 items-center">
+                        <FormCheckbox
+                          name="slow"
+                          value="true"
+                          checked={slowChecked}
+                          onCheckedChange={setSlowChecked}
+                          label={t("slow")}
+                        />
+                      </div>
+                      {slowChecked ? (
+                        <label
+                          htmlFor={`${fieldId}-slow-ms`}
+                          className="grid gap-1 text-xs text-muted-foreground"
+                        >
+                          {t("slowThreshold")}
+                          <Input
+                            id={`${fieldId}-slow-ms`}
+                            type="number"
+                            name="slowMs"
+                            min={1}
+                            defaultValue={params.slowMs ?? "2000"}
+                            className="w-28"
+                          />
+                        </label>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid gap-1 text-xs text-muted-foreground">
+                      <label htmlFor={`${fieldId}-agent`}>{t("agent")}</label>
+                      <FormSelect
+                        id={`${fieldId}-agent`}
+                        name="agentId"
+                        label={t("agent")}
+                        defaultValue={params.agentId ?? ""}
+                        options={[
+                          { value: "", label: t("all") },
+                          ...agents.map((item) => ({
+                            value: item.id,
+                            label: item.name,
+                          })),
+                          ...(params.agentId &&
+                          !agents.some((item) => item.id === params.agentId)
+                            ? [{ value: params.agentId, label: params.agentId }]
+                            : []),
+                        ]}
+                      />
+                    </div>
+                    {kind === "runs" ? (
+                      <div className="grid gap-1 text-xs text-muted-foreground">
+                        <label htmlFor={`${fieldId}-entry-kind`}>
+                          {t("entryKind")}
+                        </label>
+                        <FormSelect
+                          id={`${fieldId}-entry-kind`}
+                          name="entryKind"
+                          label={t("entryKind")}
+                          defaultValue={params.entryKind ?? ""}
+                          options={[
+                            { value: "", label: t("all") },
+                            ...ENTRY_KINDS.map((value) => ({
+                              value,
+                              label: t(`entryKinds.${value}`),
+                            })),
+                          ]}
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid gap-1 text-xs text-muted-foreground">
+                        <label htmlFor={`${fieldId}-direction`}>
+                          {t("direction")}
+                        </label>
+                        <FormSelect
+                          id={`${fieldId}-direction`}
+                          name="direction"
+                          label={t("direction")}
+                          defaultValue={params.direction ?? ""}
+                          options={[
+                            { value: "", label: t("all") },
+                            ...["inbound", "outbound", "internal"].map(
+                              (value) => ({
+                                value,
+                                label: t(`directions.${value}`),
+                              }),
+                            ),
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+              <div className="mt-3 flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+                <ButtonLink href={resetHref} variant="ghost" size="sm">
+                  {t("reset")}
+                </ButtonLink>
+                <Button type="submit" variant="primary" size="sm">
+                  {t("apply")}
+                </Button>
+              </div>
             </div>
-          </>
-        )}
-        <Button type="submit" variant="secondary" size="sm">
-          {t("apply")}
-        </Button>
-        <ButtonLink
-          href={`${base}?tab=${tab}${deploymentId ? `&deploymentId=${encodeURIComponent(deploymentId)}` : ""}`}
-          variant="ghost"
-          size="sm"
-        >
-          {t("reset")}
-        </ButtonLink>
+          </CollapsibleContent>
+        </Collapsible>
       </form>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {page && !params.cursor && (
-          <LiveToggle<LogItem>
-            key={streamUrl}
-            url={streamUrl}
-            onItems={mergeItems}
-          />
-        )}
-      </div>
       {loading ? (
         <div
           role="status"

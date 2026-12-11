@@ -3256,6 +3256,7 @@
         "slow": "Slow calls only",
         "slowThreshold": "Slow threshold (ms)",
         "apply": "Apply",
+        "moreFilters": "More filters",
         "reset": "Reset",
         "loading": "Loading…",
         "loadError": "Could not load logs",

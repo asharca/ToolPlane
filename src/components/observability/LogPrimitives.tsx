@@ -5,6 +5,10 @@ import type { AgentTraceSpan } from "@/components/agents/agent-traces";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { PanelRightOpen, ScrollText } from "lucide-react";
+import {
+  AnimatedBadge,
+  type AnimatedBadgeStatus,
+} from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 import { DashboardEmptyState } from "@/components/dashboard/DashboardUI";
 
@@ -54,12 +58,13 @@ export function RelativeTime({ value }: { value: string }) {
   }, []);
   const date = new Date(value);
   const seconds = now === null ? 0 : Math.round((date.getTime() - now) / 1000);
+  const absSeconds = Math.abs(seconds);
   const unit =
-    Math.abs(seconds) < 60
+    absSeconds < 60
       ? "second"
-      : Math.abs(seconds) < 3600
+      : absSeconds < 3600
         ? "minute"
-        : Math.abs(seconds) < 86400
+        : absSeconds < 86400
           ? "hour"
           : "day";
   const divisor =
@@ -70,25 +75,30 @@ export function RelativeTime({ value }: { value: string }) {
         : unit === "hour"
           ? 3600
           : 86400;
+  const fullLabel =
+    now === null ? date.toISOString() : date.toLocaleString(locale);
+  const display =
+    now === null
+      ? value.slice(5, 16).replace("T", " ")
+      : absSeconds < 86400
+        ? new Intl.RelativeTimeFormat(locale, {
+            numeric: "auto",
+            style: "narrow",
+          }).format(Math.round(seconds / divisor), unit)
+        : date.toLocaleString(locale, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+          });
   return (
     <time
       dateTime={value}
-      title={date.toISOString()}
-      className="whitespace-nowrap text-xs text-muted-foreground"
+      title={`${fullLabel} (${date.toISOString()})`}
+      className="whitespace-nowrap text-xs tabular-nums text-muted-foreground"
     >
-      <span>
-        {now === null
-          ? value.replace("T", " ").slice(0, 19)
-          : date.toLocaleString(locale)}
-      </span>
-      {now !== null && (
-        <span className="block">
-          {new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(
-            Math.round(seconds / divisor),
-            unit,
-          )}
-        </span>
-      )}
+      {display}
     </time>
   );
 }
@@ -131,23 +141,29 @@ export function traceStatus(status: string): AgentTraceSpan["status"] {
 export function StatusBadge({ status }: { status: string }) {
   const t = useTranslations("console.observability.viewer");
   const normalized = normalizeRunState(status);
-  const success = ["success", "completed"].includes(normalized);
-  const error = [
-    "error",
-    "failed",
-    "rejected",
-    "canceled",
-    "cancelled",
-  ].includes(normalized);
+  const tone: AnimatedBadgeStatus = ["success", "completed"].includes(
+    normalized,
+  )
+    ? "success"
+    : ["error", "failed", "rejected"].includes(normalized)
+      ? "danger"
+      : ["working", "submitted"].includes(normalized)
+        ? "info"
+        : ["input-required", "auth-required"].includes(normalized)
+          ? "warning"
+          : "neutral";
   const label = t.has(`states.${normalized}`)
     ? t(`states.${normalized}`)
     : status;
   return (
-    <span
-      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${error ? "bg-destructive/10 text-destructive" : success ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-muted text-muted-foreground"}`}
+    <AnimatedBadge
+      status={tone}
+      size="sm"
+      showIcon
+      pulse={normalized === "working"}
     >
       {label}
-    </span>
+    </AnimatedBadge>
   );
 }
 
