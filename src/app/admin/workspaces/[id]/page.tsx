@@ -2,8 +2,9 @@ import { ButtonLink } from "@/components/motion/button";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Activity, ShieldCheck } from "lucide-react";
+import { Activity, Bot, Flag, Gauge, Server, ShieldCheck } from "lucide-react";
 import { adminHref, adminReturnHref } from "@/lib/admin/navigation";
+import { formatAdminUsd, formatCompactNumber } from "@/lib/admin/format";
 import { LogOutcomeBadge, LogTimestamp } from "@/components/admin/LogUI";
 import { requireAdmin } from "@/lib/auth/admin";
 import { getWorkspaceDetail } from "@/lib/admin/workspaces";
@@ -11,13 +12,13 @@ import { deleteWorkspaceAdminAction } from "@/lib/admin/workspace-actions";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import {
   AdminBadge,
+  AdminMetric,
   AdminPage,
   AdminPageHeader,
   AdminPanel,
   type AdminBadgeTone,
 } from "@/components/admin/AdminUI";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
-
 export const dynamic = "force-dynamic";
 
 function deploymentTone(status: string): AdminBadgeTone {
@@ -109,6 +110,14 @@ export default async function AdminWorkspaceDetailPage({
         backLabel={t("workspaces")}
         actions={
           <>
+            <ButtonLink
+              href={adminHref("/admin/performance", { workspaceId: id })}
+              variant="secondary"
+              size="md"
+            >
+              <Gauge className="size-4" />
+              {t("adminNavPerformance")}
+            </ButtonLink>
             <ButtonLink href={logsHref()} variant="secondary" size="md">
               <Activity className="size-4" />
               {ops("activity")}
@@ -124,6 +133,68 @@ export default async function AdminWorkspaceDetailPage({
           </>
         }
       />
+
+      <section className="grid grid-cols-2 gap-px border-y border-border bg-border xl:grid-cols-4">
+        <AdminMetric
+          icon={Bot}
+          label={t("analyticsWorkspaceSpend30d")}
+          value={formatAdminUsd(w.analytics.usage30d.costUsd)}
+          href={logsHref({ tab: "runs" })}
+          note={t("analyticsWorkspaceSpendNote", {
+            turns7d: w.analytics.usage7d.turns.toLocaleString(locale),
+            tokens30d: formatCompactNumber(
+              w.analytics.usage30d.totalTokens,
+              locale,
+            ),
+          })}
+        />
+        <AdminMetric
+          icon={Activity}
+          label={t("analyticsWorkspaceEvents24h")}
+          value={w.analytics.logs24h.total.toLocaleString(locale)}
+          href={logsHref()}
+          note={
+            <span
+              className={
+                w.analytics.logs24h.errors ? "text-destructive" : undefined
+              }
+            >
+              {t("analyticsWorkspaceEventsNote", {
+                errors: w.analytics.logs24h.errors.toLocaleString(locale),
+                p95: w.analytics.logs24h.total
+                  ? w.analytics.logs24h.p95Ms.toLocaleString(locale)
+                  : "—",
+              })}
+            </span>
+          }
+        />
+        <AdminMetric
+          icon={Server}
+          label={t("analyticsWorkspaceRuntime")}
+          value={`${w.deployments.filter((d) => d.status === "running").length} / ${w.deployments.length}`}
+          note={t("analyticsWorkspaceAssetsNote", {
+            agents: w.agents.length,
+            sandboxes: w.sandboxes.length,
+          })}
+        />
+        <AdminMetric
+          icon={Flag}
+          label={t("analyticsOpenFeedbackLabel")}
+          value={w.analytics.openFeedbackCount.toLocaleString(locale)}
+          valueClassName={
+            w.analytics.openFeedbackCount > 0
+              ? "text-amber-600 dark:text-amber-400"
+              : undefined
+          }
+          href={adminHref("/admin/feedback", {
+            status: "open",
+            workspaceId: id,
+          })}
+          note={t("analyticsWorkspaceMembersNote", {
+            members: w.members.length,
+          })}
+        />
+      </section>
 
       <AdminPanel
         title={membersLabel}

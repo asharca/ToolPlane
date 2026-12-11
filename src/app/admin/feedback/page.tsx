@@ -1,11 +1,18 @@
 /* DashboardTable consumes cell arrays as indexed values. */
-import { Flag } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock3,
+  Flag,
+  Search,
+} from "lucide-react";
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
   AdminBadge,
   AdminEmptyState,
+  AdminMetric,
   AdminPage,
   AdminPageHeader,
   AdminPagination,
@@ -15,7 +22,13 @@ import {
 import { DashboardTable } from "@/components/dashboard/DashboardUI";
 import { FormSelect } from "@/components/ui/FormSelect";
 import { Button, ButtonLink } from "@/components/motion/button";
-import { listAdminFeedback } from "@/lib/admin/feedback";
+import { Input } from "@/components/motion/input";
+import {
+  ADMIN_FEEDBACK_SORTS,
+  getAdminFeedbackStats,
+  listAdminFeedback,
+  type AdminFeedbackSort,
+} from "@/lib/admin/feedback";
 import { normalizeAdminPage } from "@/lib/admin/pagination";
 import { adminHref } from "@/lib/admin/navigation";
 import { requireAdmin } from "@/lib/auth/admin";
@@ -30,7 +43,6 @@ import {
 } from "@/lib/feedback/types";
 
 export const dynamic = "force-dynamic";
-
 function sourceTone(source: FeedbackSource): AdminBadgeTone {
   switch (source) {
     case "system":
@@ -62,6 +74,9 @@ export default async function AdminFeedbackPage({
     source?: string;
     status?: string;
     category?: string;
+    workspaceId?: string;
+    q?: string;
+    sort?: string;
     page?: string;
   }>;
 }) {
@@ -87,28 +102,40 @@ export default async function AdminFeedbackPage({
   )
     ? (params.category as FeedbackCategory)
     : undefined;
+  const workspaceId = params.workspaceId?.trim() || undefined;
+  const q = params.q?.trim() || undefined;
+  const sort: AdminFeedbackSort = (
+    ADMIN_FEEDBACK_SORTS as readonly string[]
+  ).includes(params.sort ?? "")
+    ? (params.sort as AdminFeedbackSort)
+    : "lastSeen";
 
   const rawPage = Number(params.page ?? "1");
   const requestedPage = normalizeAdminPage(rawPage);
   const timeZone = resolveUserTimeZone(admin);
 
-  const {
-    items,
-    total,
-    page: currentPage,
-    pageSize,
-  } = await listAdminFeedback({
-    source,
-    status,
-    category,
-    page: requestedPage,
-  });
+  const [{ items, total, page: currentPage, pageSize }, stats] =
+    await Promise.all([
+      listAdminFeedback({
+        source,
+        status,
+        category,
+        workspaceId,
+        q,
+        sort,
+        page: requestedPage,
+      }),
+      getAdminFeedbackStats(),
+    ]);
 
   const hrefForPage = (targetPage: number) =>
     adminHref("/admin/feedback", {
       source,
       status,
       category,
+      workspaceId,
+      q,
+      sort: sort === "lastSeen" ? undefined : sort,
       page: targetPage > 1 ? String(targetPage) : undefined,
     });
 
@@ -117,7 +144,9 @@ export default async function AdminFeedbackPage({
     redirect(hrefForPage(Math.min(currentPage, lastPage)));
   }
 
-  const hasFilters = Boolean(source || status || category);
+  const hasFilters = Boolean(
+    source || status || category || workspaceId || q || sort !== "lastSeen",
+  );
 
   return (
     <AdminPage>
@@ -127,11 +156,62 @@ export default async function AdminFeedbackPage({
         meta={t("itemCount", { count: total.toLocaleString() })}
       />
 
+      <section className="grid grid-cols-2 gap-px border-y border-border bg-border xl:grid-cols-4">
+        <AdminMetric
+          icon={Flag}
+          label={t("statuses.open")}
+          value={stats.open.toLocaleString(locale)}
+          valueClassName={
+            stats.open > 0 ? "text-amber-600 dark:text-amber-400" : undefined
+          }
+          href="/admin/feedback?status=open"
+          note={t("statsAllItems", {
+            count: stats.total.toLocaleString(locale),
+          })}
+        />
+        <AdminMetric
+          icon={AlertTriangle}
+          label={t("statsSystemOpen")}
+          value={stats.systemOpen.toLocaleString(locale)}
+          valueClassName={stats.systemOpen > 0 ? "text-destructive" : undefined}
+          href="/admin/feedback?source=system&status=open&sort=occurrences"
+          note={t("statsPrioritizeFrequent")}
+        />
+        <AdminMetric
+          icon={Clock3}
+          label={t("statuses.acknowledged")}
+          value={stats.acknowledged.toLocaleString(locale)}
+          href="/admin/feedback?status=acknowledged"
+          note={t("statsInProgress")}
+        />
+        <AdminMetric
+          icon={CheckCircle2}
+          label={t("statuses.resolved")}
+          value={stats.resolved.toLocaleString(locale)}
+          href="/admin/feedback?status=resolved"
+          note={t("statsDismissedCount", {
+            count: stats.dismissed.toLocaleString(locale),
+          })}
+        />
+      </section>
+
       <form
         method="GET"
         action="/admin/feedback"
         className="flex flex-wrap items-center gap-2"
       >
+        {workspaceId ? (
+          <input type="hidden" name="workspaceId" value={workspaceId} />
+        ) : null}
+        <Input
+          name="q"
+          defaultValue={q ?? ""}
+          placeholder={t("searchPlaceholder")}
+          aria-label={t("searchPlaceholder")}
+          leftIcon={<Search aria-hidden="true" />}
+          maxLength={200}
+          className="min-w-0 basis-full sm:min-w-56 sm:flex-1 sm:basis-0"
+        />
         <FormSelect
           name="source"
           defaultValue={source ?? ""}
@@ -171,6 +251,16 @@ export default async function AdminFeedbackPage({
             })),
           ]}
         />
+        <FormSelect
+          name="sort"
+          defaultValue={sort}
+          className="w-auto"
+          label={t("sortLabel")}
+          options={[
+            { value: "lastSeen", label: t("sortLastSeen") },
+            { value: "occurrences", label: t("sortOccurrences") },
+          ]}
+        />
         <Button type="submit" size="sm" variant="secondary">
           {t("filter")}
         </Button>
@@ -180,7 +270,6 @@ export default async function AdminFeedbackPage({
           </ButtonLink>
         ) : null}
       </form>
-
       {items.length === 0 ? (
         <AdminEmptyState
           icon={Flag}
@@ -238,9 +327,26 @@ export default async function AdminFeedbackPage({
                   {t(`statuses.${item.status}`)}
                 </AdminBadge>,
                 item.occurrences.toLocaleString(),
-                <span key="workspace" className="text-xs text-muted-foreground">
-                  {item.workspaceName ?? item.workspaceSlug ?? "—"}
-                </span>,
+                item.workspaceId ? (
+                  <Link
+                    key="workspace"
+                    href={adminHref(`/admin/workspaces/${item.workspaceId}`, {
+                      returnTo: hrefForPage(currentPage),
+                    })}
+                    className="block truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    {item.workspaceName ??
+                      item.workspaceSlug ??
+                      item.workspaceId}
+                  </Link>
+                ) : (
+                  <span
+                    key="workspace"
+                    className="text-xs text-muted-foreground"
+                  >
+                    —
+                  </span>
+                ),
                 formatInTimeZone(
                   item.lastSeenAt || item.createdAt,
                   timeZone,

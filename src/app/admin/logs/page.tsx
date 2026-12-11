@@ -37,6 +37,7 @@ import {
   AdminPage,
   AdminPageHeader,
 } from "@/components/admin/AdminUI";
+import { AdminHistogram } from "@/components/admin/AdminHistogram";
 import { LogFilters } from "@/components/admin/LogFilters";
 import { LogOutcomeBadge, LogTimestamp } from "@/components/admin/LogUI";
 import {
@@ -46,6 +47,7 @@ import {
   cursorWhere,
   getA2aMetadata,
   getErrorGroups,
+  getLogHistogram,
   listLogEvents,
   logCursor,
   resolveLogFilters,
@@ -145,24 +147,26 @@ export default async function AdminLogsPage({
   const scope = { adminId: admin.id };
   await authorizeLogs(scope);
   const auditFilter = auditWhere(filters);
-  const [events, audits, groups, stats, auditCount] = await Promise.all([
-    tab !== "audit" && !protocol ? listLogEvents(scope, filters) : null,
-    tab === "audit"
-      ? db.auditEvent.findMany({
-          where: {
-            AND: [
-              auditFilter,
-              cursorWhere(filters.cursor) as Prisma.AuditEventWhereInput,
-            ],
-          },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: 51,
-        })
-      : null,
-    tab !== "audit" ? getErrorGroups(scope, filters) : [],
-    tab !== "audit" ? aggregateLogs(filters) : null,
-    tab === "audit" ? db.auditEvent.count({ where: auditFilter }) : 0,
-  ]);
+  const [events, audits, groups, stats, histogram, auditCount] =
+    await Promise.all([
+      tab !== "audit" && !protocol ? listLogEvents(scope, filters) : null,
+      tab === "audit"
+        ? db.auditEvent.findMany({
+            where: {
+              AND: [
+                auditFilter,
+                cursorWhere(filters.cursor) as Prisma.AuditEventWhereInput,
+              ],
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: 51,
+          })
+        : null,
+      tab !== "audit" ? getErrorGroups(scope, filters) : [],
+      tab !== "audit" ? aggregateLogs(filters) : null,
+      tab === "all" ? getLogHistogram(scope, filters, 32) : [],
+      tab === "audit" ? db.auditEvent.count({ where: auditFilter }) : 0,
+    ]);
   const [workspaceOptions, deployments, agents] = protocol
     ? await Promise.all([
         db.workspace.findMany({
@@ -360,6 +364,28 @@ export default async function AdminLogsPage({
             note={t("logsAverage", { value: number(stats.avgMs) })}
           />
         </section>
+      ) : null}
+
+      {tab === "all" && histogram.length > 0 ? (
+        <div className="border-b border-border pb-4">
+          <AdminHistogram
+            ariaLabel={t("analyticsLogHistogram")}
+            heightClass="h-20"
+            buckets={histogram.map((bucket) => {
+              const bucketQuery = new URLSearchParams(query);
+              bucketQuery.delete("cursor");
+              bucketQuery.set("since", bucket.start);
+              bucketQuery.set("until", bucket.end);
+              return {
+                start: bucket.start,
+                end: bucket.end,
+                value: bucket.total,
+                errorValue: bucket.errors,
+                href: `/admin/logs?${bucketQuery}`,
+              };
+            })}
+          />
+        </div>
       ) : null}
 
       {groups.length ? (
