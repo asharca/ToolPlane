@@ -11,6 +11,10 @@ import {
   FEEDBACK_TOOL_NAME,
   ModelFeedbackToolInputSchema,
 } from "@/lib/feedback/types";
+import {
+  WORKSPACE_CONTROL_TOOL_NAME,
+  WorkspaceControlToolInputSchema,
+} from "@/lib/control/tool-schema";
 /** Append implemented platform definitions here and register their handler in runtime-tools.ts. */
 export const piOptionalPlatformTools: readonly {
   name: string;
@@ -56,6 +60,12 @@ export const piOptionalPlatformTools: readonly {
     description:
       "Permanently delete a memory by id from this Agent only. Deleted memories no longer appear in recall; prior conversation/tool results are unchanged.",
     schema: MemoryForgetInput,
+  },
+  {
+    name: WORKSPACE_CONTROL_TOOL_NAME,
+    description:
+      "Manage this ToolPlane workspace: inspect resources, create/update/publish/rollback Agents, configure providers, MCP deployments, plugins, skills, sandboxes, knowledge bases, triggers, channels, assistants, and inspect logs. Call mode='catalog' (optionally filtered by domain) to discover exact action names and schemas before mode='execute'. Never exposes secrets.",
+    schema: WorkspaceControlToolInputSchema,
   },
 ];
 

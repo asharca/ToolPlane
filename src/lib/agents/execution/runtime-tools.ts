@@ -38,6 +38,9 @@ import { agentOptionalBuiltinTool } from "../runtime-kind";
 import { isWebTool, WebToolError } from "./web-tool-errors";
 import { AgentMemoryError } from "../memory-inputs";
 import { executeAgentMemoryTool } from "../memories";
+import { WORKSPACE_CONTROL_TOOL_NAME } from "@/lib/control/tool-schema";
+import { executeWorkspaceControlTool } from "@/lib/control/runtime-tool";
+import { ControlError } from "@/lib/control/types";
 
 /** Trusted platform dispatch; implementations must validate arguments and preserve task authority. */
 // Registry-selected optional plugins stay lazy: static loading initializes the session-MCP
@@ -66,6 +69,8 @@ export const optionalBuiltinPlatformHandlers: Readonly<
     executeAgentMemoryTool(token, "memory_recall", raw, signal),
   memory_forget: (token, raw, signal) =>
     executeAgentMemoryTool(token, "memory_forget", raw, signal),
+  [WORKSPACE_CONTROL_TOOL_NAME]: (token, raw, signal) =>
+    executeWorkspaceControlTool(token, raw, signal),
 };
 
 const optionalBuiltinDeniedMessage = "Optional built-in tool is not enabled.";
@@ -236,7 +241,9 @@ export async function handleRuntimeTools(req: Request, taskId: string) {
           toolName,
           outcome: a2aTaskOutcome(state),
           durationMs: performance.now() - started,
-          ...(!isWebTool(request.params.name) && !memoryTool
+          ...(!isWebTool(request.params.name) &&
+          !memoryTool &&
+          request.params.name !== WORKSPACE_CONTROL_TOOL_NAME
             ? { request: args, response }
             : {}),
           responseKind: "json",
@@ -252,6 +259,7 @@ export async function handleRuntimeTools(req: Request, taskId: string) {
           error.code === "OPTIONAL_BUILTIN_DISABLED";
         const webFailure = error instanceof WebToolError ? error : undefined;
         const memoryError = error instanceof AgentMemoryError ? error : null;
+        const controlError = error instanceof ControlError ? error : null;
         const response = {
           content: [
             {
@@ -262,18 +270,22 @@ export async function handleRuntimeTools(req: Request, taskId: string) {
                   ? webFailure.message
                   : memoryError
                     ? memoryError.message
-                    : optionalDenied
-                      ? optionalBuiltinDeniedMessage
-                      : rpc.code === -32603
-                        ? "Agent runtime tool operation failed."
-                        : rpc.message,
+                    : controlError
+                      ? controlError.message
+                      : optionalDenied
+                        ? optionalBuiltinDeniedMessage
+                        : rpc.code === -32603
+                          ? "Agent runtime tool operation failed."
+                          : rpc.message,
                 ...(webFailure
                   ? { reason: webFailure.reason }
                   : memoryError
                     ? { reason: memoryError.reason }
-                    : optionalDenied
-                      ? { reason: "OPTIONAL_BUILTIN_TOOL_FORBIDDEN" }
-                      : {}),
+                    : controlError
+                      ? { reason: controlError.code }
+                      : optionalDenied
+                        ? { reason: "OPTIONAL_BUILTIN_TOOL_FORBIDDEN" }
+                        : {}),
               }),
             },
           ],
@@ -294,7 +306,11 @@ export async function handleRuntimeTools(req: Request, taskId: string) {
           toolName,
           outcome: denied ? "denied" : "error",
           durationMs: performance.now() - started,
-          ...(!denied && known && !isWebTool(request.params.name) && !memoryTool
+          ...(!denied &&
+          known &&
+          !isWebTool(request.params.name) &&
+          !memoryTool &&
+          request.params.name !== WORKSPACE_CONTROL_TOOL_NAME
             ? { request: args, response }
             : {}),
           responseKind: "json",

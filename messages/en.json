@@ -1545,6 +1545,10 @@
         "rewind": {
           "name": "Conversation rewind",
           "description": "Checkpoint before exploring, then rewind keeping only the findings"
+        },
+        "workspaceControl": {
+          "name": "Workspace control",
+          "description": "Create and configure Agents, publish revisions, and manage workspace resources"
         }
       },
       "resourceList": {

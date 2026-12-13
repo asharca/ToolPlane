@@ -1545,6 +1545,10 @@
         "rewind": {
           "name": "会话回退",
           "description": "探索前设检查点，之后回退并只保留结论"
+        },
+        "workspaceControl": {
+          "name": "工作区控制",
+          "description": "创建和配置智能体、发布版本并管理工作区资源"
         }
       },
       "resourceList": {
