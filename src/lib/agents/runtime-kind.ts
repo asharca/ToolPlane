@@ -36,6 +36,7 @@ export const AGENT_OPTIONAL_BUILTIN_TOOLS: readonly AgentOptionalBuiltinTool[] =
     { name: "context_notes", implementation: "sandbox-extension" },
     { name: "lsp", implementation: "sandbox-extension" },
     { name: "debug", implementation: "sandbox-extension" },
+    { name: "workspace_control", implementation: "platform" },
   ];
 
 export type AgentBuiltinFeatureId =
@@ -47,7 +48,8 @@ export type AgentBuiltinFeatureId =
   | "subtasks"
   | "codeRun"
   | "codeIntel"
-  | "rewind";
+  | "rewind"
+  | "workspaceControl";
 
 /**
  * User-facing switches over Pi tools. Each tool belongs to exactly one feature;
@@ -69,6 +71,7 @@ export const AGENT_BUILTIN_FEATURES: readonly {
   { id: "codeRun", tools: ["eval"] },
   { id: "codeIntel", tools: ["lsp", "debug"] },
   { id: "rewind", tools: ["checkpoint", "rewind", "context_notes"] },
+  { id: "workspaceControl", tools: ["workspace_control"] },
 ];
 
 export function agentBuiltinFeatureForTool(tool: string) {

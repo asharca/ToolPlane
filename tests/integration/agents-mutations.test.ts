@@ -862,7 +862,10 @@ describe("agents mutations", () => {
         },
         { runtime: "pi-sdk" },
       ),
-    ).rejects.toThrow("Unknown or unavailable model: stale-model");
+    ).rejects.toMatchObject({
+      message: "Unknown or unavailable model: stale-model",
+      code: "AGENT_MODEL_UNAVAILABLE",
+    });
 
     await expect(db.agent.count({ where: { workspaceId } })).resolves.toBe(
       before,
@@ -883,9 +886,12 @@ describe("agents mutations", () => {
       maxSteps: 8,
     };
 
-    await expect(updateAgent(workspaceId, agent.id, config)).rejects.toThrow(
-      "Unknown or unavailable model: stale-model",
-    );
+    await expect(
+      updateAgent(workspaceId, agent.id, config),
+    ).rejects.toMatchObject({
+      message: "Unknown or unavailable model: stale-model",
+      code: "AGENT_MODEL_UNAVAILABLE",
+    });
     await expect(
       updateAgentModelSelection(
         workspaceId,
@@ -893,7 +899,10 @@ describe("agents mutations", () => {
         providerId,
         config.model,
       ),
-    ).rejects.toThrow("Unknown or unavailable model: stale-model");
+    ).rejects.toMatchObject({
+      message: "Unknown or unavailable model: stale-model",
+      code: "AGENT_MODEL_UNAVAILABLE",
+    });
     await expect(
       db.agent.findUnique({ where: { id: agent.id } }),
     ).resolves.toMatchObject({

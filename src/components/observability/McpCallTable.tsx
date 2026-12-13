@@ -34,6 +34,7 @@ export function McpCallTable({
   return (
     <DashboardTable
       minWidth="48rem"
+      selectable={false}
       adjustableColumns={false}
       headers={[
         ...(showWorkspace ? [{ label: t("workspace") }] : []),
@@ -42,8 +43,8 @@ export function McpCallTable({
         { label: t("caller") },
         { label: t("task") },
         { label: t("status") },
-        { label: t("duration") },
-        { label: t("time") },
+        { label: t("duration"), align: "right" },
+        { label: t("time"), align: "right" },
       ]}
       rows={items.map((item) => ({
         id: item.id,
@@ -69,13 +70,23 @@ export function McpCallTable({
           <span key="server" title={item.deployment?.id}>
             {item.deployment?.name ?? item.server?.name ?? "—"}
           </span>,
-          <span key="caller" title={item.caller.id ?? undefined}>
+          <span
+            key="caller"
+            className="block max-w-40 truncate"
+            title={
+              item.caller.kind === "unknown"
+                ? undefined
+                : `${item.caller.name} (${t(`parties.${item.caller.kind}`)})`
+            }
+          >
             {item.caller.kind === "unknown" ? (
-              t("unknownCaller")
+              <span className="text-muted-foreground">
+                {t("unknownCaller")}
+              </span>
             ) : (
               <>
-                {item.caller.name}
-                <span className="block text-xs text-muted-foreground">
+                <span>{item.caller.name}</span>
+                <span className="ml-1.5 text-xs text-muted-foreground">
                   {t(`parties.${item.caller.kind}`)}
                 </span>
               </>

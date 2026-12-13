@@ -73,6 +73,12 @@ export async function updateLogSettings(
             expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
           },
         ];
+      } else if (intent === "stop-one") {
+        const field = String(form.get("field") ?? "");
+        const id = String(form.get("id") ?? "").trim();
+        after.captures = after.captures.filter(
+          (item) => item.field !== field || item.id !== id,
+        );
       } else if (intent === "stop") after.captures = [];
       else throw new Error("Invalid operation");
       const value = JSON.stringify(logSettingsSchema.parse(after));

@@ -151,27 +151,27 @@ export const POST = withRequestLogging(
         );
         return NextResponse.json({ jsonrpc: "2.0", id, result });
       }
+      const forbiddenResponse = {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32601,
+          message: "Method not allowed",
+          data: { reason: "MCP_METHOD_FORBIDDEN" },
+        },
+      };
       await recordEvent({
         domain: "mcp",
         eventName: "mcp.rpc",
         workspaceId: context.workspaceId,
         deploymentId,
         rpcMethod: body.method,
+        httpStatus: 403,
         outcome: "denied",
         errorCode: "MCP_METHOD_FORBIDDEN",
+        detail: { request: body, response: forbiddenResponse },
       });
-      return NextResponse.json(
-        {
-          jsonrpc: "2.0",
-          id,
-          error: {
-            code: -32601,
-            message: "Method not allowed",
-            data: { reason: "MCP_METHOD_FORBIDDEN" },
-          },
-        },
-        { status: 403 },
-      );
+      return NextResponse.json(forbiddenResponse, { status: 403 });
     } catch (error) {
       const errorKey =
         error instanceof Error
@@ -186,36 +186,47 @@ export const POST = withRequestLogging(
             ? "MCP_LISTING_UNAVAILABLE"
             : null;
       const unknown = body.method === "tools/call" && !reason;
+      const toolName =
+        body.method === "tools/call" &&
+        "params" in body &&
+        body.params &&
+        typeof body.params === "object" &&
+        !Array.isArray(body.params) &&
+        "name" in body.params &&
+        typeof body.params.name === "string"
+          ? body.params.name
+          : undefined;
+      const errorResponse = {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: unknown ? -32004 : -32003,
+          message: unknown
+            ? "Tool execution outcome is unknown; do not retry automatically"
+            : "Session tool unavailable or grant revoked",
+          // Denial codes are fixed policy identifiers, never secrets or tool output.
+          data: unknown
+            ? { status: "execution_unknown" }
+            : reason
+              ? { reason }
+              : undefined,
+        },
+      };
       await recordEvent({
         domain: "mcp",
         eventName: "mcp.rpc",
         workspaceId: context.workspaceId,
         deploymentId,
         rpcMethod: body.method,
+        ...(toolName ? { toolName } : {}),
+        httpStatus: unknown ? 502 : 403,
         outcome: reason ? "denied" : "error",
         errorCode:
           reason ??
           (unknown ? "MCP_TOOL_EXECUTION_UNKNOWN" : "MCP_SESSION_UNAVAILABLE"),
+        detail: { request: body, response: errorResponse },
       });
-      return NextResponse.json(
-        {
-          jsonrpc: "2.0",
-          id,
-          error: {
-            code: unknown ? -32004 : -32003,
-            message: unknown
-              ? "Tool execution outcome is unknown; do not retry automatically"
-              : "Session tool unavailable or grant revoked",
-            // Denial codes are fixed policy identifiers, never secrets or tool output.
-            data: unknown
-              ? { status: "execution_unknown" }
-              : reason
-                ? { reason }
-                : undefined,
-          },
-        },
-        { status: unknown ? 502 : 403 },
-      );
+      return NextResponse.json(errorResponse, { status: unknown ? 502 : 403 });
     }
   },
 );

@@ -27,7 +27,8 @@
     "db:seed": "tsx scripts/smoke-seed.ts",
     "db:studio": "prisma studio",
     "account:reset-password": "tsx scripts/reset-user-password.ts",
-    "connector:dev": "node packages/connector/bin/connector.mjs"
+    "connector:dev": "node packages/connector/bin/connector.mjs",
+    "tp": "node packages/cli/bin/tp.mjs"
   },
   "dependencies": {
     "@a2a-js/sdk": "1.2.0",

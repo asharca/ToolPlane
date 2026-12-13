@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { a2aLogMetadataSchema } from "./events";
 import type { A2ALogMetadata } from "./events";
 import { writeAudit } from "./audit";
+import { getLogSettings } from "./settings";
 
 export function getA2aMetadata(attributes: unknown): A2ALogMetadata | null {
   if (!attributes || typeof attributes !== "object" || !("data" in attributes))
@@ -310,8 +311,9 @@ function detailState(
   scope: LogScope,
   detail: { expiresAt: Date; truncated: boolean } | null,
   workspaceReadable = false,
+  expiredByRetention = false,
 ): LogDetailState {
-  if (!detail) return "unavailable";
+  if (!detail) return expiredByRetention ? "expired" : "unavailable";
   if (detail.expiresAt.getTime() <= Date.now()) return "expired";
   if ("workspaceId" in scope && !workspaceReadable) return "restricted";
   return detail.truncated ? "truncated" : "available";
@@ -373,7 +375,12 @@ export async function getLogEvent(
     !Array.isArray(mcpData) &&
     mcpData.workspaceMcpPayload === true;
   const readable = workspaceReadable || mcpReadable;
-  const state = detailState(scope, summary, readable);
+  const settings = !summary ? await getLogSettings() : null;
+  const expiredByRetention =
+    !summary &&
+    settings !== null &&
+    Date.now() - row.createdAt.getTime() > settings.detailDays * 86_400_000;
+  const state = detailState(scope, summary, readable, expiredByRetention);
   if ("workspaceId" in scope && !readable)
     return { ...metadata, detailState: state };
   if (state !== "available" && state !== "truncated")

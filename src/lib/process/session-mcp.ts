@@ -386,8 +386,12 @@ async function listLiveSessionTools(
   processId: string,
   identity: SessionToolCatalogIdentity | undefined,
   persistCatalog: boolean,
+  deploymentId?: string,
 ) {
-  const tools = await listMcpTools(processId, { persistCatalog });
+  const tools = await listMcpTools(processId, {
+    persistCatalog,
+    ...(deploymentId ? { deploymentId } : {}),
+  });
   if (identity) storeSessionToolCatalog(identity, tools);
   return tools;
 }
@@ -410,6 +414,7 @@ async function listAuthorizedLiveTools(
     // A shared remote connection is the deployment itself: keep its catalog
     // current so grant sync can publish the next revision.
     runtime.processId === deploymentId,
+    deploymentId,
   );
 }
 
@@ -526,10 +531,14 @@ export async function callSessionMcpTool(
     const identity = sessionToolCatalogIdentity(deploymentId, authorized);
     const tools =
       (identity && (await readSessionToolCatalog(identity))) ??
-      (await listLiveSessionTools(runtime.processId, identity, false));
+      (await listLiveSessionTools(
+        runtime.processId,
+        identity,
+        false,
+        deploymentId,
+      ));
     if (!tools.some((tool) => tool.name === name))
       throw new Error("MCP_TOOL_UNAVAILABLE");
-    // Recheck the live grant after discovery, immediately before the side effect.
     const fresh = await recheckSessionMcpBeforeEffect(
       context,
       deploymentId,
@@ -542,6 +551,7 @@ export async function callSessionMcpTool(
       { name, arguments: args },
       fresh.toolDeadlineMs,
       {
+        deploymentId,
         signal: callbacks?.signal,
         callbackContext: {
           deploymentId,
@@ -581,6 +591,7 @@ export async function sessionMcpRequest(
       params,
       runtime.toolDeadlineMs,
       {
+        deploymentId,
         callbackContext: {
           deploymentId,
           workspaceId: context.workspaceId,

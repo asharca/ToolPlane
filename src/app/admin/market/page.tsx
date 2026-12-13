@@ -8,8 +8,13 @@ import {
 import {
   AdminPage,
   AdminPageHeader,
+  AdminPagination,
   AdminPanel,
+  AdminSearchForm,
 } from "@/components/admin/AdminUI";
+import { FormSelect } from "@/components/ui/FormSelect";
+import { normalizeAdminPage } from "@/lib/admin/pagination";
+import { adminHref } from "@/lib/admin/navigation";
 import { AdminPluginPresetForm } from "@/components/admin/AdminPluginPresetForm";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import type { AdminActionState } from "@/lib/admin/user-actions";
@@ -26,9 +31,24 @@ import { pluginReleaseLabel } from "@/lib/plugins/catalog";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminPluginsPage() {
+export default async function AdminPluginsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; status?: string; page?: string }>;
+}) {
   await requireAdmin();
-  const t = await getTranslations("admin");
+  const [t, params] = await Promise.all([
+    getTranslations("admin"),
+    searchParams,
+  ]);
+  const q = params.q?.trim() ?? "";
+  const status = ["published", "withdrawn", "draft"].includes(
+    params.status ?? "",
+  )
+    ? (params.status ?? "")
+    : "";
+  const page = normalizeAdminPage(Number(params.page ?? "1"));
+  const pageSize = 25;
   async function withdrawListingAction(
     _prev: AdminActionState,
     form: FormData,
@@ -45,22 +65,66 @@ export default async function AdminPluginsPage() {
     await revokePluginRelease(form);
     return { ok: true };
   }
-  const listings = await db.marketListing.findMany({
-    where: { kind: "pi-package" },
-    orderBy: { updatedAt: "desc" },
-    include: {
-      githubRegistryResource: {
-        select: {
-          registry: { select: { official: true, workspaceId: true } },
+  const where = {
+    kind: "pi-package" as const,
+    ...(status ? { status } : {}),
+    ...(q
+      ? {
+          OR: [
+            { name: { contains: q, mode: "insensitive" as const } },
+            { slug: { contains: q, mode: "insensitive" as const } },
+            { namespace: { contains: q, mode: "insensitive" as const } },
+          ],
+        }
+      : {}),
+  };
+  const [listings, total] = await Promise.all([
+    db.marketListing.findMany({
+      where,
+      orderBy: { updatedAt: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      include: {
+        githubRegistryResource: {
+          select: {
+            registry: { select: { official: true, workspaceId: true } },
+          },
         },
+        officialEnvPreset: true,
+        releases: { orderBy: { createdAt: "desc" } },
       },
-      officialEnvPreset: true,
-      releases: { orderBy: { createdAt: "desc" } },
-    },
-  });
+    }),
+    db.marketListing.count({ where }),
+  ]);
+  const hrefForPage = (targetPage: number) =>
+    adminHref("/admin/market", {
+      q: q || undefined,
+      status: status || undefined,
+      page: targetPage > 1 ? String(targetPage) : undefined,
+    });
   return (
     <AdminPage>
       <AdminPageHeader title={t("adminNavCatalog")} />
+      <AdminSearchForm
+        defaultValue={q}
+        placeholder={t("search")}
+        label={t("search")}
+        searchLabel={t("search")}
+        clearLabel={t("clear")}
+        clearHref="/admin/market"
+      >
+        <FormSelect
+          name="status"
+          defaultValue={status}
+          className="w-auto"
+          label={t("statusColumn")}
+          options={[
+            { value: "", label: t("logsAll") },
+            { value: "published", label: t("pluginListingStatuses.published") },
+            { value: "withdrawn", label: t("pluginListingStatuses.withdrawn") },
+          ]}
+        />
+      </AdminSearchForm>
       {listings.map((listing) => {
         const isOfficial = isOfficialRegistrySource(
           listing.githubRegistryResource?.registry,
@@ -157,6 +221,16 @@ export default async function AdminPluginsPage() {
       {!listings.length && (
         <p className="text-muted-foreground">{t("pluginEmpty")}</p>
       )}
+      <AdminPagination
+        page={page}
+        total={total}
+        pageSize={pageSize}
+        itemLabel={t("adminNavCatalog")}
+        pageLabel={t("page")}
+        previousLabel={t("prev")}
+        nextLabel={t("next")}
+        hrefForPage={hrefForPage}
+      />
     </AdminPage>
   );
 }

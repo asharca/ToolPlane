@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Pause, Play } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 
 type LiveItem = {
@@ -87,27 +89,37 @@ export function LiveControls({
   onToggle: () => void;
 }) {
   const t = useTranslations("console.observability.viewer");
+  const status = paused ? "neutral" : connected ? "success" : "loading";
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs">
-      <span role="status" className="text-muted-foreground">
-        {connected ? t("live") : t("reconnecting")}
-      </span>
+    <div className="inline-flex items-center gap-1.5">
+      <AnimatedBadge
+        status={status}
+        size="sm"
+        showIcon
+        pulse={connected && !paused}
+        role="status"
+      >
+        {paused ? t("pause") : connected ? t("live") : t("reconnecting")}
+      </AnimatedBadge>
       <Button
         type="button"
-        variant="secondary"
+        variant="ghost"
         size="sm"
         onClick={onToggle}
         aria-pressed={paused}
+        className="h-7 px-2 text-xs"
       >
+        {paused ? (
+          <Play className="size-3" aria-hidden="true" />
+        ) : (
+          <Pause className="size-3" aria-hidden="true" />
+        )}
         {t(paused ? "resume" : "pause")}
       </Button>
       {paused && count > 0 && (
-        <span
-          className="rounded-full bg-primary/10 px-2 py-1 text-primary"
-          aria-live="polite"
-        >
+        <AnimatedBadge status="info" size="sm" aria-live="polite">
           {t("newItems", { count })}
-        </span>
+        </AnimatedBadge>
       )}
     </div>
   );

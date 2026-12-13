@@ -177,8 +177,9 @@
 
 - **错误与原因（2026-12-07，线上 10030 连续两次报错 `PI_EXECUTION_FAILED`）**：一次因 `rhzy-model-minimax` 刷新模型列表后丢掉 `MiniMax-M2.7-highspeed`，`pi-exec.ts` 用 `Promise.all` 强校验所有 `fallbackModels` 抛出 `AgentModelOverrideError`，未触达 `qwen4` 主模型即直接失败，且 `worker.ts` 未记安全诊断日志；另一次任务被上游 `CancelTask` 主动取消，`worker.ts` catch 仍传 `PI_EXECUTION_FAILED: ...` 给 `finishTask` 并记入 `Feedback`，`store.ts` 改状态为 `TASK_STATE_CANCELED` 却保留了 `detail`。
 - **下次怎么验证**：`tests/integration/work-agent-revisions.test.ts` 验证提供商移除辅助模型后 `resolveTurnRoutingModels`／`resolveOptionalRoutingModel` 跳过缺失项并落盘 `agent.routing_model.unavailable` 告警、同时运行时授权仍拒绝已移除模型；`tests/integration/a2a-local.test.ts` 与 `tests/unit/a2a-worker-boundaries.test.ts` 验证取消任务不保留失败文案与反馈、未映射 `PI_EXECUTION_FAILED` 输出安全诊断日志。
-- **约束层（结构）**：[`turn-model.ts`](src/lib/agents/turn-model.ts) 的 `resolveOptionalRoutingModel`、[`pi-exec.ts`](src/lib/agents/sandbox-runtime/pi-exec.ts) 的 `resolveTurnRoutingModels`、[`conversation-naming.ts`](src/lib/agents/conversation-naming.ts)、[`store.ts`](src/lib/a2a/store.ts) 的 `finishTask`／`interruptTask`、[`worker.ts`](src/lib/agents/execution/worker.ts) 的 `settleWorkerExecutionFailure`。
-- **确认日期**：2026-12-07。
+- **主模型目录漂移补充（2026-12-11，线上 10030 设置保存报 `resource_binding_unavailable`）**：`rhzy-model-minimax` 刷新后移除了 `MiniMax-M3`，`AgentSettingsForm` 未提示当前主模型已不可用；用户仅修改其他设置并保存时，`validateNativeModelSelection` 抛出的 `AgentConfigurationError("Unknown or unavailable model: ...")` 无标准 `code`，被 `config-actions.ts` 的 `resourceReviewError` 吞成未翻译的兜底码 `resource_binding_unavailable`。改为在 `AgentConfigurationError` 携带标准 `code: "AGENT_MODEL_UNAVAILABLE"` 并列入 `resourceReviewPublicErrors`（同步补齐 `AGENT_ADVISOR_INVALID` 与 `console.agents` 兜底文案），设置页检测到主模型缺失时即时提示并在保存报错时切回 `general` 区块。回归见 [`agent-config-actions.test.ts`](tests/unit/agent-config-actions.test.ts) 与 [`agents-mutations.test.ts`](tests/integration/agents-mutations.test.ts)。
+- **约束层（结构）**：[`turn-model.ts`](src/lib/agents/turn-model.ts) 的 `resolveOptionalRoutingModel`、[`pi-exec.ts`](src/lib/agents/sandbox-runtime/pi-exec.ts) 的 `resolveTurnRoutingModels`、[`conversation-naming.ts`](src/lib/agents/conversation-naming.ts)、[`store.ts`](src/lib/a2a/store.ts) 的 `finishTask`／`interruptTask`、[`worker.ts`](src/lib/agents/execution/worker.ts) 的 `settleWorkerExecutionFailure`、[`agent-mutation-guards.ts`](src/lib/agents/agent-mutation-guards.ts) 的 `AgentConfigurationError.code` 与 [`config-actions.ts`](src/lib/agents/config-actions.ts)。
+- **确认日期**：2026-12-07；2026-12-11（10030 现场确认）。
 
 ### TP-L082：回合结束自动扫描 `outputs/` 必须按已发布内容摘要去重，提示词不得诱导双发
 
@@ -324,8 +325,9 @@
 
 - **错误与原因**：系统更新新增版本、Changelog 翻译后，新开浏览器页面实测正常，但用户已打开的页面继续报告这些键缺失；此前交付只验证了新页截图，没有覆盖长驻布局中的旧消息快照。此次检查确认 `src/i18n/request.ts` 使用的两份 JSON 均已有这些键，新的页面响应和实际中英文页面均包含正确翻译，无需重复添加键或改写加载器。
 - **下次怎么验证**：保留一个修改前已打开的页面，更新翻译后检查 console 和实际文案；若旧页消息未更新，执行整页刷新后再核验。不能为了修复旧客户端快照而盲目重启 runtime owner。
-- **证据**：[消息加载入口](src/i18n/request.ts)、[长驻工作区布局](src/app/app/[workspace]/layout.tsx)、[系统更新面板](src/components/dashboard/SystemUpdateButton.tsx)；2026-11-01 用户报告及本次真实中英文浏览器 console 检查。
-- **确认日期**：2026-11-01（用户报告）。
+- **静态检查解构补充（2026-12-11，线上 10030 报 `MISSING_MESSAGE: console.plugins.env.secret (zh)`）**：`plugins/[listingId]/page.tsx` 通过 `const [..., t, ...] = await Promise.all([..., getTranslations("console.plugins"), ...])` 获取翻译器，`scripts/check-invariants.mjs` 此前仅追踪单变量声明而漏检该文件中的 `env.secret`。已补齐中英文键并扩展 [`check-invariants.mjs`](scripts/check-invariants.mjs) 追踪 `Promise.all` 数组解构的翻译器。
+- **证据**：[消息加载入口](src/i18n/request.ts)、[长驻工作区布局](src/app/app/[workspace]/layout.tsx)、[系统更新面板](src/components/dashboard/SystemUpdateButton.tsx)、[`scripts/check-invariants.mjs`](scripts/check-invariants.mjs)；2026-11-01 用户报告及 2026-12-11 10030 日志。
+- **确认日期**：2026-11-01（用户报告）；2026-12-11（10030 现场确认）。
 
 ### TP-L063：整体改写 locale JSON 会静默删掉别人刚加的键
 

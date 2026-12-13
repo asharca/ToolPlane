@@ -20,8 +20,10 @@ export function uniqueIds(ids: readonly string[]): string[] {
 }
 
 export class AgentConfigurationError extends Error {
-  constructor(message: string) {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "AgentConfigurationError";
+    this.code = code;
   }
 }
