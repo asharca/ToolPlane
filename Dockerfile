@@ -66,9 +66,9 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     npm install --global --no-update-notifier pnpm@${PNPM_VERSION}
 # The actual SDK entry anchors its locked semver/undici dependency resolution.
-RUN node -e "require('node:fs').writeFileSync('package.json', JSON.stringify({name:'pi-sdk',private:true,pnpm:{overrides:{semver:'7.8.5',undici:'8.12.3'}}}))" \
+RUN node -e "require('node:fs').writeFileSync('package.json', JSON.stringify({name:'pi-sdk',private:true,pnpm:{overrides:{semver:'7.8.5',undici:'8.14.1'}}}))" \
     && pnpm add --prod --ignore-scripts --save-exact --config.auto-install-peers=false @earendil-works/pi-coding-agent@1.5.2 \
-    && node --input-type=module -e "import {createRequire} from 'node:module'; import {realpathSync} from 'node:fs'; const r=createRequire(realpathSync('/opt/pi-sdk/node_modules/@earendil-works/pi-coding-agent/dist/index.js')); if(r('semver/package.json').version!=='7.8.5'||r('undici/package.json').version!=='8.12.3')process.exit(1)"
+    && node --input-type=module -e "import {createRequire} from 'node:module'; import {realpathSync} from 'node:fs'; const r=createRequire(realpathSync('/opt/pi-sdk/node_modules/@earendil-works/pi-coding-agent/dist/index.js')); if(r('semver/package.json').version!=='7.8.5'||r('undici/package.json').version!=='8.14.1')process.exit(1)"
 # Distribute debugpy separately from the immutable SDK archive. No sandbox
 # network is required, and existing SDK installations are not replaced.
 RUN apt-get update \
