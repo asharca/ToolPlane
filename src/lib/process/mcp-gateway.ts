@@ -66,8 +66,8 @@ async function proxyRpcRequest(
       outcome: reason || failed || status >= 400 ? "error" : "success",
       secrets,
       payloadPolicy: "diagnostic",
-      ...(body && !Array.isArray(body) && "method" in body && terminal
-        ? { detail: () => ({ request: body, response: terminal }) }
+      ...(body !== undefined || terminal !== null
+        ? { detail: () => ({ request: body ?? null, response: terminal }) }
         : {}),
     });
   const reject = async (

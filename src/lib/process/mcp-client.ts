@@ -72,6 +72,8 @@ export type McpRpcOptions = {
   internal?: boolean;
   /** Per-call sandbox environment variables forwarded with internal token auth. */
   extraSandboxEnv?: Record<string, string>;
+  /** Logical Deployment ID for observability when the first argument is a session-scoped process ID. */
+  deploymentId?: string;
 };
 
 export type McpToolCatalogOptions = McpRpcOptions & {
@@ -407,9 +409,10 @@ export async function mcpRpc(
     oauth?.redactionValues ??
     liveMcpRuntimeSnapshot(deploymentId)?.redactionValues ??
     [];
+  const logDeploymentId = options.deploymentId ?? deploymentId;
   return withLogContext(
     {
-      deploymentId,
+      deploymentId: logDeploymentId,
       callId: getLogContext()?.callId ?? randomUUID(),
       secrets: [...existingSecrets, ...extraSecrets],
     },
@@ -484,7 +487,10 @@ export async function listMcpTools(
     let responseBytes = 0;
     try {
       result = await withLogContext(
-        { deploymentId, secrets: [...requestRedactionValues] },
+        {
+          deploymentId: options.deploymentId ?? deploymentId,
+          secrets: [...requestRedactionValues],
+        },
         () =>
           mcpRpcAtPort(
             before.port,

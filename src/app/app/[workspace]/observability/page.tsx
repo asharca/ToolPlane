@@ -24,7 +24,7 @@ import {
 import { resolveUserTimeZone } from "@/lib/timezone";
 import { WorkspaceAgentUsage } from "@/components/dashboard/AgentUsagePanel";
 import { ChannelObservability } from "@/components/observability/ChannelObservability";
-
+import { ObservabilitySubTabs } from "@/components/observability/ObservabilitySubTabs";
 export const dynamic = "force-dynamic";
 
 function compact(n: number): string {
@@ -137,30 +137,25 @@ export default async function ObservabilityPage({
   const ws = await resolveWorkspaceScope({ slug }, user.id);
   if (!ws) redirect("/app");
   const base = `/app/${slug}/observability`;
+  const preservedLogQuery = {
+    ...(query.range ? { range: query.range } : {}),
+    ...(query.since ? { since: query.since } : {}),
+    ...(query.until ? { until: query.until } : {}),
+    ...(query.q ? { q: query.q } : {}),
+  };
   const subTabNav =
     subTabs.length > 1 ? (
-      <nav
-        aria-label={t("observability")}
-        className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-card p-0.5 border border-border"
-      >
-        {subTabs.map((item) => {
-          const active = item.key === current;
-          return (
-            <Link
-              key={item.key}
-              href={`${base}?tab=${item.key}`}
-              aria-current={active ? "page" : undefined}
-              className={
-                active
-                  ? "rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
-                  : "rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-              }
-            >
-              {item.label}
-            </Link>
-          );
-        })}
-      </nav>
+      <ObservabilitySubTabs
+        tabs={subTabs}
+        current={current}
+        basePath={base}
+        preservedQuery={
+          current === "usage" || current === "agent-usage"
+            ? undefined
+            : preservedLogQuery
+        }
+        ariaLabel={t("observability")}
+      />
     ) : null;
   if (current === "channels") {
     return (
@@ -198,7 +193,12 @@ export default async function ObservabilityPage({
     return (
       <DashboardPage>
         <DashboardHeader title={t("observability")} />
-        <TabBar tabs={primaryTabs} current={current} basePath={base} />
+        <TabBar
+          tabs={primaryTabs}
+          current={current}
+          basePath={base}
+          query={preservedLogQuery}
+        />
         {subTabNav}
         <LogExplorer
           key={`${ws.id}:${current}`}

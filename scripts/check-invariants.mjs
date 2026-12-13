@@ -203,15 +203,40 @@ for (const file of readdirSync("src", { recursive: true })) {
   const visit = (node) => {
     const scoped = hasTranslations && ts.isFunctionLike(node);
     if (scoped) scopes.push(new Map());
-    if (
-      hasTranslations &&
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer
-    ) {
-      const namespace = translatorNamespace(node.initializer);
-      if (namespace !== undefined)
-        scopes[scopes.length - 1].set(node.name.text, namespace);
+    if (hasTranslations && ts.isVariableDeclaration(node) && node.initializer) {
+      if (ts.isIdentifier(node.name)) {
+        const namespace = translatorNamespace(node.initializer);
+        if (namespace !== undefined)
+          scopes[scopes.length - 1].set(node.name.text, namespace);
+      } else if (ts.isArrayBindingPattern(node.name)) {
+        const init = ts.isAwaitExpression(node.initializer)
+          ? node.initializer.expression
+          : node.initializer;
+        if (
+          ts.isCallExpression(init) &&
+          ts.isPropertyAccessExpression(init.expression) &&
+          ts.isIdentifier(init.expression.expression) &&
+          init.expression.expression.text === "Promise" &&
+          init.expression.name.text === "all" &&
+          init.arguments.length === 1 &&
+          ts.isArrayLiteralExpression(init.arguments[0])
+        ) {
+          const expressions = init.arguments[0].elements;
+          for (let i = 0; i < node.name.elements.length; i++) {
+            const binding = node.name.elements[i];
+            const expr = expressions[i];
+            if (
+              !expr ||
+              !ts.isBindingElement(binding) ||
+              !ts.isIdentifier(binding.name)
+            )
+              continue;
+            const namespace = translatorNamespace(expr);
+            if (namespace !== undefined)
+              scopes[scopes.length - 1].set(binding.name.text, namespace);
+          }
+        }
+      }
     }
     if (hasTranslations && ts.isCallExpression(node) && node.arguments.length) {
       const callee = node.expression;

@@ -219,11 +219,7 @@ export async function getSystemOverview(
   });
 
   const [
-    users,
-    admins,
-    suspended,
-    newUsers7d,
-    newUsersInWindow,
+    userCounts,
     workspaces,
     memberships,
     agents,
@@ -252,11 +248,22 @@ export async function getSystemOverview(
     openFeedbackCount,
     topOpenFeedbacks,
   ] = await Promise.all([
-    db.user.count(),
-    db.user.count({ where: { role: "admin" } }),
-    db.user.count({ where: { status: "suspended" } }),
-    db.user.count({ where: { createdAt: { gte: since7d } } }),
-    db.user.count({ where: { createdAt: { gte: since } } }),
+    db.$queryRaw<
+      Array<{
+        users: number;
+        admins: number;
+        suspended: number;
+        newUsers7d: number;
+        newUsersInWindow: number;
+      }>
+    >(Prisma.sql`
+      SELECT
+        count(*)::int AS users,
+        count(*) FILTER (WHERE role = 'admin')::int AS admins,
+        count(*) FILTER (WHERE status = 'suspended')::int AS suspended,
+        count(*) FILTER (WHERE "createdAt" >= ${since7d})::int AS "newUsers7d",
+        count(*) FILTER (WHERE "createdAt" >= ${since})::int AS "newUsersInWindow"
+      FROM "User"`),
     db.workspace.count(),
     db.membership.count(),
     db.agent.count(),
@@ -396,7 +403,13 @@ export async function getSystemOverview(
       },
     }),
   ]);
-
+  const {
+    users = 0,
+    admins = 0,
+    suspended = 0,
+    newUsers7d = 0,
+    newUsersInWindow = 0,
+  } = userCounts[0] ?? {};
   const { total, errors, avgMs, p95Ms } = logs;
   const workspaceIdsToResolve = [
     ...new Set([

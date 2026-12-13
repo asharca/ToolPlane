@@ -8,12 +8,23 @@ import { FormSelect } from "@/components/ui/FormSelect";
 const fieldClass =
   "h-9 rounded-md border border-input bg-background px-3 text-sm";
 
-export function TimeRangePicker({ filter }: { filter: TimeFilter }) {
+export function TimeRangePicker({
+  filter,
+  onRangeChange,
+  compact = false,
+}: {
+  filter: TimeFilter;
+  onRangeChange?: (range: NonNullable<TimeFilter["range"]>) => void;
+  compact?: boolean;
+}) {
   const t = useTranslations("console.observability.viewer");
   const fieldId = useId();
   const [range, setRange] = useState(filter.range ?? "24h");
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
+  useEffect(() => {
+    setRange(filter.range ?? "24h");
+  }, [filter.range]);
   useEffect(() => {
     function localInput(value?: string) {
       if (!value) return "";
@@ -27,18 +38,24 @@ export function TimeRangePicker({ filter }: { filter: TimeFilter }) {
     setUntil(localInput(filter.until));
   }, [filter.since, filter.until]);
   return (
-    <div className="flex flex-wrap items-end gap-2">
-      <div className="grid gap-1 text-xs text-muted-foreground">
-        <label htmlFor={fieldId}>{t("timeRange")}</label>
+    <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={
+          compact ? "min-w-0" : "grid gap-1 text-xs text-muted-foreground"
+        }
+      >
+        {!compact && <label htmlFor={fieldId}>{t("timeRange")}</label>}
         <FormSelect
           id={fieldId}
           name="range"
           label={t("timeRange")}
           value={range}
-          onValueChange={(value) =>
-            setRange(value as NonNullable<TimeFilter["range"]>)
-          }
-          className="w-36"
+          onValueChange={(value) => {
+            const next = value as NonNullable<TimeFilter["range"]>;
+            setRange(next);
+            onRangeChange?.(next);
+          }}
+          className="w-32"
           options={["1h", "24h", "7d", "30d", "custom"].map((value) => ({
             value,
             label: t(`ranges.${value}`),

@@ -48,9 +48,18 @@ export function AgentClonePanel({
 
   useEffect(() => {
     if (state.error)
-      notify(t.has(state.error) ? t(state.error) : state.error, {
-        severity: "error",
-      });
+      notify(
+        t.has(`modelRouting.errors.${state.error}`)
+          ? t(`modelRouting.errors.${state.error}`)
+          : t.has(`piPackageErrors.${state.error}`)
+            ? t(`piPackageErrors.${state.error}`)
+            : t.has(state.error)
+              ? t(state.error)
+              : state.error,
+        {
+          severity: "error",
+        },
+      );
   }, [state, t]);
 
   return (

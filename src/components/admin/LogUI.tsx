@@ -30,16 +30,16 @@ export function LogTimestamp({
     <time
       dateTime={iso}
       title={iso}
-      className="block whitespace-nowrap font-mono text-xs tabular-nums"
+      className="inline-block whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground"
     >
-      <span className="block text-foreground">
-        {compact ? `${iso.slice(11, 23)} UTC` : iso.slice(11, 23)}
-      </span>
-      {!compact ? (
-        <span className="mt-1 block text-muted-foreground">
-          {iso.slice(0, 10)}
-        </span>
-      ) : null}
+      {compact ? (
+        <span className="text-foreground">{`${iso.slice(11, 19)} UTC`}</span>
+      ) : (
+        <>
+          <span className="text-muted-foreground">{iso.slice(5, 10)} </span>
+          <span className="text-foreground">{iso.slice(11, 19)}</span>
+        </>
+      )}
     </time>
   );
 }

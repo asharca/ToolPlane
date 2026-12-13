@@ -88,6 +88,8 @@ const resourceReviewPublicErrors: Record<string, true> = {
   MCP_CREDENTIAL_MIGRATION_REQUIRED: true,
   PI_PACKAGE_ENV_INCOMPLETE: true,
   PI_PACKAGE_ENV_CONFLICT: true,
+  AGENT_MODEL_UNAVAILABLE: true,
+  AGENT_ADVISOR_INVALID: true,
 };
 
 function resourceReviewError(error: unknown) {
@@ -288,7 +290,10 @@ export async function createAgentAction(
       ? await getProvider(ctx.ws.id, providerId)
       : null;
     if (!provider || !model || !provider.models.includes(model)) {
-      throw new Error("Choose an available model.");
+      throw new AgentConfigurationError(
+        "Choose an available model.",
+        "AGENT_MODEL_UNAVAILABLE",
+      );
     }
     const agent = await createConfiguredAgent(
       ctx.ws.id,

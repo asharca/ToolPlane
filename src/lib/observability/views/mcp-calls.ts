@@ -97,6 +97,8 @@ function criteria(scope: ViewScope, input: McpCallFilter, until?: string) {
   }
   return {
     workspaceId: filters.workspaceId,
+    since: filters.since,
+    until: filters.until,
     where: Prisma.join(terms, " AND "),
     slowMs: specific.slowMs,
   };
@@ -106,9 +108,13 @@ function criteria(scope: ViewScope, input: McpCallFilter, until?: string) {
 function canonicalCalls(
   workspaceId?: string,
   source: McpCallFilter["source"] = "calls",
+  window?: { since: Date; until: Date },
 ) {
   const workspace = workspaceId
     ? Prisma.sql`AND e."workspaceId" = ${workspaceId}`
+    : Prisma.empty;
+  const timeRange = window
+    ? Prisma.sql`AND e."createdAt" >= ${window.since} AND e."createdAt" <= ${window.until}`
     : Prisma.empty;
   // Platform plumbing and Agent tool calls have no gateway peer; each is listed on its own tab.
   if (source !== "calls")
@@ -117,7 +123,7 @@ function canonicalCalls(
         COALESCE(e.attributes->'data'->>'tokenId', e.attributes->'data'->>'apiTokenId') AS "tokenId",
         e."rpcMethod" AS "callMethod", e."toolName" AS "callTool"
       FROM "LogEvent" e
-      WHERE ${source === "tools" ? Prisma.sql`e.domain = 'agent' AND e."eventName" = 'sandbox.tool'` : Prisma.sql`e.domain = 'mcp' AND e."eventName" = 'mcp.internal'`} ${workspace}
+      WHERE ${source === "tools" ? Prisma.sql`e.domain = 'agent' AND e."eventName" = 'sandbox.tool'` : Prisma.sql`e.domain = 'mcp' AND e."eventName" = 'mcp.internal'`} ${workspace} ${timeRange}
     )`;
   return Prisma.sql`WITH canonical AS (
     SELECT e.*,
@@ -125,7 +131,7 @@ function canonicalCalls(
       COALESCE(e."rpcMethod", NULLIF(split_part(split_part(e.path, '#', 2), ':', 1), '')) AS "callMethod",
       COALESCE(e."toolName", NULLIF(split_part(split_part(e.path, '#', 2), ':', 2), '')) AS "callTool"
     FROM "LogEvent" e
-    WHERE e.domain = 'mcp' AND e."eventName" IN ('gateway.request', 'mcp.rpc') ${workspace}
+    WHERE e.domain = 'mcp' AND e."eventName" IN ('gateway.request', 'mcp.rpc') ${workspace} ${timeRange}
       AND NOT EXISTS (
         SELECT 1 FROM "LogEvent" peer
         WHERE peer.domain = 'mcp' AND peer."workspaceId" IS NOT DISTINCT FROM e."workspaceId"
@@ -244,7 +250,10 @@ export async function listMcpCalls(
   const keyset = after
     ? Prisma.sql`AND (e."createdAt", e.id) < (${new Date(after.createdAt)}, ${after.id})`
     : Prisma.empty;
-  const canonical = canonicalCalls(query.workspaceId, filter.source);
+  const canonical = canonicalCalls(query.workspaceId, filter.source, {
+    since: query.since,
+    until: query.until,
+  });
   const [rows, stats] = await Promise.all([
     db.$queryRaw<
       CallRow[]
@@ -283,7 +292,7 @@ export async function pollMcpCalls(
   const query = criteria(scope, filter, until);
   const rows = await db.$queryRaw<
     CallRow[]
-  >(Prisma.sql`${canonicalCalls(query.workspaceId, filter.source)}
+  >(Prisma.sql`${canonicalCalls(query.workspaceId, filter.source, { since: query.since, until: query.until })}
     SELECT e.* ${searchableCalls} WHERE ${query.where}
     AND (e."createdAt", e.id) > (${new Date(after.createdAt)}, ${after.id})
     ORDER BY e."createdAt" ASC, e.id ASC LIMIT 50`);

@@ -31,6 +31,7 @@ export function AgentRunTable({
   return (
     <DashboardTable
       minWidth="56rem"
+      selectable={false}
       adjustableColumns={false}
       headers={[
         ...(showWorkspace ? [{ label: t("workspace") }] : []),
@@ -38,9 +39,9 @@ export function AgentRunTable({
         { label: t("source") },
         { label: t("actor") },
         { label: t("status") },
-        { label: t("toolCallsAndDelegations") },
-        { label: t("duration") },
-        { label: t("time") },
+        { label: t("toolCallsAndDelegations"), align: "right" },
+        { label: t("duration"), align: "right" },
+        { label: t("time"), align: "right" },
       ]}
       rows={items.map((item) => ({
         id: item.taskId,
@@ -74,7 +75,9 @@ export function AgentRunTable({
           </span>,
           item.actor.name,
           <StatusBadge key="state" status={item.state} />,
-          `${item.toolCallCount} / ${item.delegationCount}`,
+          <span key="counts" className="tabular-nums text-muted-foreground">
+            {item.toolCallCount} / {item.delegationCount}
+          </span>,
           <Duration key="duration" ms={item.durationMs} />,
           <RelativeTime key="time" value={item.startedAt} />,
         ],

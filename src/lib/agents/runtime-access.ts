@@ -230,6 +230,10 @@ export function bindRuntimeLogContext(payload: AgentRuntimeTokenPayload) {
     workspaceId: payload.workspaceId,
     agentId: payload.agentId,
     providerId: payload.providerId,
+    ...(payload.a2aTaskId ? { taskId: payload.a2aTaskId } : {}),
+    ...(payload.conversationId
+      ? { conversationId: payload.conversationId }
+      : {}),
     ...(payload.traceId
       ? { traceId: payload.traceId, parentSpanId: payload.parentSpanId }
       : {}),

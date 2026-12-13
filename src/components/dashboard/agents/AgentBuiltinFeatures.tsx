@@ -12,6 +12,7 @@ import {
   Globe,
   History,
   ListTodo,
+  SlidersHorizontal,
   SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
@@ -35,6 +36,7 @@ const FEATURE_ICONS: Record<AgentBuiltinFeatureId, LucideIcon> = {
   codeRun: Braces,
   codeIntel: Bug,
   rewind: History,
+  workspaceControl: SlidersHorizontal,
 };
 
 /** The desktop image switch; the image lives in the revision environment, not in tool lists. */
