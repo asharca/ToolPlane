@@ -286,6 +286,10 @@ export function runtimeExternalSandboxProxyUrl(sandboxId: string): string {
   return `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/sandboxes/${encodeURIComponent(sandboxId)}/rpc`;
 }
 
+export function runtimeExternalSandboxFilesUrl(sandboxId: string): string {
+  return `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/sandboxes/${encodeURIComponent(sandboxId)}/files`;
+}
+
 export function runtimeProviderUrl(
   baseUrl: string,
   path: readonly string[],

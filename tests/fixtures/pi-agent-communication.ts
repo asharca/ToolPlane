@@ -9,6 +9,7 @@ export type HttpFixture = { base: string; errors: unknown[]; close(): Promise<vo
 export type RemotePeerFixture = HttpFixture & {
   calls: Array<{ method: string; body: unknown; authorization: string | null }>;
   tasks: Map<string, Task>;
+  contexts: Set<string>;
   behavior: { state: string; loseSendResponse: boolean };
 };
 
@@ -47,6 +48,7 @@ export async function remotePeerFixture(): Promise<RemotePeerFixture> {
   const calls: Array<{ method: string; body: unknown; authorization: string | null }> = [];
   const tasks = new Map<string, Task>();
   const behavior = { state: 'TASK_STATE_WORKING', loseSendResponse: false };
+  const contexts = new Set<string>();
   const unsupported = async (): Promise<never> => { throw new UnsupportedOperationError(); };
   const lookup = (id: string) => {
     const task = tasks.get(id);
@@ -55,9 +57,14 @@ export async function remotePeerFixture(): Promise<RemotePeerFixture> {
   };
   const handler: A2ARequestHandler = {
     async getAgentCard() { return AgentCard.fromJSON(remoteCard()); },
-    async sendMessage() {
+    async sendMessage(params) {
+      // Follow-ups join a known context; a forgotten context is rejected before any work is accepted.
+      const requested = params.message?.contextId;
+      if (requested && !contexts.has(requested)) throw new TaskNotFoundError();
       const id = `private-peer-${randomUUID()}`;
-      const task = Task.fromJSON({ ...remoteTask(behavior.state), id, contextId: `private-context-${randomUUID()}` });
+      const contextId = requested || `private-context-${randomUUID()}`;
+      contexts.add(contextId);
+      const task = Task.fromJSON({ ...remoteTask(behavior.state), id, contextId });
       tasks.set(id, task);
       return task;
     },
@@ -80,6 +87,6 @@ export async function remotePeerFixture(): Promise<RemotePeerFixture> {
     if (body.method === 'SendMessage' && behavior.loseSendResponse) return new Response('Acknowledgement lost', { status: 502 });
     return Response.json(response);
   });
-  return { ...server, calls, tasks, behavior };
+  return { ...server, calls, tasks, contexts, behavior };
 }
 

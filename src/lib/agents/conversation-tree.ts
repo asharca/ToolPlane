@@ -32,6 +32,7 @@ import { kickWorkCoordinator } from "@/lib/work/coordinator";
 import { startWorkOutput } from "@/lib/work/run-control";
 import { logSystemEvent } from "@/lib/observability/system";
 import { AGENT_PROMPT_INVOCATION_PART } from "./prompt-invocation";
+import { encodePiLeafRewind } from "./pi-rewind";
 
 export class ConversationTreeError extends Error {
   constructor(
@@ -184,12 +185,42 @@ export async function mutateWorkConversationTree(input: {
           if (!target) throw new ConversationTreeError("messageNotFound", 404);
           if (input.action !== "branch" && target.role !== "user")
             throw new ConversationTreeError("userMessageRequired", 400);
-          if (!target.piEntryId)
-            throw new ConversationTreeError("piEntryMappingMissing");
           const index = messages.findIndex(
             (message) => message.id === target.id,
           );
-          if (input.action === "branch")
+          let piRewindEntryId: string | null = target.piEntryId ?? null;
+          if (!piRewindEntryId) {
+            // Only a failed turn's latest user message can retry without its own
+            // piEntryId (e.g., failed during sandbox/MCP/image prep before Pi wrote
+            // an entry). Idle/unmapped history and edit/branch still fail closed.
+            if (input.action !== "retry" || current.status !== "failed") {
+              throw new ConversationTreeError("piEntryMappingMissing");
+            }
+            const trailingMessages = messages.slice(index);
+            if (
+              trailingMessages.some((message) => Boolean(message.piEntryId))
+            ) {
+              throw new ConversationTreeError("piEntryMappingMissing");
+            }
+            if (target.piRewindEntryId) {
+              piRewindEntryId = target.piRewindEntryId;
+            } else {
+              const priorUser = messages
+                .slice(0, index)
+                .findLast((message) => message.role === "user");
+              if (priorUser) {
+                if (!priorUser.piTurnLeafId) {
+                  throw new ConversationTreeError("piEntryMappingMissing");
+                }
+                piRewindEntryId = encodePiLeafRewind(priorUser.piTurnLeafId);
+              } else {
+                piRewindEntryId = null;
+              }
+            }
+          }
+          if (input.action === "branch") {
+            if (!target.piEntryId)
+              throw new ConversationTreeError("piEntryMappingMissing");
             return {
               kind: "branch" as const,
               current,
@@ -197,6 +228,7 @@ export async function mutateWorkConversationTree(input: {
               entryId: target.piEntryId,
               prefix: messages.slice(0, index + 1),
             };
+          }
           const text = input.action === "edit" ? input.text?.trim() : undefined;
           if (input.action === "edit" && (!text || text.length > 20_000))
             throw new ConversationTreeError("invalidText", 400);
@@ -232,7 +264,7 @@ export async function mutateWorkConversationTree(input: {
               conversationId: scope.id,
               role: "user",
               parts: parts as Prisma.InputJsonValue,
-              piRewindEntryId: target.piEntryId,
+              piRewindEntryId,
               textCharacters: text?.length ?? target.textCharacters,
               createdAt: new Date(
                 Math.max(

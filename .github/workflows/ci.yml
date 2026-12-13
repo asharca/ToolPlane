@@ -153,10 +153,10 @@ jobs:
         run: pnpm exec prisma migrate deploy
 
 
-      - name: Build Pi package capture sandbox
+      - name: Build Pi runtime image
         run: |
-          debug_image=$(node --input-type=module -e "import { PI_DEBUGPY_CAPTURE_IMAGE } from './src/lib/agents/pi-version.ts'; console.log(PI_DEBUGPY_CAPTURE_IMAGE)")
-          docker build --target pi-package-capture -t toolplane-pi-package-capture:1.5.2 -t "$debug_image" .
+          runtime_image=$(node --input-type=module -e "import { PI_RUNTIME_IMAGE } from './src/lib/agents/pi-version.ts'; console.log(PI_RUNTIME_IMAGE)")
+          docker build --target pi-package-capture -t "$runtime_image" .
 
       - name: Build optional LSP tools image
         run: docker build --target lsp-tools -t "$TOOLPLANE_LSP_TOOLS_IMAGE" .

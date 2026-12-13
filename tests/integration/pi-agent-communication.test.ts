@@ -22,6 +22,7 @@ import {
   TaskState,
   Task,
 } from "@a2a-js/sdk";
+import { z } from "zod";
 import { ClientFactory, JsonRpcTransportFactory } from "@a2a-js/sdk/client";
 import { A2A_ERROR_CODE } from "@a2a-js/sdk/errors";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -288,13 +289,18 @@ async function delegate(
   expect(result.taskId).toEqual(expect.any(String));
   return result.taskId;
 }
-async function remoteSubmit(client: Client, messageId = randomUUID()) {
+async function remoteSubmit(
+  client: Client,
+  messageId = randomUUID(),
+  extra: Record<string, unknown> = {},
+) {
   return (
     await call(client, "pi_a2a_submit", {
       target: `remote:${remoteId}`,
       message: "Review only the supplied public text",
       messageId,
       wait: false,
+      ...extra,
     })
   ).taskId;
 }
@@ -496,6 +502,7 @@ beforeEach(async () => {
   });
   peer.calls.length = 0;
   peer.tasks.clear();
+  peer.contexts.clear();
   peer.behavior.state = "TASK_STATE_WORKING";
   peer.behavior.loseSendResponse = false;
   inboundResponses.length = 0;
@@ -1059,6 +1066,66 @@ describe("external SDK boundary and remote receipt ownership", () => {
     expect(
       (await db.a2ATask.findUniqueOrThrow({ where: { id } })).remoteTaskId,
     ).toBeNull();
+  });
+
+  it("continues a finished remote child in its peer context and starts a new one once the peer forgets it", async () => {
+    const client = await connect(await root());
+    peer.behavior.state = "TASK_STATE_COMPLETED";
+    const first = await remoteSubmit(client);
+    await executeAgentTask(first);
+    const previous = await db.a2ATask.findUniqueOrThrow({
+      where: { id: first },
+    });
+    expect(previous.state).toBe(TaskState.TASK_STATE_COMPLETED);
+    const followUp = await remoteSubmit(client, randomUUID(), {
+      taskId: first,
+    });
+    await executeAgentTask(followUp);
+    const SentMessage = z.object({
+      params: z.object({
+        message: z.object({
+          messageId: z.string(),
+          taskId: z.string().optional(),
+          contextId: z.string().optional(),
+          referenceTaskIds: z.array(z.string()).optional(),
+        }),
+      }),
+    });
+    const sent = (index: number) =>
+      SentMessage.parse(peer.calls[index].body).params.message;
+    expect(sent(1)).toMatchObject({
+      contextId: previous.remoteContextId,
+      referenceTaskIds: [previous.remoteTaskId],
+    });
+    expect(sent(1).taskId ?? "").toBe("");
+    expect(
+      await db.a2ATask.findUniqueOrThrow({ where: { id: followUp } }),
+    ).toMatchObject({
+      contextId: previous.contextId,
+      state: TaskState.TASK_STATE_COMPLETED,
+      remoteContextId: previous.remoteContextId,
+    });
+    peer.contexts.clear();
+    const fresh = await remoteSubmit(client, randomUUID(), {
+      taskId: followUp,
+    });
+    await executeAgentTask(fresh);
+    expect(peer.calls.map((entry) => entry.method)).toEqual([
+      "SendMessage",
+      "SendMessage",
+      "SendMessage",
+      "SendMessage",
+    ]);
+    expect(sent(2).contextId).toBe(previous.remoteContextId);
+    expect(sent(3).contextId ?? "").toBe("");
+    expect(sent(3).messageId).toBe(sent(2).messageId);
+    const restarted = await db.a2ATask.findUniqueOrThrow({
+      where: { id: fresh },
+    });
+    expect(restarted.state).toBe(TaskState.TASK_STATE_COMPLETED);
+    expect(restarted.remoteContextId).toEqual(expect.any(String));
+    expect(restarted.remoteContextId).not.toBe(previous.remoteContextId);
+    expect(peer.tasks.size).toBe(3);
   });
 
   it("accepts a personal-token SDK caller on the actual inbound route and permits only its task reads/cancel", async () => {

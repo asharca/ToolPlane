@@ -24,6 +24,7 @@ import {
   runtimeAbortSignal,
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
+import { ensureRuntimeImage } from "./runtime-images";
 
 export const LSP_TOOLS_IMAGE =
   process.env.TOOLPLANE_LSP_TOOLS_IMAGE?.trim() ||
@@ -41,7 +42,6 @@ type Artifact = {
   sha256: string;
   directory: string;
   installer: string;
-  imageId: string;
 };
 type CachedArtifact = Artifact & { identity: Identity };
 export type LspRuntimeVolume = {
@@ -160,7 +160,6 @@ async function readCached(
     sha256: metadata.sha256 as string,
     directory: `/workspace/.toolplane-tools/lsp/${metadata.sha256}`,
     installer,
-    imageId,
     identity: before,
   };
 }
@@ -168,26 +167,8 @@ async function readCached(
 async function prepare(): Promise<CachedArtifact> {
   assertRuntimeOwner(true);
   const signal = runtimeAbortSignal();
-  const image = JSON.parse(
-    (
-      await execute(
-        "docker",
-        ["image", "inspect", LSP_TOOLS_IMAGE, "--format", "{{json .}}"],
-        { signal, timeout: 30_000 },
-      )
-    ).stdout,
-  );
-  if (
-    !/^sha256:[a-f0-9]{64}$/.test(image.Id) ||
-    image.Os !== "linux" ||
-    image.Architecture !==
-      (process.arch === "x64"
-        ? "amd64"
-        : process.arch === "arm64"
-          ? "arm64"
-          : "unsupported")
-  )
-    throw fail();
+  // Only revisions that enable lsp reach here, so only they pull the image.
+  const imageId = await ensureRuntimeImage(LSP_TOOLS_IMAGE);
   const installer = await readFile(
     join(process.cwd(), "scripts/lsp-tools-install.mjs"),
     "utf8",
@@ -203,14 +184,14 @@ async function prepare(): Promise<CachedArtifact> {
   });
   if ((await realpath(/* turbopackIgnore: true */ parent)) !== parent)
     throw fail();
-  const cacheDirectory = join(parent, image.Id.slice(7));
+  const cacheDirectory = join(parent, imageId.slice(7));
   const release = await cacheLock(cacheDirectory);
   const stage = `${cacheDirectory}.prepare-${randomUUID()}`;
   const name = `toolplane-lsp-export-${randomUUID()}`;
   const path = join(stage, "lsp.archive");
   let child: ChildProcess | undefined;
   try {
-    const cached = await readCached(cacheDirectory, image.Id, installer).catch(
+    const cached = await readCached(cacheDirectory, imageId, installer).catch(
       () => null,
     );
     if (cached) {
@@ -236,7 +217,7 @@ async function prepare(): Promise<CachedArtifact> {
         "no-new-privileges",
         "--entrypoint",
         "node",
-        image.Id,
+        imageId,
         "--input-type=module",
         "-",
       ],
@@ -289,7 +270,7 @@ async function prepare(): Promise<CachedArtifact> {
     await writeFile(
       /* turbopackIgnore: true */ join(stage, "artifact.json"),
       JSON.stringify({
-        imageId: image.Id,
+        imageId,
         platform: "linux",
         arch: process.arch,
         sha256,
@@ -311,7 +292,6 @@ async function prepare(): Promise<CachedArtifact> {
       sha256,
       directory: `/workspace/.toolplane-tools/lsp/${sha256}`,
       installer,
-      imageId: image.Id,
       identity: await identity(archivePath),
     };
   } catch {
@@ -368,7 +348,6 @@ export function prepareLspRuntime(): Promise<Artifact> {
       sha256: artifact.sha256,
       directory: artifact.directory,
       installer: artifact.installer,
-      imageId: artifact.imageId,
     };
   }, true);
 }
@@ -396,6 +375,7 @@ if (!(await verifyLspArtifact(sha256))) {
 }
 chmodLspTreeReadable(directory);
 `;
+  const imageId = await ensureRuntimeImage(LSP_TOOLS_IMAGE);
   const ownerSignal = runtimeAbortSignal();
   assertRuntimeOwner(true);
   const child = spawn(
@@ -417,7 +397,7 @@ chmodLspTreeReadable(directory);
       `type=volume,src=${volume},dst=/workspace`,
       "--entrypoint",
       "node",
-      artifact.imageId,
+      imageId,
       "--input-type=module",
       "-e",
       script,

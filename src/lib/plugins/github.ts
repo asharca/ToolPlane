@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { safeSkillFilePath } from "@/lib/skills/bundle";
+import { normalizedSkillDescription } from "@/lib/skills/frontmatter";
 
 export class GithubRegistryError extends Error {
   constructor(readonly code: string) {
@@ -66,7 +67,10 @@ const indexSchema = z
     plugins: z.array(pluginEntrySchema).max(200),
   })
   .strict();
-export type GithubRegistryEntry = z.infer<typeof pluginEntrySchema>;
+export type GithubRegistryEntry = z.infer<typeof pluginEntrySchema> & {
+  /** Skill directories of a skills-only repository; never read from registry.json. */
+  skills?: readonly string[];
+};
 export function parseGithubRegistryIndex(raw: unknown) {
   if (
     raw &&
@@ -87,6 +91,17 @@ export function parseGithubRegistryIndex(raw: unknown) {
   return { schemaVersion: 3 as const, plugins };
 }
 
+/** Plugin identifier derived from a package or repository name. */
+function pluginId(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/^@/, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64)
+    .replace(/-$/, "");
+}
+
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_DIRECTORY_BYTES = 32 * 1024 * 1024;
@@ -103,6 +118,71 @@ const treeSchema = z.object({
   tree: z.array(treeEntrySchema).max(100_000),
 });
 type TreeEntry = z.infer<typeof treeEntrySchema>;
+const REGULAR_FILE_MODES = ["100644", "100755"];
+
+/** Directories directly containing a regular `SKILL.md` ("" is the repository root). */
+function skillDirectories(tree: TreeEntry[]) {
+  const directories = new Set<string>();
+  for (const entry of tree) {
+    if (
+      entry.type !== "blob" ||
+      !REGULAR_FILE_MODES.includes(entry.mode) ||
+      (entry.path !== "SKILL.md" && !entry.path.endsWith("/SKILL.md")) ||
+      !pathSchema.safeParse(entry.path).success
+    )
+      continue;
+    directories.add(entry.path.slice(0, -"SKILL.md".length).replace(/\/$/, ""));
+  }
+  return [...directories].sort();
+}
+
+/**
+ * In-memory Pi manifest for a skills-only repository. It lists only the skill
+ * directories and declares no other capability. The version is derived from the
+ * captured skill files, so commits that leave them untouched keep the version.
+ */
+function skillsPackageFile(
+  repository: string,
+  skills: readonly string[],
+  files: { path: string; data: Buffer; executable: boolean }[],
+) {
+  const repositoryName = repository.split("/")[1];
+  const skillFile =
+    skills.length === 1
+      ? files.find(
+          (file) =>
+            file.path === (skills[0] ? `${skills[0]}/SKILL.md` : "SKILL.md"),
+        )
+      : undefined;
+  const description = skillFile
+    ? normalizedSkillDescription(null, skillFile.data.toString("utf8"))?.slice(
+        0,
+        4000,
+      )
+    : undefined;
+  const metadata = {
+    displayName: repositoryName,
+    ...(description ? { description } : {}),
+    keywords: ["skills"],
+    pi: {
+      skills: skills.map((directory) => (directory ? `./${directory}` : ".")),
+    },
+  };
+  const name = pluginId(repositoryName);
+  const hash = createHash("sha256").update(JSON.stringify([name, metadata]));
+  for (const file of files)
+    hash
+      .update(JSON.stringify([file.path, file.data.length, file.executable]))
+      .update(file.data);
+  const version = `0.0.0-skills-${hash.digest("hex").slice(0, 12)}`;
+  return {
+    path: "package.json",
+    data: Buffer.from(
+      `${JSON.stringify({ name, version, ...metadata }, null, 2)}\n`,
+    ),
+    executable: false,
+  };
+}
 
 async function boundedBody(
   response: Response,
@@ -315,29 +395,31 @@ export class GithubRegistryTransport {
       throw new GithubRegistryError("registry_too_large");
     return data;
   }
-  async index(repository: string, commit: string) {
-    const entry = (await this.tree(repository, commit)).find(
-      (item) => item.path === "registry.json",
-    );
+  async index(
+    repository: string,
+    commit: string,
+  ): Promise<{ schemaVersion: 3; plugins: GithubRegistryEntry[] }> {
+    const tree = await this.tree(repository, commit);
+    const entry = tree.find((item) => item.path === "registry.json");
     if (!entry) {
-      const root = (await this.tree(repository, commit)).find(
-        (item) => item.path === "package.json",
-      );
-      if (!root) throw new GithubRegistryError("registry_index_invalid");
-      const pkg = z
-        .object({ name: z.string().min(1) })
-        .parse(parseJsonFile(await this.blob(repository, commit, root)));
-      const id = pkg.name
-        .toLowerCase()
-        .replace(/^@/, "")
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 64)
-        .replace(/-$/, "");
-      return parseGithubRegistryIndex({
+      const root = tree.find((item) => item.path === "package.json");
+      if (root) {
+        const pkg = z
+          .object({ name: z.string().min(1) })
+          .parse(parseJsonFile(await this.blob(repository, commit, root)));
+        return parseGithubRegistryIndex({
+          schemaVersion: 3,
+          plugins: [{ id: pluginId(pkg.name), path: "" }],
+        });
+      }
+      const skills = skillDirectories(tree);
+      if (!skills.length)
+        throw new GithubRegistryError("registry_index_invalid");
+      const index = parseGithubRegistryIndex({
         schemaVersion: 3,
-        plugins: [{ id, path: "" }],
+        plugins: [{ id: pluginId(repository.split("/")[1]), path: "" }],
       });
+      return { ...index, plugins: [{ ...index.plugins[0], skills }] };
     }
     if ((entry.size ?? Infinity) > 256 * 1024)
       throw new GithubRegistryError("registry_index_invalid");
@@ -381,12 +463,33 @@ export class GithubRegistryTransport {
     }
     return [...candidates].sort();
   }
-  async directory(repository: string, commit: string, path: string) {
-    if (path !== "" && !pathSchema.safeParse(path).success)
+  /** With `skills`, captures only those skill directories plus their synthesized Pi manifest. */
+  async directory(
+    repository: string,
+    commit: string,
+    path: string,
+    skills?: readonly string[],
+  ) {
+    if (
+      (path !== "" && !pathSchema.safeParse(path).success) ||
+      (skills && path !== "")
+    )
       throw new GithubRegistryError("github_path_invalid");
     const tree = await this.tree(repository, commit);
-    const entries =
-      path === ""
+    const roots = new Set(skills);
+    const inSkill = (file: string) => {
+      if (roots.has("")) return true;
+      for (
+        let slash = file.indexOf("/");
+        slash > 0;
+        slash = file.indexOf("/", slash + 1)
+      )
+        if (roots.has(file.slice(0, slash))) return true;
+      return false;
+    };
+    const entries = skills
+      ? tree.filter((entry) => inSkill(entry.path))
+      : path === ""
         ? tree
         : tree.filter((entry) => entry.path.startsWith(`${path}/`));
     if (!entries.length || entries.length > 10_000)
@@ -402,7 +505,7 @@ export class GithubRegistryTransport {
         throw new GithubRegistryError("github_path_invalid");
       seen.add(key);
       if (entry.type === "tree" && entry.mode === "040000") continue;
-      if (entry.type !== "blob" || !["100644", "100755"].includes(entry.mode))
+      if (entry.type !== "blob" || !REGULAR_FILE_MODES.includes(entry.mode))
         throw new GithubRegistryError("github_symlink_or_submodule_forbidden");
       bytes += entry.size ?? MAX_DIRECTORY_BYTES + 1;
       if (bytes > MAX_DIRECTORY_BYTES)
@@ -412,6 +515,11 @@ export class GithubRegistryTransport {
         data: await this.blob(repository, commit, entry),
         executable: entry.mode === "100755",
       });
+    }
+    if (skills) {
+      if (seen.has("package.json"))
+        throw new GithubRegistryError("github_path_invalid");
+      files.push(skillsPackageFile(repository, skills, files));
     }
     return files;
   }

@@ -345,14 +345,23 @@ export function MessageScroller({
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") return;
+    const viewport = viewportRef.current;
+    if (!content || !viewport || typeof ResizeObserver === "undefined") return;
 
+    let layout = "";
     const observer = new ResizeObserver(() => {
       scheduleRailSync();
+      const nextLayout = `${content.clientWidth}:${viewport.clientHeight}`;
+      const reflowed = layout !== "" && nextLayout !== layout;
+      layout = nextLayout;
       if (!followOutput || !followingRef.current) return;
-      scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+      // Resize observers run before paint: pinning a reflow (a side panel
+      // narrowing the transcript) here keeps the old offset from ever showing.
+      // Only output growth at a stable width animates.
+      scrollToEnd(reflowed || reduce || !smooth ? "auto" : "smooth");
     });
     observer.observe(content);
+    observer.observe(viewport);
 
     return () => observer.disconnect();
   }, [followOutput, reduce, scheduleRailSync, scrollToEnd, smooth]);

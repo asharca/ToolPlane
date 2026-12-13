@@ -172,6 +172,7 @@ export function BundledFiles({
         open={open}
         onOpenChange={setOpen}
         name={file?.path ?? ""}
+        sourceKey={file?.path ?? ""}
         size={file?.size}
         load={load}
       />

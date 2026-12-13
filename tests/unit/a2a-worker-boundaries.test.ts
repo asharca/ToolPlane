@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   recordEpisode: vi.fn(),
   tickEvolutionJobs: vi.fn(),
   deferFiles: vi.fn(),
+  feedback: vi.fn(),
 }));
 vi.mock("@/lib/agents/agent-execution-gate", () => ({
   AgentExecutionBusyError: class AgentExecutionBusyError extends Error {},
@@ -117,6 +118,9 @@ vi.mock("@/lib/agents/pi-harness", () => ({
   PiRuntimeInterruptedError: class PiRuntimeInterruptedError extends Error {},
 }));
 vi.mock("@/lib/observability/system", () => ({ logSystemEvent: state.log }));
+vi.mock("@/lib/feedback/service", () => ({
+  recordSystemFailureFeedback: state.feedback,
+}));
 vi.mock("@/lib/observability/a2a-log", () => ({
   recordA2AEvent: vi.fn(),
   taskStateName: (name: string) => name,
@@ -200,10 +204,15 @@ beforeEach(async () => {
   state.claim.mockImplementation(async (id) => state.rows.get(id) ?? null);
   state.finish.mockImplementation(async (id, leaseToken, terminal, message) => {
     const row = state.rows.get(id);
-    if (row?.leaseToken === leaseToken) {
-      Object.assign(assertDefined(row), { state: terminal, leaseToken: null });
-      state.messages.set(id, message);
-    }
+    if (!row || row.leaseToken !== leaseToken) return undefined;
+    const actual = row.cancelRequestedAt
+      ? TaskState.TASK_STATE_CANCELED
+      : terminal;
+    const detail =
+      actual === TaskState.TASK_STATE_CANCELED ? undefined : message;
+    Object.assign(row, { state: actual, leaseToken: null });
+    if (detail !== undefined) state.messages.set(id, detail);
+    return { state: actual, detail };
   });
   state.interrupt.mockImplementation(async (id, message) => {
     const row = state.rows.get(id);
@@ -593,5 +602,66 @@ describe("A2A worker admission and recovery boundaries", () => {
     const calls = vi.mocked(db.a2AContext.findMany).mock.calls.length;
     await tickAgentWorker();
     expect(db.a2AContext.findMany).toHaveBeenCalledTimes(calls);
+  });
+
+  it("does not log execution failure or record feedback when a cancelled task aborts", async () => {
+    const row = task();
+    await executeAgentTask(row.id, async () => {
+      row.cancelRequestedAt = new Date();
+      throw new Error("AbortError");
+    });
+    expect(row.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(state.messages.get(row.id)).toBeUndefined();
+    expect(state.feedback).not.toHaveBeenCalled();
+    expect(state.log).not.toHaveBeenCalledWith(
+      "agent.task.execution_failed",
+      expect.anything(),
+    );
+  });
+
+  it("logs safe unmapped PI_EXECUTION_FAILED diagnostics but skips redundant log for mapped failures", async () => {
+    const unmapped = task();
+    const dbErr = Object.assign(new Error("credential=secret"), {
+      code: "P2022",
+    });
+    await executeAgentTask(unmapped.id, async () => {
+      throw dbErr;
+    });
+    expect(unmapped.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect(state.log).toHaveBeenCalledWith("agent.task.execution_failed", {
+      domain: "agent",
+      workspaceId: "workspace",
+      agentId: "agent",
+      taskId: unmapped.id,
+      errorCode: "P2022",
+      error: dbErr,
+    });
+    expect(state.feedback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        code: "PI_EXECUTION_FAILED",
+        taskId: unmapped.id,
+      }),
+    );
+
+    state.log.mockClear();
+    state.feedback.mockClear();
+    const mapped = task();
+    await executeAgentTask(mapped.id, async () => {
+      throw new Error("PI_SDK_MODEL_FAILED: HTTP_503");
+    });
+    expect(mapped.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect(state.log).not.toHaveBeenCalledWith(
+      "agent.task.execution_failed",
+      expect.anything(),
+    );
+    expect(state.feedback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        code: "PI_SDK_MODEL_FAILED",
+        reason: "HTTP_503",
+        taskId: mapped.id,
+      }),
+    );
   });
 });

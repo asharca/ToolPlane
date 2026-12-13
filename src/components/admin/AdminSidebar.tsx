@@ -110,7 +110,18 @@ export function getAdminPageLabelKey(pathname: string): AdminPageLabelKey {
   return "adminNavOverview";
 }
 
-export function AdminSidebar({ userLabel }: { userLabel?: string } = {}) {
+export type AdminNavBadges = {
+  attention: number;
+  openFeedback: number;
+};
+
+export function AdminSidebar({
+  userLabel,
+  badges,
+}: {
+  userLabel?: string;
+  badges?: AdminNavBadges;
+} = {}) {
   const pathname = usePathname() ?? "/admin";
   const t = useTranslations("admin");
   const sidebar = useTranslations("console.sidebar");
@@ -119,6 +130,24 @@ export function AdminSidebar({ userLabel }: { userLabel?: string } = {}) {
   const activeHref = NAV_SECTIONS.flatMap((section) => section.items).find(
     (item) => isNavItemActive(item, pathname),
   )?.href;
+  const badgeForHref = (href: string) => {
+    if (!badges) return undefined;
+    if (href === "/admin" && badges.attention > 0) {
+      return (
+        <span className="rounded-full bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-destructive">
+          {badges.attention > 99 ? "99+" : badges.attention}
+        </span>
+      );
+    }
+    if (href === "/admin/feedback" && badges.openFeedback > 0) {
+      return (
+        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-amber-700 dark:text-amber-300">
+          {badges.openFeedback > 99 ? "99+" : badges.openFeedback}
+        </span>
+      );
+    }
+    return undefined;
+  };
   return (
     <WorkspaceSidebar
       title={t("adminConsoleTitle")}
@@ -136,6 +165,7 @@ export function AdminSidebar({ userLabel }: { userLabel?: string } = {}) {
           label: t(labelKey),
           icon: <Icon />,
           href,
+          badge: badgeForHref(href),
         })),
       }))}
       activeId={activeHref}

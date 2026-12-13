@@ -10,7 +10,8 @@ import { readFile, stat } from "node:fs/promises";
 import { logSystemEvent } from "@/lib/observability/system";
 
 import { DEFAULT_SANDBOX_IMAGE } from "./images";
-import { PI_PACKAGE_CAPTURE_IMAGE } from "@/lib/agents/pi-version";
+import { PI_RUNTIME_IMAGE } from "@/lib/agents/pi-version";
+import { ensureRuntimeImage } from "@/lib/agents/runtime-images";
 import { AGENT_SANDBOX_SESSION_MCP_LABEL } from "@/lib/process/sandbox";
 export { DEFAULT_SANDBOX_IMAGE } from "./images";
 
@@ -771,6 +772,7 @@ export async function runOfflinePiSession(input: {
       ].join(","),
     );
   }
+  const image = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
   return runDocker(
     [
       "run",
@@ -798,7 +800,7 @@ export async function runOfflinePiSession(input: {
       ...mounts,
       "--entrypoint",
       "node",
-      PI_PACKAGE_CAPTURE_IMAGE,
+      image,
       "--input-type=module",
       "-",
     ],

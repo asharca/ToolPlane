@@ -3,7 +3,7 @@ import { apiRequest } from "@/lib/client/api";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { Flag, RefreshCw, Settings2 } from "lucide-react";
+import { Flag, RefreshCw, RotateCcw, Settings2 } from "lucide-react";
 import { z } from "zod";
 import {
   NativeProjectionSchema,
@@ -67,6 +67,8 @@ export function ConversationExecution({
   onTakeoverAnswered,
   toolApprovalEndpoint,
   toolApprovalParts = null,
+  onRetry,
+  retrying = false,
   feedbackContext,
 }: {
   /** Same-origin endpoint returning the native execution projection. */
@@ -97,6 +99,8 @@ export function ConversationExecution({
   toolApprovalEndpoint?: string;
   /** An authoritative pending set from SSE; null falls back to execution GET. */
   toolApprovalParts?: ToolApprovalDataPart[] | null;
+  onRetry?: () => void | Promise<void>;
+  retrying?: boolean;
   feedbackContext?: {
     workspaceSlug: string;
     conversationId?: string;
@@ -107,7 +111,7 @@ export function ConversationExecution({
   const t = useTranslations("console.work");
   const tAgents = useTranslations("console.agents");
   const describeRuntimeError = useRuntimeErrorText();
-  const { startFeedbackCapture, capturing: capturingFeedback } =
+  const { openFeedbackDrawer, capturing: capturingFeedback } =
     useFeedbackCapture();
   const nativeT = useTranslations("console.work.nativeUi");
   const approvalT = useTranslations("console.toolApproval");
@@ -436,7 +440,7 @@ export function ConversationExecution({
                   className={conversationErrorSubtleActionClassName}
                   disabled={capturingFeedback}
                   onClick={() => {
-                    void startFeedbackCapture({
+                    openFeedbackDrawer({
                       workspaceSlug: feedbackContext.workspaceSlug,
                       category: "bug",
                       errorText: t("executionUnavailable"),
@@ -476,6 +480,7 @@ export function ConversationExecution({
           actions={
             (runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
               settingsHref) ||
+            onRetry ||
             feedbackContext ? (
               <>
                 {runtimeError?.code === "PI_MCP_TOOLS_UNAVAILABLE" &&
@@ -488,12 +493,23 @@ export function ConversationExecution({
                     <span>{tAgents("configureAgent")}</span>
                   </Link>
                 ) : null}
+                {onRetry ? (
+                  <button
+                    type="button"
+                    disabled={retrying}
+                    onClick={() => void onRetry()}
+                    className={conversationErrorActionClassName}
+                  >
+                    <RotateCcw aria-hidden="true" className="size-3.5" />
+                    <span>{t("tree.retry")}</span>
+                  </button>
+                ) : null}
                 {feedbackContext ? (
                   <button
                     type="button"
                     disabled={capturingFeedback}
                     onClick={() => {
-                      void startFeedbackCapture({
+                      openFeedbackDrawer({
                         workspaceSlug: feedbackContext.workspaceSlug,
                         category: "failure",
                         errorText: runtimeError?.text ?? t("executionFailed"),

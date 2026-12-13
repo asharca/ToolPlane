@@ -14,6 +14,7 @@ const transport = vi.hoisted(() => ({
   connect: vi.fn(),
   owner: vi.fn(),
   policy: vi.fn(),
+  image: vi.fn(),
 }));
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof ChildProcess>();
@@ -44,6 +45,9 @@ vi.mock("@/lib/runtime/ownership-state", () => ({
 }));
 vi.mock("@/lib/admin/transport-settings", () => ({
   getTransportSettings: transport.policy,
+}));
+vi.mock("@/lib/agents/runtime-images", () => ({
+  ensureRuntimeImage: transport.image,
 }));
 vi.mock("@/lib/plugins/catalog", () => ({
   PluginError: class extends Error {
@@ -172,6 +176,7 @@ beforeEach(() => {
   tunnel = undefined;
   start = () => undefined;
   transport.owner.mockImplementation(() => undefined);
+  transport.image.mockResolvedValue(`sha256:${"a".repeat(64)}`);
   transport.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
   transport.connect.mockImplementation(() => {
     tunnel = new Tunnel();
@@ -407,19 +412,6 @@ describe("Pi package capture trust boundary", () => {
     });
     await expect(capturePiPackage("npm:fixture")).rejects.toThrow("not owner");
     expect(transport.spawn).not.toHaveBeenCalled();
-  });
-  it("reports absent image with the administrator build command", async () => {
-    transport.spawn.mockImplementation(() => {
-      const child = new EventEmitter();
-      queueMicrotask(() => child.emit("close", 1));
-      return child;
-    });
-    await expect(capturePiPackage("npm:fixture")).rejects.toMatchObject({
-      code: "capture_image_missing",
-      message: expect.stringContaining(
-        "docker build --target pi-package-capture",
-      ),
-    });
   });
   it("rejects simultaneous capture and releases the mutex after failure", async () => {
     const first = capturePiPackage("npm:fixture");
@@ -674,6 +666,8 @@ describe("Pi package capture trust boundary", () => {
     const rejected = expect(capture).rejects.toMatchObject({
       code: "package_capture_failed",
     });
+    // Trusted capture scripts are read from disk before the container starts.
+    await vi.waitFor(() => expect(container).toBeDefined());
     await vi.advanceTimersByTimeAsync(300_001);
     await rejected;
     expect(assertDefined(container).kill).toHaveBeenCalled();
@@ -692,6 +686,7 @@ describe("Pi package capture trust boundary", () => {
     const rejected = expect(capture).rejects.toMatchObject({
       code: "package_capture_failed",
     });
+    await vi.waitFor(() => expect(container).toBeDefined());
     await vi.advanceTimersByTimeAsync(15_001);
     await rejected;
     expect(transport.connect).not.toHaveBeenCalled();

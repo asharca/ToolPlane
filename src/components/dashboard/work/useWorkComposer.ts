@@ -188,38 +188,49 @@ export function useWorkComposer({
     conversationId: string | null;
     requestedAt: number;
   } | null>(null);
+  const [prewarmedDraft, setPrewarmedDraft] = useState<{
+    agentId: string;
+    conversationId: string;
+  } | null>(null);
   // Creating a session consumes the prewarm; never start another meanwhile.
   const prewarmable =
     !selected &&
     !busy &&
     Boolean(agentId) &&
     isExecutableAgentRuntimeKind(agent?.runtimeKind);
-  const typing = draft.length > 0;
   useEffect(() => {
     if (!prewarmable) return;
-    const current =
-      prewarmRef.current?.agentId === agentId ? prewarmRef.current : null;
-    // Opening prewarms once; typing long after renews it before the server
-    // stops reusing the draft.
-    if (
-      current &&
-      (!typing || Date.now() - current.requestedAt < PREWARM_RENEW_MS)
-    )
-      return;
-    const request = {
-      agentId,
-      conversationId: current?.conversationId ?? null,
-      requestedAt: Date.now(),
+    // A composer left mounted outlives its draft: opening, focusing or typing
+    // into it renews a stale prewarm before the server stops reusing the draft.
+    const renew = () => {
+      const current =
+        prewarmRef.current?.agentId === agentId ? prewarmRef.current : null;
+      if (current && Date.now() - current.requestedAt < PREWARM_RENEW_MS)
+        return;
+      const request = {
+        agentId,
+        conversationId: current?.conversationId ?? null,
+        requestedAt: Date.now(),
+      };
+      prewarmRef.current = request;
+      void apiRequest<{ conversationId?: string | null }>(
+        "/api/v1/work-sessions/prewarm",
+        { method: "POST", json: { agentId } },
+      ).then((result) => {
+        if (!result.ok || prewarmRef.current !== request) return;
+        const conversationId = result.data?.conversationId ?? null;
+        request.conversationId = conversationId;
+        setPrewarmedDraft(conversationId ? { agentId, conversationId } : null);
+      });
     };
-    prewarmRef.current = request;
-    void apiRequest<{ conversationId?: string | null }>(
-      "/api/v1/work-sessions/prewarm",
-      { method: "POST", json: { agentId } },
-    ).then((result) => {
-      if (result.ok && prewarmRef.current === request)
-        request.conversationId = result.data?.conversationId ?? null;
-    });
-  }, [prewarmable, agentId, typing]);
+    renew();
+    window.addEventListener("focus", renew);
+    window.addEventListener("input", renew);
+    return () => {
+      window.removeEventListener("focus", renew);
+      window.removeEventListener("input", renew);
+    };
+  }, [prewarmable, agentId]);
   const defaultModelSelection =
     controlAgent?.providerId && controlAgent.model
       ? { providerId: controlAgent.providerId, model: controlAgent.model }
@@ -327,6 +338,7 @@ export function useWorkComposer({
         ? prewarmRef.current.conversationId
         : null;
     prewarmRef.current = null;
+    setPrewarmedDraft(null);
     try {
       attachmentIds = await uploadAttachments();
       const result = await apiRequest<{ workSessionId?: string }>(
@@ -688,6 +700,11 @@ export function useWorkComposer({
     setError,
     busy,
     pendingTurn: pendingTurn?.scope === composerScope ? pendingTurn : null,
+    /** The new session's draft, whose sandbox the composer already started. */
+    prewarmedConversationId:
+      prewarmable && prewarmedDraft?.agentId === agentId
+        ? prewarmedDraft.conversationId
+        : null,
     defaultModelSelection,
     modelChoice: modelChoices[conversationScope] ?? null,
     setModelChoice: (value: ModelSelection | null) =>

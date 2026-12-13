@@ -26,10 +26,8 @@ import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { HOST_ONLY_COMMAND_NAMES } from "../runtime-commands";
 import { z } from "zod";
 import { prepareLspRuntime } from "../lsp-runtime";
-import {
-  PI_PACKAGE_CAPTURE_IMAGE,
-  PI_DEBUGPY_CAPTURE_IMAGE,
-} from "../pi-version";
+import { PI_RUNTIME_IMAGE } from "../pi-version";
+import { ensureRuntimeImage } from "../runtime-images";
 import { dockerEnv, runDockerOnce } from "./docker-exec";
 import {
   type RunSandboxAgentTurnOptions,
@@ -109,22 +107,6 @@ async function readCachedDebugpyArtifact(
   return verifyDebugpyPayload(raw);
 }
 
-export async function debugpyImagePresent(): Promise<boolean> {
-  try {
-    const { promise, resolve, reject } = Promise.withResolvers<string>();
-    execFile(
-      "docker",
-      ["image", "ls", "--quiet", "--no-trunc", PI_DEBUGPY_CAPTURE_IMAGE],
-      { env: dockerEnv(), signal: runtimeAbortSignal(), timeout: 10_000 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-    const out = await promise;
-    return Boolean(out.trim());
-  } catch {
-    return false;
-  }
-}
-
 /** Separate dependency artifact: never changes or replaces an installed SDK. */
 export function prepareDebugpyArtifact(): Promise<string> {
   if (debugpyGlobal.__toolplaneDebugpyArtifact)
@@ -133,7 +115,7 @@ export function prepareDebugpyArtifact(): Promise<string> {
     assertRuntimeOwner(true);
     const name = `toolplane-debugpy-export-${randomUUID()}`;
     const signal = runtimeAbortSignal();
-    const command = (args: string[], stdin?: string, timeoutMs = 60_000) => {
+    const command = (args: string[], stdin?: string) => {
       assertRuntimeOwner(true);
       const { promise, resolve, reject } = Promise.withResolvers<string>();
       const child = execFile(
@@ -142,7 +124,7 @@ export function prepareDebugpyArtifact(): Promise<string> {
         {
           env: dockerEnv(),
           signal,
-          timeout: timeoutMs,
+          timeout: 60_000,
           maxBuffer: 16 * 1024 * 1024,
         },
         (error, stdout) =>
@@ -155,28 +137,8 @@ export function prepareDebugpyArtifact(): Promise<string> {
     };
     let created = false;
     try {
-      // Provision the separately versioned companion image on old daemons too.
-      // Only the daemon pulls; the subsequent export container remains offline.
-      const present = await command([
-        "image",
-        "ls",
-        "--quiet",
-        "--no-trunc",
-        PI_DEBUGPY_CAPTURE_IMAGE,
-      ]);
-      if (!present.trim())
-        await command(["pull", PI_DEBUGPY_CAPTURE_IMAGE], undefined, 300_000);
-      const imageId = (
-        await command([
-          "image",
-          "inspect",
-          PI_DEBUGPY_CAPTURE_IMAGE,
-          "--format",
-          "{{.Id}}",
-        ])
-      ).trim();
-      if (!/^sha256:[a-f0-9]{64}$/.test(imageId))
-        throw new Error("DEBUG_DEPENDENCY_MISSING");
+      // The daemon pulls a missing image; the export container itself stays offline.
+      const imageId = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
       const cacheRoot = join(
         await realpath(/* turbopackIgnore: true */ homedir()),
         ".cache",
@@ -314,6 +276,10 @@ export async function inspectPiSdkCapabilities(
     });
   let created = false;
   try {
+    const imageId = await waitForSandboxRuntimeInstall(
+      ensureRuntimeImage(PI_RUNTIME_IMAGE),
+      signal,
+    );
     const packages = (input.piPackages ?? []).map((item) => ({
       ...item,
       manifest: parsePiPackageReleaseManifest(item.manifest, item.checksum),
@@ -365,7 +331,7 @@ export async function inspectPiSdkCapabilities(
       "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
       "--entrypoint",
       "/usr/bin/env",
-      PI_PACKAGE_CAPTURE_IMAGE,
+      imageId,
       "-i",
       "PATH=/usr/local/bin:/usr/bin:/bin",
       "HOME=/tmp",

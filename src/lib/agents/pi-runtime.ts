@@ -24,8 +24,9 @@ import {
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
 
+import { ensureRuntimeImage } from "./runtime-images";
 import {
-  PI_PACKAGE_CAPTURE_IMAGE as IMAGE,
+  PI_RUNTIME_IMAGE,
   PI_SDK_RUNTIME_DIRECTORY,
   PI_SDK_VERSION as VERSION,
 } from "./pi-version";
@@ -185,18 +186,8 @@ async function prepare() {
   guard();
   if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch))
     throw new Error("PI_SDK_PLATFORM_MISMATCH");
-  // The existing package-capture path also requires this credential-free image
-  // to be provisioned. Inspect once, then run the immutable ID, never its tag.
-  const image = JSON.parse(
-    await command(["image", "inspect", IMAGE, "--format", "{{json .}}"]),
-  );
-  const arch = process.arch === "x64" ? "amd64" : "arm64";
-  if (
-    !/^sha256:[a-f0-9]{64}$/.test(image.Id) ||
-    image.Os !== "linux" ||
-    image.Architecture !== arch
-  )
-    throw new Error("PI_SDK_IMAGE_PLATFORM_MISMATCH");
+  // Run the immutable ID, never the tag; a pruned image is pulled again here.
+  const imageId = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
   const home = await realpath(/* turbopackIgnore: true */ homedir());
   const parent = join(
     /* turbopackIgnore: true */ home,
@@ -213,13 +204,13 @@ async function prepare() {
   });
   if ((await realpath(/* turbopackIgnore: true */ parent)) !== parent)
     throw new Error("PI_SDK_CACHE_SCOPE");
-  const directory = join(parent, image.Id.slice(7));
+  const directory = join(parent, imageId.slice(7));
   const release = await cacheLock(directory);
   const stage = `${directory}.prepare-${randomUUID()}`;
   const name = `toolplane-pi-sdk-${randomUUID()}`;
   let started = false;
   try {
-    const cached = await readCached(directory, image.Id);
+    const cached = await readCached(directory, imageId);
     if (cached) {
       guard();
       return cached;
@@ -260,10 +251,10 @@ async function prepare() {
           "no-new-privileges",
           "--entrypoint",
           "node",
-          image.Id,
+          imageId,
           "--input-type=module",
           "-",
-          image.Id,
+          imageId,
         ],
         { stdio: ["pipe", "pipe", "pipe"], signal: signal() },
       );
@@ -328,7 +319,7 @@ async function prepare() {
       await writeFile(
         /* turbopackIgnore: true */ join(stage, "artifact.json"),
         JSON.stringify({
-          imageId: image.Id,
+          imageId,
           version: VERSION,
           node: 26,
           platform: "linux",
@@ -414,6 +405,8 @@ await installPiSdkRuntime(input);
 (await import("node:fs")).chmodSync(input.directory, 0o755);
 await writePiSdkResolveMap(input.directory).catch(() => {});
 `;
+  // Each container start re-checks the image so a prune while running self-heals.
+  const imageId = await ensureRuntimeImage(PI_RUNTIME_IMAGE);
   guard();
   const child = spawn(
     "docker",
@@ -434,7 +427,7 @@ await writePiSdkResolveMap(input.directory).catch(() => {});
       `type=volume,src=${name},dst=/workspace`,
       "--entrypoint",
       "node",
-      IMAGE,
+      imageId,
       "--input-type=module",
       "-e",
       script,

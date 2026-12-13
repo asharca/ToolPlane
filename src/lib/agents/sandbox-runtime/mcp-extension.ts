@@ -34,7 +34,7 @@ function buildMcpExtension(options: {
   return String.raw`import { readFile } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { Readable, Writable } from 'node:stream';
+import { Readable, Transform, Writable } from 'node:stream';
 import { createHash } from 'node:crypto';
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -233,8 +233,9 @@ function resultToFileTool(fileTools, maxBytes) {
 
 function transferTool(sandboxes, maxResultBytes) {
   const workspaceRoot = ${JSON.stringify(options.workspaceRoot)};
-  const pullLimit = Math.min(5_000_000, maxResultBytes);
-  const pushLimit = 2_000_000;
+  const streamLimit = maxResultBytes;
+  const pullRpcLimit = Math.min(5_000_000, maxResultBytes);
+  const pushRpcLimit = Math.min(2_000_000, maxResultBytes);
   return {
     name: ${JSON.stringify(SANDBOX_FILE_TRANSFER_TOOL)},
     label: 'Transfer sandbox file',
@@ -265,10 +266,11 @@ function transferTool(sandboxes, maxResultBytes) {
       if (!target.tools.has(wireName)) {
         throw new Error(wireName + ' is unavailable on this sandbox. The transfer requires ' + (pull ? 'read' : 'write') + ' access and an exposed ' + wireName + ' tool.');
       }
-      const limit = pull ? pullLimit : pushLimit;
+      const streamUrl = typeof target.server.filesUrl === 'string' && target.server.filesUrl ? target.server.filesUrl : null;
+      const limit = streamUrl ? streamLimit : (pull ? pullRpcLimit : pushRpcLimit);
       const advice = 'If the file exceeds ' + limit + ' bytes, compress or split it before transferring.';
       const localPath = resolve(process.cwd(), params.localPath);
-      const { readWorkspaceFile, writeWorkspaceFile } = await import(workspaceFileModule);
+      const { openWorkspaceFileForRead, readWorkspaceFile, writeWorkspaceFile } = await import(workspaceFileModule);
       async function invoke(args) {
         emitOrigin(toolCallId, target.server, wireName);
         const result = await rpc(target.server, 'tools/call', { name: wireName, arguments: args }, signal,
@@ -276,9 +278,91 @@ function transferTool(sandboxes, maxResultBytes) {
         if (result.isError) throw new Error(errorText(result.content || []) || 'External sandbox tool failed.');
         return result;
       }
+      async function readTransferError(response) {
+        const text = await readLimited(response, 8192).catch(() => '');
+        let parsed;
+        try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+        const message = parsed && typeof parsed.error === 'string' && parsed.error
+          ? parsed.error
+          : text || ('File transfer failed (HTTP ' + response.status + ').');
+        return Object.assign(new Error(message), response.status === 413 ? { code: 'EFBIG' } : {});
+      }
       try {
         let file;
-        if (pull) {
+        if (streamUrl) {
+          const token = process.env.TOOLPLANE_RUNTIME_TOKEN;
+          if (!token) throw new Error('Missing ToolPlane runtime token');
+          const transferUrl = new URL(streamUrl);
+          transferUrl.searchParams.set('path', params.remotePath);
+          const timeout = AbortSignal.timeout(15 * 60_000);
+          const transferSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+          emitOrigin(toolCallId, target.server, wireName);
+          if (pull) {
+            const response = await fetch(transferUrl, {
+              method: 'GET',
+              redirect: 'error',
+              headers: { authorization: 'Bearer ' + token },
+              signal: transferSignal,
+            });
+            if (!response.ok) throw await readTransferError(response);
+            const announced = Number(response.headers.get('x-toolplane-file-size') || response.headers.get('content-length') || 0);
+            if (Number.isFinite(announced) && announced > limit) {
+              await response.body?.cancel().catch(() => undefined);
+              throw Object.assign(new Error('File exceeds the ' + mib(limit) + ' file limit.'), { code: 'EFBIG' });
+            }
+            const source = response.body ? Readable.fromWeb(response.body) : Readable.from([]);
+            file = await writeWorkspaceFile(workspaceRoot, localPath, source, { maxBytes: limit, signal: transferSignal });
+          } else {
+            const opened = await openWorkspaceFileForRead(workspaceRoot, localPath, { maxBytes: limit });
+            try {
+              const hash = createHash('sha256');
+              let size = 0;
+              let body;
+              if (opened.size === 0) {
+                body = new Uint8Array(0);
+              } else {
+                const meter = new Transform({
+                  transform(chunk, _encoding, callback) {
+                    size += chunk.length;
+                    if (size > limit) {
+                      callback(Object.assign(new Error('File exceeds the ' + mib(limit) + ' file limit.'), { code: 'EFBIG' }));
+                      return;
+                    }
+                    hash.update(chunk);
+                    callback(null, chunk);
+                  },
+                });
+                const sourceStream = opened.file.createReadStream({ autoClose: false });
+                sourceStream.on('error', (error) => meter.destroy(error));
+                sourceStream.pipe(meter);
+                body = Readable.toWeb(meter);
+              }
+              const response = await fetch(transferUrl, {
+                method: 'PUT',
+                redirect: 'error',
+                duplex: 'half',
+                headers: {
+                  'content-type': 'application/octet-stream',
+                  'x-toolplane-announced-size': String(opened.size),
+                  ...(opened.size === 0 ? { 'content-length': '0' } : {}),
+                  authorization: 'Bearer ' + token,
+                },
+                body,
+                signal: transferSignal,
+              });
+              if (!response.ok) throw await readTransferError(response);
+              await readLimited(response, 8192).catch(() => '');
+              file = {
+                path: params.remotePath,
+                filename: basename(params.remotePath),
+                size,
+                sha256: hash.digest('hex'),
+              };
+            } finally {
+              await opened.close();
+            }
+          }
+        } else if (pull) {
           const result = await invoke({ path: params.remotePath });
           const part = result.content?.find((item) => item.type === 'text');
           let data;
@@ -286,7 +370,7 @@ function transferTool(sandboxes, maxResultBytes) {
           if (!data || data.encoding !== 'base64' || typeof data.content !== 'string' || !Number.isSafeInteger(data.size) || data.size < 0) {
             throw new Error('Invalid download_file envelope.');
           }
-          if (data.size > limit) throw new Error('File exceeds the transfer limit.');
+          if (data.size > limit) throw Object.assign(new Error('File exceeds the transfer limit.'), { code: 'EFBIG' });
           if (data.content.length !== 4 * Math.ceil(data.size / 3) || !/^[A-Za-z0-9+/]*={0,2}$/.test(data.content)) {
             throw new Error('Invalid download_file base64 content.');
           }
@@ -304,8 +388,9 @@ function transferTool(sandboxes, maxResultBytes) {
         }
         return { content: [textContent(JSON.stringify(file))], details: file };
       } catch (error) {
-        // Some SSH adapters intentionally hide whether failure was size or permissions.
-        throw new Error(String(error.message) + ' ' + advice, { cause: error });
+        const message = String(error && error.message ? error.message : error);
+        const sizeFailure = (error && error.code === 'EFBIG') || /limit|exceeds|too large/i.test(message);
+        throw new Error(sizeFailure ? message + ' ' + advice : message, { cause: error });
       }
     },
   };
@@ -319,7 +404,13 @@ export async function createPiMcpTools(config) {
   const fileTools = new Map();
   const sandboxes = new Map();
   for (const server of config.servers) {
-    if (!server || typeof server.name !== 'string' || typeof server.deploymentId !== 'string' || typeof server.url !== 'string') {
+    if (
+      !server ||
+      typeof server.name !== 'string' ||
+      typeof server.deploymentId !== 'string' ||
+      typeof server.url !== 'string' ||
+      (server.filesUrl !== undefined && typeof server.filesUrl !== 'string')
+    ) {
       throw new Error('Invalid ToolPlane MCP server entry');
     }
   }

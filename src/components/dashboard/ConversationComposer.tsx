@@ -796,6 +796,7 @@ export function ConversationFilePreview({
             open={open}
             onOpenChange={setOpen}
             name={name}
+            sourceKey={resolvedArtifactId}
             mimeType={file?.type || mimeType}
             size={sizeLabel}
             load={load}
@@ -858,6 +859,7 @@ export function ConversationFilePreview({
           open={open}
           onOpenChange={setOpen}
           name={name}
+          sourceKey={resolvedArtifactId}
           mimeType={file?.type || mimeType}
           size={sizeLabel}
           load={load}
@@ -934,6 +936,7 @@ export function ConversationFilePreview({
         open={open}
         onOpenChange={setOpen}
         name={name}
+        sourceKey={resolvedArtifactId}
         mimeType={file?.type || mimeType}
         size={sizeLabel}
         load={load}

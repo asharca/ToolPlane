@@ -12,13 +12,14 @@ import type { SpawnSpec } from "./spawn-spec";
 import { mcpRuntimeCredentialMaterial } from "./supervisor";
 
 /**
- * Everything that fixes a session MCP container's tool list: its pinned
- * definition, image, runtime files, credentials and placement.
+ * Everything that fixes a session MCP server's tool list: its pinned
+ * definition, image (bridge) or endpoint (remote), runtime files, credentials
+ * and placement.
  */
 export type SessionToolCatalogIdentity = {
   deploymentId: string;
   definitionChecksum: string;
-  runtimeImageDigest: string;
+  runtimeImageDigest: string | null;
   runtimeFilesChecksum: string | null | undefined;
   spec: SpawnSpec;
   inAgentSandbox: boolean;
@@ -54,6 +55,9 @@ function catalogKey(identity: SessionToolCatalogIdentity): string {
         identity.runtimeFilesChecksum ?? null,
         mcpRuntimeCredentialMaterial(identity.spec),
         identity.inAgentSandbox,
+        ...(identity.spec.kind === "remote"
+          ? [identity.spec.url, identity.spec.transport]
+          : []),
       ]),
     )
     .digest("hex");

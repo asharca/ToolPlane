@@ -25,6 +25,37 @@ const file = {
 };
 afterEach(() => vi.unstubAllGlobals());
 
+/** Serves public repository trees and raw blobs keyed by pinned commit. */
+function stubRepository(commits: Record<string, Record<string, string>>) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.hostname === "api.github.com") {
+        const pinned = url.pathname.match(/\/git\/trees\/([a-f0-9]{40})$/)?.[1];
+        if (!pinned) return Response.json({ private: false });
+        return Response.json({
+          truncated: false,
+          tree: Object.entries(commits[pinned]).map(([path, text]) => ({
+            type: "blob",
+            mode: "100644",
+            path,
+            size: Buffer.byteLength(text),
+            sha: createHash("sha1")
+              .update(`blob ${Buffer.byteLength(text)}\0`)
+              .update(text)
+              .digest("hex"),
+          })),
+        });
+      }
+      const [, , , pinned, ...path] = url.pathname.split("/");
+      return new Response(
+        commits[pinned][path.map(decodeURIComponent).join("/")],
+      );
+    }),
+  );
+}
+
 describe("GitHub registry source boundaries", () => {
   it("accepts v3 plugin directories and rejects retired v2 explicitly", () => {
     expect(
@@ -89,6 +120,127 @@ describe("GitHub registry source boundaries", () => {
     ).resolves.toEqual([
       { path: "package.json", data: packageData, executable: false },
     ]);
+  });
+  it("imports a skills-only repository as one plugin of its skill directories", async () => {
+    stubRepository({
+      [commit]: {
+        "README.md": "# Skills",
+        ".github/workflows/ci.yml": "on: push",
+        "assets/logo.svg": "<svg/>",
+        "skills/review/SKILL.md":
+          "---\nname: review\ndescription: Review pull requests.\n---\n# Review",
+        "skills/review/scripts/check.sh": "echo ok",
+        "skills/write/SKILL.md":
+          "---\nname: write\ndescription: Write docs.\n---\n# Write",
+      },
+    });
+    const transport = new GithubRegistryTransport(
+      "acme/agent_skills",
+      undefined,
+      "public",
+    );
+    const index = await transport.index("acme/agent_skills", commit);
+    expect(index).toEqual({
+      schemaVersion: 3,
+      plugins: [
+        {
+          id: "agent-skills",
+          path: "",
+          skills: ["skills/review", "skills/write"],
+        },
+      ],
+    });
+    const files = await transport.directory(
+      "acme/agent_skills",
+      commit,
+      "",
+      index.plugins[0].skills,
+    );
+    expect(files.map((item) => item.path).sort()).toEqual(
+      [
+        "package.json",
+        "skills/review/SKILL.md",
+        "skills/review/scripts/check.sh",
+        "skills/write/SKILL.md",
+      ].sort(),
+    );
+    // Only skills are declared: no extensions, MCP, env or proxies.
+    expect(
+      JSON.parse(
+        String(files.find((item) => item.path === "package.json")?.data),
+      ),
+    ).toEqual({
+      name: "agent-skills",
+      version: expect.stringMatching(/^0\.0\.0-skills-[a-f0-9]{12}$/),
+      displayName: "agent_skills",
+      keywords: ["skills"],
+      pi: { skills: ["./skills/review", "./skills/write"] },
+    });
+  });
+  it("versions a skills-only plugin by its skill files alone", async () => {
+    const skill =
+      "---\nname: review\ndescription: Review pull requests.\n---\n# Review";
+    const [first, docsOnly, changed] = ["1", "2", "3"].map((digit) =>
+      digit.repeat(40),
+    );
+    stubRepository({
+      [first]: { "README.md": "# One", "review/SKILL.md": skill },
+      [docsOnly]: {
+        "README.md": "# Updated",
+        "docs/guide.md": "guide",
+        "review/SKILL.md": skill,
+      },
+      [changed]: { "README.md": "# One", "review/SKILL.md": `${skill}\nMore.` },
+    });
+    const transport = new GithubRegistryTransport(
+      "acme/review",
+      undefined,
+      "public",
+    );
+    const manifests: Record<string, unknown>[] = [];
+    for (const pinned of [first, docsOnly, changed]) {
+      const [entry] = (await transport.index("acme/review", pinned)).plugins;
+      const files = await transport.directory(
+        "acme/review",
+        pinned,
+        entry.path,
+        entry.skills,
+      );
+      manifests.push(
+        JSON.parse(
+          String(files.find((item) => item.path === "package.json")?.data),
+        ),
+      );
+    }
+    expect(manifests[0]).toMatchObject({
+      name: "review",
+      description: "Review pull requests.",
+      pi: { skills: ["./review"] },
+    });
+    expect(manifests[1]).toEqual(manifests[0]);
+    expect(manifests[2].version).not.toBe(manifests[0].version);
+  });
+  it("requires a SKILL.md without a root index and prefers a root package.json", async () => {
+    const [empty, both] = ["4", "5"].map((digit) => digit.repeat(40));
+    stubRepository({
+      [empty]: { "README.md": "# Notes", "docs/skill.md": "not a skill" },
+      [both]: {
+        "package.json": JSON.stringify({ name: "@acme/tools" }),
+        "skills/review/SKILL.md": "# Review",
+      },
+    });
+    const transport = new GithubRegistryTransport(
+      "acme/source",
+      undefined,
+      "public",
+    );
+    await expect(transport.index("acme/source", empty)).rejects.toMatchObject({
+      code: "registry_index_invalid",
+    });
+    await expect(transport.index("acme/source", both)).resolves.toEqual({
+      schemaVersion: 3,
+      plugins: [{ id: "acme-tools", path: "" }],
+    });
   });
   it("downloads bytes only from the resolved SHA and verifies their Git blob identity without exposing credentials", async () => {
     vi.stubGlobal(

@@ -15,9 +15,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
+  listWorkspaceFiles,
   readWorkspaceFile,
   writeWorkspaceFile,
 } from "../../scripts/a2a-sandbox-files.mjs";
+import { parseSandboxFileList } from "@/lib/a2a/local-sandbox";
 import { afterEach, describe, expect, it } from "vitest";
 
 const MiB = 1024 * 1024;
@@ -254,5 +256,114 @@ describe("sandbox file descriptor traversal and bounded atomic writes", () => {
     await expect(
       writeWorkspaceFile(workspace, path, Readable.from(["x"]), {}),
     ).rejects.toThrow("Invalid sandbox file size limit");
+  });
+
+  it("hashes only listing entries matching requested sizes and rejects forged hashes", async () => {
+    const { workspace, outside } = await setup();
+    const outputs = join(workspace, "outputs");
+    await mkdir(join(outputs, "nested"), { recursive: true });
+    const matchBytes = Buffer.from("matched-content");
+    const nestedBytes = Buffer.from("nested-same-sz!");
+    const otherBytes = Buffer.from("different-size-bytes");
+    expect(matchBytes.length).toBe(nestedBytes.length);
+    expect(otherBytes.length).not.toBe(matchBytes.length);
+
+    await writeFile(join(outputs, "a.txt"), matchBytes);
+    await writeFile(join(outputs, "nested", "b.txt"), nestedBytes);
+    await writeFile(join(outputs, "c.txt"), otherBytes);
+    const outsideFile = join(outside, "hardlinked.txt");
+    await writeFile(outsideFile, matchBytes);
+    await link(outsideFile, join(outputs, "hardlink.txt"));
+    await symlink(outsideFile, join(outputs, "symlink.txt"));
+
+    const expectedMatchHash = createHash("sha256")
+      .update(matchBytes)
+      .digest("hex");
+    const expectedNestedHash = createHash("sha256")
+      .update(nestedBytes)
+      .digest("hex");
+
+    const { chunks, output } = sink();
+    const listOptions = {
+      maxEntries: 10,
+      newerThanMs: 0,
+      hashSizes: [matchBytes.length],
+    };
+    await listWorkspaceFiles(workspace, "outputs", output, listOptions);
+    const json = Buffer.concat(chunks).toString("utf8");
+    const parsed = parseSandboxFileList(json, listOptions);
+
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.files).toHaveLength(3);
+    expect(parsed.files.find((file) => file.path === "a.txt")?.sha256).toBe(
+      expectedMatchHash,
+    );
+    expect(
+      parsed.files.find((file) => file.path === "nested/b.txt")?.sha256,
+    ).toBe(expectedNestedHash);
+    expect(
+      parsed.files.find((file) => file.path === "c.txt")?.sha256,
+    ).toBeUndefined();
+
+    for (const invalidHashSizes of [[0], [-1], [1.5], "bad"]) {
+      await expect(
+        listWorkspaceFiles(workspace, "outputs", sink().output, {
+          maxEntries: 10,
+          newerThanMs: 0,
+          hashSizes: invalidHashSizes as never,
+        }),
+      ).rejects.toThrow("Invalid sandbox file listing limits.");
+    }
+
+    expect(() =>
+      parseSandboxFileList(
+        JSON.stringify({
+          files: [
+            {
+              path: "a.txt",
+              size: matchBytes.length,
+              mtimeMs: 1,
+              sha256: expectedMatchHash,
+            },
+          ],
+          truncated: false,
+        }),
+        { maxEntries: 10, newerThanMs: 0 },
+      ),
+    ).toThrow("Invalid sandbox file listing entry.");
+
+    expect(() =>
+      parseSandboxFileList(
+        JSON.stringify({
+          files: [
+            {
+              path: "c.txt",
+              size: otherBytes.length,
+              mtimeMs: 1,
+              sha256: expectedMatchHash,
+            },
+          ],
+          truncated: false,
+        }),
+        listOptions,
+      ),
+    ).toThrow("Invalid sandbox file listing entry.");
+
+    expect(() =>
+      parseSandboxFileList(
+        JSON.stringify({
+          files: [
+            {
+              path: "a.txt",
+              size: matchBytes.length,
+              mtimeMs: 1,
+              sha256: "not-a-hex-digest",
+            },
+          ],
+          truncated: false,
+        }),
+        listOptions,
+      ),
+    ).toThrow("Invalid sandbox file listing entry.");
   });
 });

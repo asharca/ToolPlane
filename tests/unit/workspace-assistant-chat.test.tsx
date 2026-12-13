@@ -617,7 +617,7 @@ describe("WorkspaceAssistantChat", () => {
             bodies.push(String(init.body));
             return failure === "runtime_not_ready"
               ? Response.json(
-                  { error: "runtime_not_ready" },
+                  { code: "runtime_not_ready", error: "Service is starting." },
                   { status: 503, headers: { "Retry-After": "5" } },
                 )
               : new Response("Transport unavailable", { status: 503 });

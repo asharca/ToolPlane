@@ -183,11 +183,17 @@ export function remoteText(parts: Message["parts"]) {
 export function remoteResult(result: SendMessageResult | Task) {
   if (!("id" in result)) {
     const message = result as Message;
-    if (message.role !== 2 || !message.messageId)
+    if (
+      message.role !== 2 ||
+      !message.messageId ||
+      message.contextId.length > 200
+    )
       throw new RemoteA2AError("INVALID_REMOTE_MESSAGE");
     return {
       state: TaskState.TASK_STATE_COMPLETED,
       text: remoteText(message.parts),
+      // Message-only peers keep conversation continuity through contextId alone.
+      contextId: message.contextId || undefined,
       artifacts: [
         {
           artifactId: `message-${message.messageId}`,

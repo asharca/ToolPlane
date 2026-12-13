@@ -4,6 +4,8 @@ File tools reject symlinks and traverse using directory descriptors. Execution
 has the SSH account's full authority; the workspace is NOT an OS jail.
 """
 import base64
+import errno
+import hashlib
 import json
 import os
 import platform
@@ -12,6 +14,7 @@ import selectors
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,13 @@ MAX_WRITE = 2_000_000
 MAX_READ = 128_000
 MAX_DOWNLOAD = 5_000_000
 MAX_ENVELOPE = 4_000_000
+STREAM_CHUNK = 65536
+MAX_STREAM_FRAME = 1_048_576
+MAX_STREAM_BYTES = 2_000_000_000
+
+
+class FileLimitError(Exception):
+    pass
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Computer use on a KVM computer's X display, after Anthropic's reference
 # computer tool: xdotool input, ImageMagick screenshots scaled to a bounded width.
@@ -433,6 +443,122 @@ class RequestInterrupted(Exception):
     pass
 
 
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            raise RequestInterrupted("Truncated stream")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def parse_stream_max_bytes(raw_value):
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int) or not 0 <= raw_value <= MAX_STREAM_BYTES:
+        raise ValueError("Invalid maxBytes")
+    return raw_value
+
+
+def stream_write(root, args):
+    if not isinstance(args, dict):
+        raise ValueError("Invalid arguments")
+    parts = components(args.get("path", ""))
+    if not parts:
+        raise ValueError("A file path is required")
+    max_bytes = parse_stream_max_bytes(args.get("maxBytes", MAX_STREAM_BYTES))
+    allow_empty = args.get("allowEmpty", True)
+    if not isinstance(allow_empty, bool):
+        raise ValueError("Invalid allowEmpty")
+    fd = root_fd(root)
+    try:
+        parent = directory_at(fd, parts[:-1], create=True)
+        try:
+            name = parts[-1]
+            try:
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Target is not a regular file")
+            except FileNotFoundError:
+                pass
+            temp = ".toolplane-write-" + uuid.uuid4().hex
+            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+            written = 0
+            digest = hashlib.sha256()
+            try:
+                with os.fdopen(out, "wb") as stream:
+                    while True:
+                        frame_len = struct.unpack(">I", read_exact(sys.stdin.buffer, 4))[0]
+                        if frame_len == 0:
+                            break
+                        if frame_len > MAX_STREAM_FRAME:
+                            raise ValueError("Invalid frame size")
+                        remaining = frame_len
+                        while remaining > 0:
+                            piece = read_exact(sys.stdin.buffer, min(STREAM_CHUNK, remaining))
+                            written += len(piece)
+                            if written > max_bytes:
+                                raise FileLimitError("File exceeds write limit")
+                            digest.update(piece)
+                            stream.write(piece)
+                            remaining -= len(piece)
+                    if written == 0 and not allow_empty:
+                        raise ValueError("A non-empty file is required")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+            finally:
+                try:
+                    os.unlink(temp, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+            return {"path": args["path"], "bytes": written, "sha256": digest.hexdigest()}
+        finally:
+            os.close(parent)
+    finally:
+        os.close(fd)
+
+
+def stream_read(root, args, on_header_sent):
+    if not isinstance(args, dict):
+        raise ValueError("Invalid arguments")
+    parts = components(args.get("path", ""))
+    if not parts:
+        raise ValueError("A file path is required")
+    max_bytes = parse_stream_max_bytes(args.get("maxBytes", MAX_STREAM_BYTES))
+    fd = root_fd(root)
+    try:
+        parent = directory_at(fd, parts[:-1], create=False)
+        try:
+            name = parts[-1]
+            inp = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(inp, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Target is not a regular file")
+                if info.st_size > max_bytes:
+                    raise FileLimitError("File exceeds download limit")
+                header = json.dumps({"ok": True, "size": info.st_size, "filename": name}, ensure_ascii=True).encode("ascii") + b"\n"
+                sys.stdout.buffer.write(header)
+                sys.stdout.buffer.flush()
+                on_header_sent()
+                sent = 0
+                while True:
+                    chunk = stream.read(STREAM_CHUNK)
+                    if not chunk:
+                        break
+                    sent += len(chunk)
+                    if sent > max_bytes:
+                        raise FileLimitError("File exceeds download limit")
+                    sys.stdout.buffer.write(struct.pack(">I", len(chunk)))
+                    sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.write(struct.pack(">I", 0))
+                sys.stdout.buffer.flush()
+        finally:
+            os.close(parent)
+    finally:
+        os.close(fd)
+
+
 def main():
     # An SSH transport can send HUP/TERM before EOF is observed. Unwind the
     # process operation so its finally block kills the owned process group.
@@ -446,6 +572,41 @@ def main():
     if len(line) > MAX_ENVELOPE or not line.endswith(b"\n"):
         raise ValueError("Request exceeds limit")
     request = json.loads(line)
+    tool = request.get("tool")
+    if tool == "_stream_write":
+        try:
+            result = stream_write(request["root"], request.get("args", {}))
+            response = {"ok": True, "result": result}
+        except FileLimitError:
+            response = {"ok": False, "code": "EFBIG", "error": "File exceeds write limit."}
+        except (ValueError, OSError, KeyError, TypeError, RequestInterrupted, struct.error):
+            response = {"ok": False, "code": "FAILED", "error": "SSH sandbox file write failed."}
+        sys.stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+        return
+    if tool == "_stream_read":
+        header_sent = False
+        def mark_header_sent():
+            nonlocal header_sent
+            header_sent = True
+        try:
+            stream_read(request["root"], request.get("args", {}), mark_header_sent)
+            return
+        except FileLimitError:
+            err = {"ok": False, "code": "EFBIG", "error": "File exceeds download limit."}
+        except FileNotFoundError:
+            err = {"ok": False, "code": "ENOENT", "error": "File not found."}
+        except OSError as error:
+            code = "ENOENT" if error.errno == errno.ENOENT else "FAILED"
+            err = {"ok": False, "code": code, "error": "File not found." if code == "ENOENT" else "SSH sandbox file download failed."}
+        except (ValueError, KeyError, TypeError, RequestInterrupted):
+            err = {"ok": False, "code": "FAILED", "error": "SSH sandbox file download failed."}
+        if not header_sent:
+            sys.stdout.write(json.dumps(err, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+        else:
+            sys.exit(1)
+        return
     try:
         result = dispatch(request, sys.stdin.fileno())
         failed = result.get("timedOut", False) or result.get("disconnected", False) or result.get("exitCode", 0) != 0 or "error" in result

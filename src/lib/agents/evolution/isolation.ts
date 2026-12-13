@@ -19,7 +19,8 @@ import type { RecordedEvolutionTool } from "./contracts";
 import { logSystemEvent } from "@/lib/observability/system";
 import { z } from "zod";
 import { agentRuntimeBuiltinTools } from "@/lib/agents/runtime-kind";
-import { PI_PACKAGE_CAPTURE_IMAGE } from "@/lib/agents/pi-version";
+import { PI_RUNTIME_IMAGE } from "@/lib/agents/pi-version";
+import { ensureRuntimeImage } from "@/lib/agents/runtime-images";
 const nativeToolNames = agentRuntimeBuiltinTools("pi-sdk");
 export function evolutionNativeTools(disabledBuiltinTools: readonly string[]) {
   return nativeToolNames.filter((name) => !disabledBuiltinTools.includes(name));
@@ -140,15 +141,9 @@ export function isolatedPi(input: {
       where: { id: input.config.providerId, workspaceId: input.workspaceId },
     });
     if (!provider?.apiKey) throw new EvolutionError("FORBIDDEN");
-    const image = await docker([
-      "image",
-      "inspect",
-      PI_PACKAGE_CAPTURE_IMAGE,
-      "--format",
-      "{{.Id}}",
-    ]).then((v) => v.trim());
-    if (!/^sha256:[a-f0-9]{64}$/.test(image))
+    const image = await ensureRuntimeImage(PI_RUNTIME_IMAGE).catch(() => {
       throw new EvolutionError("RUNTIME_UNAVAILABLE");
+    });
     const source = await readFile(
       join(process.cwd(), "scripts/pi-evolution-session.mjs"),
       "utf8",

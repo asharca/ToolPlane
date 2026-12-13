@@ -1,8 +1,9 @@
 import { ButtonLink } from "@/components/motion/button";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
-import { Activity, ShieldCheck } from "lucide-react";
+import { Activity, Bot, Clock3, KeyRound, ShieldCheck } from "lucide-react";
 import { adminHref, adminReturnHref } from "@/lib/admin/navigation";
+import { formatAdminUsd } from "@/lib/admin/format";
 import { requireAdmin } from "@/lib/auth/admin";
 import { getUserDetail } from "@/lib/admin/users";
 import { listUserWorkspaceAccess } from "@/lib/admin/workspace-members";
@@ -21,12 +22,12 @@ import {
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import {
   AdminBadge,
+  AdminMetric,
   AdminPage,
   AdminPageHeader,
   AdminPanel,
 } from "@/components/admin/AdminUI";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
-
 export const dynamic = "force-dynamic";
 
 export default async function AdminUserDetailPage({
@@ -132,6 +133,69 @@ export default async function AdminUserDetailPage({
           </span>
         }
       />
+
+      <section className="grid grid-cols-2 gap-px border-y border-border bg-border xl:grid-cols-4">
+        <AdminMetric
+          icon={Activity}
+          label={t("analyticsUserEvents7d")}
+          value={u.analytics.events7d.toLocaleString(locale)}
+          href={adminHref("/admin/logs", {
+            domain: "all",
+            actorId: id,
+            returnTo: selfHref,
+          })}
+          note={
+            <span
+              className={u.analytics.errors24h ? "text-destructive" : undefined}
+            >
+              {t("analyticsUserErrors24h", {
+                count: u.analytics.errors24h.toLocaleString(locale),
+              })}
+            </span>
+          }
+        />
+        <AdminMetric
+          icon={Bot}
+          label={t("analyticsUserOwnedSpend30d")}
+          value={formatAdminUsd(u.analytics.costUsd30d)}
+          note={t("analyticsTurnsCount", {
+            count: u.analytics.turns30d.toLocaleString(locale),
+          })}
+        />
+        <AdminMetric
+          icon={Clock3}
+          label={t("analyticsUserLastActive")}
+          value={
+            u.analytics.lastActiveAt
+              ? formatInTimeZone(
+                  u.analytics.lastActiveAt,
+                  timeZone,
+                  {
+                    month: "short",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hourCycle: "h23",
+                  },
+                  locale,
+                )
+              : "—"
+          }
+          note={t("analyticsUserWorkspacesCount", {
+            owned: u.ownedWorkspaces.length,
+            joined: u.memberships.length,
+          })}
+        />
+        <AdminMetric
+          icon={KeyRound}
+          label={t("tokensColumn")}
+          value={u._count.apiTokens.toLocaleString(locale)}
+          note={t("analyticsUserAssetsNote", {
+            agents: impact.agents,
+            deployments: impact.deployments,
+          })}
+        />
+      </section>
 
       <AdminPanel title={t("access")}>
         {isSelf ? (

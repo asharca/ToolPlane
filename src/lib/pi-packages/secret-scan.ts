@@ -1,7 +1,11 @@
 const SECRET_PATTERNS = [
   ["private_key", /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
   ["openai_key", /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/],
-  ["github_token", /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}\b/],
+  // Real GitHub tokens are base62 after the prefix; documentation placeholders such as `ghp_your_token` contain `_`.
+  [
+    "github_token",
+    /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9]{22,}_[A-Za-z0-9]{50,})\b/,
+  ],
   ["slack_token", /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/],
   ["aws_access_key", /\bAKIA[0-9A-Z]{16}\b/],
   ["google_api_key", /\bAIza[0-9A-Za-z_-]{30,}\b/],

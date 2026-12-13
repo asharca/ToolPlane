@@ -310,6 +310,30 @@ export function useA2AContexts(
       const cursor = lists[`${slug}:${agentId}`]?.nextCursor;
       if (cursor) void load(agentId, cursor);
     },
+    /** Drops deleted contexts from a loaded list, then reloads it from the server. */
+    removeContexts: (agentId: string, contextIds: string[]) => {
+      const key = `${slug}:${agentId}`;
+      if (!lists[key]) return;
+      // A request started before the deletion could list the deleted contexts again.
+      requests.current.get(key)?.abort();
+      requests.current.delete(key);
+      const removed = new Set(contextIds);
+      setLists((current) => {
+        const list = current[key];
+        return list
+          ? {
+              ...current,
+              [key]: {
+                ...list,
+                items: list.items.filter(
+                  (item) => !removed.has(item.contextId),
+                ),
+              },
+            }
+          : current;
+      });
+      void load(agentId);
+    },
     refreshSelection: () => setSelectionRefresh((value) => value + 1),
   };
 }

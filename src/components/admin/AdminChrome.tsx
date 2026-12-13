@@ -7,7 +7,11 @@ import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
 import { LocaleSwitcher } from "@/components/layout/LocaleSwitcher";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
-import { AdminSidebar, getAdminPageLabelKey } from "./AdminSidebar";
+import {
+  AdminSidebar,
+  getAdminPageLabelKey,
+  type AdminNavBadges,
+} from "./AdminSidebar";
 import { AnimatedSidebarTrigger } from "@/components/motion/animated-sidebar";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { hasOpenDialog } from "@/components/dashboard/ConversationUxPrimitives";
@@ -16,9 +20,11 @@ import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
 
 export function AdminChrome({
   userLabel,
+  badges,
   children,
 }: {
   userLabel?: string;
+  badges?: AdminNavBadges;
   children: ReactNode;
 }) {
   const pathname = usePathname() ?? "/admin";
@@ -65,7 +71,7 @@ export function AdminChrome({
           className:
             "relative overflow-y-auto overflow-x-hidden scrollbar-hide",
         }}
-        sidebar={<AdminSidebar userLabel={userLabel} />}
+        sidebar={<AdminSidebar userLabel={userLabel} badges={badges} />}
         mobileHeader={
           <>
             <AnimatedSidebarTrigger aria-label={t("adminOpenMenu")}>

@@ -7,6 +7,7 @@ import {
   type AgentRevisionConfig,
 } from "./revision-types";
 import { requireAgentRevision } from "./revisions";
+import { resolveModelContext } from "./model";
 import { resolvePiSessionPackages } from "./pi-session-packages";
 import {
   acquireConversationOperation,
@@ -631,6 +632,22 @@ export async function upgradeAgentConversationRevision(
                   !Array.isArray(work.runtimeSnapshot)
                     ? work.runtimeSnapshot
                     : {};
+                const upgradedProvider =
+                  to.config.providerId && to.config.model
+                    ? await tx.modelProvider.findFirst({
+                        where: {
+                          id: to.config.providerId,
+                          workspaceId: input.workspaceId,
+                        },
+                        include: {
+                          modelRecords: { where: { modelId: to.config.model } },
+                        },
+                      })
+                    : null;
+                const upgradedModelContext =
+                  upgradedProvider && to.config.model
+                    ? resolveModelContext(upgradedProvider, to.config.model)
+                    : null;
                 await tx.workSession.update({
                   where: { id: work.id },
                   data: {
@@ -640,9 +657,11 @@ export async function upgradeAgentConversationRevision(
                       agentRevisionId: to.id,
                       providerId: to.config.providerId,
                       model: to.config.model,
-                      modelName: to.config.model,
-                      contextWindow: null,
-                      contextWindowEstimated: true,
+                      modelName:
+                        upgradedModelContext?.modelName ?? to.config.model,
+                      contextWindow: upgradedModelContext?.maxTokens ?? null,
+                      contextWindowEstimated:
+                        upgradedModelContext?.estimated ?? true,
                       systemPrompt: to.config.systemPrompt,
                       agentMaxSteps: to.config.maxSteps,
                       deploymentIds: to.config.mcpGrants.map(

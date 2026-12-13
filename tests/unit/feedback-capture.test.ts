@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildErrorFeedbackHref,
   clampViewportRect,
-  consumeStoredErrorFeedbackCapture,
-  sanitizeXmlText,
-  storeErrorFeedbackCapture,
+  clearFeedbackDraft,
+  loadFeedbackDraft,
+  mapStageRectToSourcePixels,
+  saveFeedbackDraft,
 } from "@/lib/feedback/error-capture";
 
 describe("feedback region capture helpers", () => {
@@ -36,12 +37,23 @@ describe("feedback region capture helpers", () => {
     });
   });
 
-  it("strips XML 1.0 illegal control characters while keeping CJK, tabs, and newlines", () => {
-    const raw = "输出\x1b[32mok\x00\x07\t第一行\n第二行";
-    expect(sanitizeXmlText(raw)).toBe("输出[32mok\t第一行\n第二行");
+  it("maps stage crop coordinates cleanly to physical source pixels independent of DPR or zoom", () => {
+    // 2x Retina 2880x1800 frame fitted into a 1200x750 stage container.
+    expect(
+      mapStageRectToSourcePixels(
+        { x: 100, y: 50, width: 400, height: 250 },
+        { width: 1200, height: 750 },
+        { width: 2880, height: 1800 },
+      ),
+    ).toEqual({
+      x: 240,
+      y: 120,
+      width: 960,
+      height: 600,
+    });
   });
 
-  it("builds feedback URLs with explicit or inferred categories and preserves cropRegion in sessionStorage", () => {
+  it("builds feedback URLs with explicit or inferred categories and persists workspace drafts", () => {
     expect(
       buildErrorFeedbackHref({
         workspaceSlug: "smoke",
@@ -54,27 +66,22 @@ describe("feedback region capture helpers", () => {
         workspaceSlug: "smoke",
         failureCode: "PI_TASK_STORAGE_UNAVAILABLE",
         workSessionId: "ws_123",
-        captured: true,
       }),
     ).toBe(
-      "/app/smoke/feedback?category=failure&failureCode=PI_TASK_STORAGE_UNAVAILABLE&workSessionId=ws_123&captured=1",
+      "/app/smoke/feedback?category=failure&failureCode=PI_TASK_STORAGE_UNAVAILABLE&workSessionId=ws_123",
     );
 
-    storeErrorFeedbackCapture({
-      workspaceSlug: "smoke",
-      screenshotDataUrl: "data:image/png;base64,AAAA",
-      errorText: "测试报错",
-      failureCode: "PI_TASK_STORAGE_UNAVAILABLE",
-      cropRegion: { x: 120, y: 80, width: 640, height: 360 },
+    saveFeedbackDraft("smoke", {
+      category: "suggestion",
+      body: "支持暗色模式下更清晰的高亮对比",
     });
+    expect(loadFeedbackDraft("smoke")).toMatchObject({
+      category: "suggestion",
+      body: "支持暗色模式下更清晰的高亮对比",
+    });
+    expect(loadFeedbackDraft("other")).toBeNull();
 
-    const consumed = consumeStoredErrorFeedbackCapture("smoke");
-    expect(consumed).toMatchObject({
-      screenshotDataUrl: "data:image/png;base64,AAAA",
-      errorText: "测试报错",
-      failureCode: "PI_TASK_STORAGE_UNAVAILABLE",
-      cropRegion: { x: 120, y: 80, width: 640, height: 360 },
-    });
-    expect(consumeStoredErrorFeedbackCapture("smoke")).toBeNull();
+    clearFeedbackDraft("smoke");
+    expect(loadFeedbackDraft("smoke")).toBeNull();
   });
 });

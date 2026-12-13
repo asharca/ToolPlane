@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { Button, ButtonLink } from "@/components/motion/button";
 import { Input } from "@/components/motion/input";
@@ -83,16 +84,18 @@ export function LogFilters({
                 [string, string]
               >,
             );
+            const isActive = raw.outcome === outcome;
             query.set("tab", tab);
-            query.set("outcome", outcome);
+            if (isActive) query.delete("outcome");
+            else query.set("outcome", outcome);
             query.delete("cursor");
             query.delete("level");
             return (
               <ButtonLink
                 key={outcome}
                 size="sm"
-                variant={raw.outcome === outcome ? "primary" : "secondary"}
-                aria-current={raw.outcome === outcome ? "page" : undefined}
+                variant={isActive ? "primary" : "secondary"}
+                aria-current={isActive ? "page" : undefined}
                 href={`/admin/logs?${query}`}
               >
                 {t(`logOutcomes.${outcome}`)}
@@ -179,7 +182,7 @@ export function LogFilters({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav aria-label={t("logsTimeRange")} className="flex flex-wrap gap-1">
-          {[1, 24, 168].map((hours) => {
+          {[1, 24, 168, 720].map((hours) => {
             const query = new URLSearchParams(
               Object.entries(raw).filter(([, value]) => value) as Array<
                 [string, string]
@@ -216,6 +219,71 @@ export function LogFilters({
           {t("logsTimeZone")}
         </span>
       </div>
+      {activeCount > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {fields
+            .filter((key) => raw[key])
+            .map((key) => {
+              const next = new URLSearchParams(
+                Object.entries(raw).filter(([, value]) => value) as Array<
+                  [string, string]
+                >,
+              );
+              next.delete(key);
+              next.delete("cursor");
+              next.set("tab", tab);
+              const fieldLabel =
+                key === "targetType" || key === "targetId"
+                  ? ops(key)
+                  : t(`logFields.${key}`);
+              return (
+                <Link
+                  key={key}
+                  href={`/admin/logs?${next}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-xs transition-colors hover:bg-muted"
+                >
+                  <span className="text-muted-foreground">{fieldLabel}:</span>
+                  <span className="max-w-40 truncate font-mono text-foreground">
+                    {raw[key]}
+                  </span>
+                  <X
+                    className="size-3 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                </Link>
+              );
+            })}
+          {tab === "all" && raw.level
+            ? (() => {
+                const next = new URLSearchParams(
+                  Object.entries(raw).filter(([, value]) => value) as Array<
+                    [string, string]
+                  >,
+                );
+                next.delete("level");
+                next.delete("cursor");
+                next.set("tab", tab);
+                return (
+                  <Link
+                    href={`/admin/logs?${next}`}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-xs transition-colors hover:bg-muted"
+                  >
+                    <span className="text-muted-foreground">
+                      {t("logFields.level")}:
+                    </span>
+                    <span className="font-mono text-foreground">
+                      {raw.level}
+                    </span>
+                    <X
+                      className="size-3 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </Link>
+                );
+              })()
+            : null}
+        </div>
+      ) : null}
       <details
         open={activeCount > 0}
         className="group border-b border-border pb-4"

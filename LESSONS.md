@@ -33,6 +33,8 @@
 - **同日原生子任务补充**：固定 OMP 18.14.0 实测暴露 `pi.typebox` 是含 `Type` 的模块、task 的 `tools` 指父 eval 工具而非内置工具白名单、batch `context` 不能为空，以及子代理发现使用私有 HOME 下的 `.omp/agent`。仅测转换函数未覆盖这些 ABI。下次先用固定二进制完成扩展启动与真实子任务，再验收问答回传；同步迁移技能落盘路径和 materializer 白名单。普通子任务的 todo 被上游主动移除，不能以模拟实现冒充原生支持。依据：[原生宿主](scripts/omp-session.mjs)、[可信策略](scripts/omp-policy.mjs)、[任务输入边界回归](tests/unit/omp-capability-runtime.test.ts)。
 - **2026-11-03 导入验收补充**：模拟外部边界的导入测试通过后，真实 OMP loader 依次暴露 tmpfs 默认 `noexec` 无法映射原生 addon、离线启动仍需要 `auth: none` 的模型描述、RPC 真实命令为 `get_available_commands` 而非 `get_commands`。固定二进制的无网络、无凭据隔离启动修正后，实际加载两个导入包与一个技能成功。真实 MCP 目录发现也成功，但 Docker `--rm` 与显式删除竞态抛出 `removal ... is already in progress`，使预览失败并遗留临时记录；清理须在同一总截止时间内确认删除完成，不能吞错或仅等待进程退出。下次同时验证真实加载器、工具发现和预览资源回收，而不只看模拟的提交成功。依据：[原生预检](scripts/omp-preflight.mjs)、[预检隔离环境](src/lib/agents/omp-preflight.ts)、[容器删除](src/lib/process/deployment-runtime-container.ts)、[生命周期回归](tests/unit/deployment-runtime-container.test.ts)。
 - **2026-11-03 用户反馈后的过程验收**：最终回复成功没有覆盖三种进行中故障：Work 每五秒刷新使翻译函数身份变化，子智能体 effect 将其当请求依赖，列表在 994px 与 72px 间跳变；运行态活动被 208px 窗口裁剪，展开还会触发自动滚到底；Pi 宿主发扁平 text_delta 而消费方仅识别 message_update，真正增量被丢弃，结束补发掩盖问题。修复后两轮后台刷新无额外子智能体请求、列表高度稳定；真实 Pi Work 在结束前收到多个正文增量；移动端工具结果可滚到尾标记。下次必须验收后台刷新、运行中展开和终态前增量，而非仅截图最终回复；驻留宿主协议更新还须触发安全重载。依据：[配置加载](src/components/dashboard/agents/SubagentResources.tsx)、[活动容器](src/components/dashboard/ConversationMessage.tsx)、[会话滚动](src/components/agents/message-scroller.tsx)、[Pi 宿主](scripts/pi-sdk-session.mjs)、[真实宿主回归](tests/integration/pi-sdk-host.test.ts)。
+- **产物预览刷新补充（2026-12-07，用户反馈侧栏预览闪烁）**：Work 有渠道或触发器时每 15 秒 `router.refresh()`，`sessionArtifacts` 重建为新对象；`ArtifactsPanelBody` 的 `load` 以整个产物对象为依赖，`PreviewContent` 的加载 effect 随之清空内容、显示“正在加载预览…”并重新请求附件。**约束层（结构）**：`FilePreviewDialogProps` 新增必填的 `sourceKey`，`FilePreviewDialog`／`FilePreviewBody` 以它作为 `PreviewContent` 的 key，加载通过 `useEffectEvent` 读取最新 `load`，调用方传什么回调身份都不会再触发重载。真实浏览器打开侧栏预览后连续三次 RSC 刷新不再重新请求附件，切换产物仍加载新文件。依据：[预览加载](src/components/dashboard/FilePreviewDialog.tsx)、[工作区面板](src/components/dashboard/work/WorkspacePanels.tsx)。
+- **同日侧栏挤压滚动补充（用户反馈）**：打开右侧面板使对话列从 980px 缩到 460px，内容高度增加约 4000px，旧 `scrollTop` 落在靠前的消息；`MessageScroller` 的 ResizeObserver 把这次重排当作流式输出，用 smooth 动画约 1 秒滚到底。重排（内容宽度或视口高度变化）改为在 ResizeObserver 回调内以 `auto` 贴底，绘制前完成；宽度不变的输出增长仍平滑跟随。绘制后采样确认开关面板均无中间帧。下次改动会改变对话列宽度的布局时，在贴底状态下开关面板并按帧采样 `scrollTop`。依据：[会话滚动](src/components/agents/message-scroller.tsx)。
 - **2026-11-04 本地替换补充**：前一轮直接调用 Next CLI 的实例退出后，受管启动器检测到 dirty 标记并拒绝接管。确认旧 PID 已退出、没有活动 Work／助手 Run 或相关 Docker exec/cp 后，按运维流程使用日志给出的准确 ACK 单次恢复，readiness 返回 200。后续本地生产验收也必须通过 `pnpm start`／`scripts/start-server.cjs`，不能用 Next 的 Ready 日志代替受管停机和运行时就绪。
 - **同日导航轨道补充**：用户指出轨道出现后正文被挤压、与输入栏错位。原因是已绝对定位的 PreviewRail 又触发消息视口单侧 `pr-10`，输入栏没有同等占位。移除此应用层动态占位后，真实浏览器中轨道显隐均不改变消息列和输入栏的左右边界；1280px 与 390px 视口、长消息导航跳转均已检查。下次验证轨道出现前后的共同列宽与中心线，而不只看一张有轨道的截图。依据：[消息滚动容器](src/components/agents/message-scroller.tsx)、[输入栏](src/components/dashboard/ConversationComposer.tsx)。
 - **同日终端刷新补充（用户反馈）**：Work 后台刷新改变翻译函数及输入回调身份，`SandboxConsole` 的 effect 清理直接 DELETE 当前 PTY，再创建新 shell。终端初始化改用 `useEffectEvent`，仅由资源身份、面板和运行状态或显式重连控制生命周期；创建晚返回时按自身 session ID 回收，不覆盖新终端。真实浏览器连续四轮后台刷新后，shell PID、环境变量、当前目录与未提交命令保留；真实延迟创建与手动重连验证旧 PTY 被回收且新 shell 可交互。下次除观察连接状态，还须检查后台刷新期间的 PTY 创建／删除及真实 shell 状态。规范：[沙箱终端生命周期](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/SANDBOXES#智能体共享沙箱与会话目录)；实现：[SandboxConsole](src/components/dashboard/sandboxes/SandboxConsole.tsx)。
@@ -62,8 +64,9 @@
 - **本地重建迁移遗漏（2026-11-05，用户反馈 Work 页面报错）**：替换 `toolplane-3000` 时复制旧容器的 `Entrypoint=[node]` 与启动命令，绕过镜像的 `docker-entrypoint.sh`；首页及 readiness 均为 200，登录后的 `/app/smoke/work` 却因 `Agent.monthlyBudgetMicros` 缺失报 P2022。核实本地目标库并备份、受控停止应用后，恢复镜像默认入口，成功应用唯一待执行的 `20261105030000_agent_triggers_usage`；smoke 账户实际登录后的 Work 页面 HTTP 200，列表和输入区可见。下次保留部署环境和挂载不等于盲目复制入口覆盖；替换前检查 `prisma migrate status`，并验收带认证的实际业务路由。依据：[镜像入口](docker-entrypoint.sh)、[字段迁移](prisma/migrations/20261105030000_agent_triggers_usage/migration.sql)。
 - **本地 :3000 预检复发（2026-11-06，用户报告创建智能体 `PI_CAPABILITY_PREFLIGHT_FAILED`）**：前一日重建 `toolplane-3000` 时沿用旧容器的环境和挂载，仍缺上文“生产 Pi 迁移补充”要求的同绝对路径 `TMPDIR` 挂载；容器内 `docker create --mount type=bind,source=/tmp/...` 实测返回 `bind source path does not exist`，readiness 仍为 200。确认无活动 Work／助手 Run 后受控停止，保留旧容器为 `toolplane-3000-pre-tmpdir-20261106`，以相同镜像、入口、环境追加 `TMPDIR=/home/ashark/Services/toolplane-3000/runtime-tmp` 及同路径 bind 重建；readiness 200，真实浏览器创建无资源及含 MCP＋技能的 Pi 智能体均发布修订 1，新 Work 原生 bash 返回 `TMPDIR_FIX_OK`。下次替换任何容器化实例，除迁移状态和入口外，还须核对 `TMPDIR` 挂载并完成一次真实创建／发布修订。
 - **开发实例运行时模块不随 HMR 更新（2026-11-27）**：把修订里的 `resourceLimits` 改为可选后，`:3000` 上用新代码创建的 Agent 首轮报 `PI_SANDBOX_PREPARATION_FAILED`，之后几轮 Work 报 ZodError：由 instrumentation 启动的 Work 协调器和执行 worker 仍在使用旧版 schema，把缺少该字段的新修订判为非法。重启开发服务器后，同一个 Agent 正常执行。此外，重启前已在运行的沙箱服务进程不随开发服务器退出，会被新进程按 registry 复用，因此 `scripts/sandbox-mcp-server.mjs` 的改动要等该沙箱重新启动后才生效。下次改动执行链路上的 schema，或修改沙箱服务脚本后，先重启开发服务器，并重启受影响的沙箱服务，再做真实验收。
+- **辅助镜像被清理（2026-12-07，用户报告 10030 `PI_SDK_IMAGE_COMMAND_FAILED`）**：12-07 00:20（+08）宿主 daemon 上执行了一次 `docker image prune -a`（dockerd 日志有 80 条 `failed to prune`；来源未查明，不是 Coolify 定时清理，它最后一次执行在 10-27）。本地构建的 `toolplane-pi-package-capture:1.5.2` 没有容器引用，被一并删除；0.87.1 和 debugpy 镜像因为还有已退出的预检容器引用而保留。00:43 重建的 10030 容器启动预热就记了 `runtime.artifacts.warmup_failed`（`No such image`），之后所有 Pi 回合和修订保存都失败，readiness 仍是 200。SDK 归档缓存在容器 HOME 里，容器重建后要重新导出，而导出前总会先 inspect 这个镜像，所以已有的 SDK 卷也救不了。当时手工重建镜像恢复。之后改为结构约束：本地 tag 与 debugpy 镜像合并为已发布的 `PI_RUNTIME_IMAGE`，镜像只含依赖，捕获脚本和其他宿主脚本一样经 stdin 由应用传入；所有使用方经 [`runtime-images.ts`](src/lib/agents/runtime-images.ts) 的 `ensureRuntimeImage` 取镜像 ID，缺失时自动拉取，失败给出 `PI_RUNTIME_IMAGE_UNAVAILABLE`。下次新增辅助镜像时也走这个入口，不要依赖运维手工构建出来、又没有容器引用的本地 tag。
 - **约束层（结构＋检查）**：生产沙箱和捕获回归共用 [`pi-host-files.ts`](src/lib/agents/sandbox-runtime/pi-host-files.ts)；[`pi-host-files.test.ts`](tests/unit/pi-host-files.test.ts) 检查宿主的传递本地依赖。可达性仍用真实沙箱回合验证：绑定回环地址的开发服务器即使 readiness 为 200，沙箱也不能经 Docker 网关访问它。
-- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06、2026-11-27 实测确认。
+- **确认日期**：历史日期未知；初始整理于 2026-10-18；2026-10-30、2026-11-01、2026-11-02、2026-11-03、2026-11-04、2026-11-05、2026-11-06、2026-11-27、2026-12-07 实测确认。
 
 ### TP-L002：构建成功，不代表最终镜像里的原生依赖能启动
 
@@ -149,6 +152,42 @@
 - **下次怎么验证**：`tests/unit/supervisor-readiness.test.ts` 用真实 procfs 父子关系断言：父进程不是登记服务端的子进程会被停止并移除注册表，仍由登记服务端作为父进程的条目会保留。接管或重启服务端后，真实跑一次带远程 MCP 授权的 Assistant 回合。
 - **约束层（结构＋检查）**：[`registry.ts`](src/lib/process/supervisor/registry.ts) 的 `ownerPid` 与 `orphanedRegistries`，[`supervisor.ts`](src/lib/process/supervisor.ts) 的 `reapOrphanedProcesses`，在 [`instrumentation.node.ts`](src/instrumentation.node.ts) 的启动恢复中先于 `reconcileDeployments` 执行。
 - **确认日期**：2026-12-04。
+
+### TP-L079：专属电脑和会话浏览器是两个功能，开一个不能悄悄关掉另一个
+
+**规则**：一项设置会让另一个用户可见的功能失效时，要先确认用户是否接受；不能在启动路径里静默关掉，界面也不能继续显示一个永远等不到画面的面板。
+
+- **错误与原因（2026-12-06，用户反馈“打开浏览器总是画面将在沙箱重启后出现”“我不是都要吗”）**：#355 在 Agent 开着专属电脑时给会话沙箱加 `SANDBOX_DISABLE_DESKTOP`，容器跳过 Xvnc 和 Chromium，并带上 `toolplane.desktop-disabled` 标签；Work 页的浏览器开关和面板照常显示，画面接口却永远返回空。排查时又先把会话浏览器按钮隐藏，用户随即纠正：两个都要。现在不再按专属电脑关闭会话桌面；旧容器带着这个标签时会在下次启动时重建。
+- **下次怎么验证**：开着专属电脑的 Agent，在新会话里分别打开浏览器面板和专属电脑面板，两边都要有画面。
+- **约束层（结构）**：[`sandbox-mcp-server.mjs`](scripts/sandbox-mcp-server.mjs) 只按镜像决定桌面，带旧标签的容器不算配置一致。
+- **确认日期**：2026-12-06（用户纠正）。
+
+### TP-L080：电脑里的软件检查要认来源，`command -v` 挡不住被系统更新换掉的包
+
+**规则**：安装脚本的检查要能区分“装了正确的包”和“同名的另一个包”。从第三方源装的包，要连同把系统源同名包的优先级设为 -1，不能只给第三方源设 1000。
+
+- **错误与原因（2026-12-06，用户反馈专属电脑的浏览器打不开）**：电脑镜像从 Mozilla APT 源装了 Firefox 161，并给该源设了 1000 优先级。12 月 6 日 07:05 无人值守更新仍把它换成 Ubuntu 的 `1:1snap1-0ubuntu5`（只会转去装 snap 的过渡包），`/usr/lib/firefox` 消失，`/usr/bin/firefox` 变成 snap 包装脚本。安装脚本的检查只看 `command -v firefox`，所以一直判定为已安装。
+- **下次怎么验证**：在真实电脑里执行 `apt-cache policy firefox`，Ubuntu 的版本应为 -1；`/usr/lib/firefox/firefox` 存在；手动运行安装脚本后从面板打开 Firefox。
+- **约束层（结构）**：[`setup-templates.ts`](src/lib/sandboxes/vm/setup-templates.ts) 与 [`build-vm-desktop-image.sh`](scripts/build-vm-desktop-image.sh) 的固定优先级和检查；迁移 `20261207000000_computer_firefox_pin` 把未改过的桌面安装条目换成新版。
+- **确认日期**：2026-12-06（用户反馈）。
+
+### TP-L081：辅助路由模型漂移不能阻断健康主模型，取消任务不能保留失败文案或写入故障反馈
+
+**规则**：1）`fallbackModels`、`roleModels.compaction`、`roleModels.title` 等辅助模型在修订已固定后若因提供商刷新丢失模型，执行或命名路径只能记告警并跳过／回退主模型，禁止阻断主模型执行；修订发布、运行时代理鉴权与显式用户模型覆盖仍保持强校验。2）`finishTask`／`interruptTask` 落为 `TASK_STATE_CANCELED` 时必须清空非原生失败细节，且 `worker.ts` 仅在真实终态为 `TASK_STATE_FAILED` 时记录反馈与兜底诊断日志；回落到 `PI_EXECUTION_FAILED` 时必须通过 `domain: "agent"` 记录安全的 `errorType`／`errorCode` 遥测，禁止无日志吞错。
+
+- **错误与原因（2026-12-07，线上 10030 连续两次报错 `PI_EXECUTION_FAILED`）**：一次因 `rhzy-model-minimax` 刷新模型列表后丢掉 `MiniMax-M2.7-highspeed`，`pi-exec.ts` 用 `Promise.all` 强校验所有 `fallbackModels` 抛出 `AgentModelOverrideError`，未触达 `qwen4` 主模型即直接失败，且 `worker.ts` 未记安全诊断日志；另一次任务被上游 `CancelTask` 主动取消，`worker.ts` catch 仍传 `PI_EXECUTION_FAILED: ...` 给 `finishTask` 并记入 `Feedback`，`store.ts` 改状态为 `TASK_STATE_CANCELED` 却保留了 `detail`。
+- **下次怎么验证**：`tests/integration/work-agent-revisions.test.ts` 验证提供商移除辅助模型后 `resolveTurnRoutingModels`／`resolveOptionalRoutingModel` 跳过缺失项并落盘 `agent.routing_model.unavailable` 告警、同时运行时授权仍拒绝已移除模型；`tests/integration/a2a-local.test.ts` 与 `tests/unit/a2a-worker-boundaries.test.ts` 验证取消任务不保留失败文案与反馈、未映射 `PI_EXECUTION_FAILED` 输出安全诊断日志。
+- **约束层（结构）**：[`turn-model.ts`](src/lib/agents/turn-model.ts) 的 `resolveOptionalRoutingModel`、[`pi-exec.ts`](src/lib/agents/sandbox-runtime/pi-exec.ts) 的 `resolveTurnRoutingModels`、[`conversation-naming.ts`](src/lib/agents/conversation-naming.ts)、[`store.ts`](src/lib/a2a/store.ts) 的 `finishTask`／`interruptTask`、[`worker.ts`](src/lib/agents/execution/worker.ts) 的 `settleWorkerExecutionFailure`。
+- **确认日期**：2026-12-07。
+
+### TP-L082：回合结束自动扫描 `outputs/` 必须按已发布内容摘要去重，提示词不得诱导双发
+
+**规则**：1）`publishTurnOutputs()` 扫描沙箱 `outputs/` 时，必须先从任务最新 `snapshot` 提取已发布 artifact 引用的 `A2ATaskFile`（不能用认领时传入的旧 `row`，也不能把 `input:...` 输入文件算进去），在列表阶段对匹配大小的候选文件校验 SHA-256，跳过内容摘要已发布过的文件，仅发布未发布部分；若已全部发布则跳过 `toolplane-outputs`，避免同一文件被二次落库和双发。2）专属电脑和通用文件提示词必须与 `outputsInstruction()` 一致，不得要求模型把文件拉进 `outputs/` 后再调用 `a2a_publish_artifact`。
+
+- **错误与原因（2026-12-08，线上 10030 任务同一图片被发布两次）**：`task-options.ts` 的专属电脑提示词要求 `pull deliverables into outputs/ before calling a2a_publish_artifact`，同时 `outputsInstruction()` 又说明 `outputs/` 文件会在回合结束自动附带；模型把文件拉到 `outputs/` 后再调用 `a2a_publish_artifact` 生成稳定 `artifactId`，回合结束时 `publishTurnOutputs()` 又无条件将同一文件再发布一次为 `toolplane-outputs`。线上自 2026-12-01 起累计 9 个任务出现同任务内相同 SHA-256 的重复 artifact。
+- **下次怎么验证**：[`a2a-sandbox-files.test.ts`](tests/unit/a2a-sandbox-files.test.ts) 验证 `listWorkspaceFiles` 仅对命中 `hashSizes` 的条目计算 SHA-256，且 `parseSandboxFileList` 拒绝未授权或非法的摘要；[`a2a-local.test.ts`](tests/integration/a2a-local.test.ts) 的 `scoped native task artifacts` 验证全已发布跳过、混合部分发布、同大小改写后仍发布、同名输入文件不误伤以及 `outputs/` 超出基础上限时的去重余量。
+- **约束层（结构）**：[`a2a-sandbox-files.mjs`](scripts/a2a-sandbox-files.mjs) 的 `listWorkspaceFiles`（`hashSizes`）、[`local-sandbox.ts`](src/lib/a2a/local-sandbox.ts) 的 `parseSandboxFileList`／`listSandboxFiles`、[`outputs.ts`](src/lib/agents/execution/outputs.ts) 的 `publishTurnOutputs`、`loadPublishedArtifactFiles`（复用 [`reply-artifacts.ts`](src/lib/agents/execution/reply-artifacts.ts) 的 `publishedFileIds`）、[`task-options.ts`](src/lib/agents/execution/task-options.ts)。
+- **确认日期**：2026-12-08（线上反馈）。
 
 ## 开发工具与验证
 
@@ -463,6 +502,7 @@
 - **2026-11-05 冷准备优化（用户再次反馈慢）**：固定 SDK 的 14,106 个文件、约 119 MB 在独立禁网容器中安装需 10.05 秒；逐文件流式复制再逐文件流式校验重复创建大量 stream。专用安装进程改用 256 KiB 复用缓冲区做文件复制与摘要，保留归档摘要、路径／链接验证及安装后完整校验，同一制品安装降到 3.22 秒。全新 Pi Agent 真实首轮准备 11.05 秒，闲置后会话重启 2.60 秒、紧接热轮 0.99 秒，三轮均有成功原生 bash 结果。下次须单独测量离线安装与端到端阶段；不能把安装提速比例当成整个首轮比例，也不能把仍需沙箱启动、资源加载和远程发现的首轮称为零准备。依据：`scripts/pi-sdk-install.mjs`、Work `cmw36flzj004h9mmqlccxj02j`。
 - **2026-12-03 首轮宿主冷启动（用户再次反馈 10030 首轮约 10 秒）**：上一轮优化未按阶段拆分首轮耗时。按 `data-work-timing` 阶段时间戳和 Docker events 拆分后，Work 预热已把沙箱接纳压到约 0.3 秒（未预热约 4 秒：卷初始化辅助容器 0.8 秒、gVisor 启动 0.6 秒、环境同步和 DNS 探测 0.9 秒），剩余主耗时在 Pi 宿主冷启动：同一沙箱杀掉驻留宿主后，准备完成到 `model_request` 从 0.66 秒升到 4.19 秒；其中 gVisor 内导入 SDK 1,715 个模块需 2.0–2.9 秒（runc 0.85 秒），5,149 次模块解析占约 1.6 秒，Node 编译缓存无效。改为 Work 预热沙箱就绪后启动 standby broker，预先导入 SDK，首轮 job 再把该进程交接为宿主；真实 gVisor 回放中，冷启动到 `model_request` 为 2.5–3.0 秒，standby 提前 6 秒就绪时为 0.61 秒，只提前 1 秒时为 1.92 秒。约束层：结构（standby 只接受同一 broker 摘要和同 statePath 的首个 job，cwd、node 参数不一致时回退普通启动）＋检查 [`native-runtime-session.test.ts`](tests/integration/native-runtime-session.test.ts) 的 standby 用例。下次性能问题先取阶段时间戳和容器事件，再选优化点；模型首字延迟（本次 2–4 秒）属于供应商，不计入本地准备。依据：`scripts/native-runtime-session.mjs`、`src/lib/agents/sandbox-runtime/pi-exec.ts`、`src/app/api/v1/work-sessions/prewarm/route.ts`。
 - **2026-12-05 会话 MCP 发现（用户反馈 10030 Work 开头准备很长）**：按 `runtime.state`／`mcp.rpc` 时间戳拆分，`routeros-mcp` 会话容器启动 2.9–4.7 秒后，每次 `tools/list` 还要 2.24–2.31 秒（72 小时内 6 次）。原因是发现时带了 `callbackContext`，请求走桥接的 `/session`，每次在容器里另起一个 MCP 进程，单是导入 Python `mcp` SDK 就要 1.3–2.3 秒；进程内工具目录缓存又只在服务未启动时使用，部署重启后也会丢失。现在发现改走已初始化的主进程，目录按定义、镜像、运行时文件、凭据和放置位置的 MAC 持久化到 `McpSessionToolCatalog`，服务启动中也直接返回，工具调用前同样复用。Work 的会话 MCP 以 A2A context 区分，而 context 在提交时才创建，所以预热只覆盖沙箱和 Pi 宿主；输入框一打开就预热。约束层：结构（[`session-mcp-tool-catalog.ts`](src/lib/process/session-mcp-tool-catalog.ts) 是唯一的缓存入口，凭据只进 MAC）＋检查 [`session-mcp-lifecycle-catalog.test.ts`](tests/unit/session-mcp-lifecycle-catalog.test.ts) 要求发现走主进程、调用走会话。下次先看 `mcp.rpc` 的 `tools/list` 耗时，不要把 MCP 进程启动算成模型或沙箱耗时。
+- **2026-12-06 远端 MCP 与过期预热（用户反馈“准备时间还是很长”）**：上一轮只按一个使用会话容器 MCP 的 Agent 验收，没有统计其他 Agent 用的 MCP 类型。这次的 Work 提交后约 9.8 秒才发出模型请求：沙箱启动 2.7 秒，Pi 宿主冷启动 2.6 秒，远端 MCP `trilium` 的 `tools/list` 2.9 秒。远端 MCP 没有会话目录缓存，每轮发现、每次工具调用前都要现场列一遍（72 小时内 67 次，平均 1.5 秒），而且同一部署的操作排在一个队列里，会互相阻塞。预热没生效是因为输入框 3 小时前打开时已经预热过，回到新建页面时不再续期，直到开始输入才重发，这时离发送只剩 0.47 秒。修复：远端 MCP 也写入 `McpSessionToolCatalog`，键里额外加上地址和传输方式；命中缓存时，在后台按部署每 5 分钟最多刷新一次。输入框打开、窗口重新获得焦点或开始输入时，只要预热已超过续期时间就重新预热。下次先按部署汇总 `mcp.rpc` 的 `tools/list` 次数和耗时，覆盖所有 MCP 类型；预热要用“打开后搁置、再回来”的路径验收，不能只看首次打开。
 
 ### TP-L030：CI 提速要减少默认工作，不只缩短超时
 

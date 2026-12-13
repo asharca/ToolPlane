@@ -198,7 +198,8 @@ curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o "\$key"
 install -m 0644 "\$key" /etc/apt/keyrings/packages.mozilla.org.asc
 rm -f "\$key"
 echo 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' > /etc/apt/sources.list.d/mozilla.list
-printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > /etc/apt/preferences.d/mozilla
+# Unattended upgrades ignore the origin pin, so Ubuntu's snap package is never a candidate.
+printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n\nPackage: firefox*\nPin: release o=Ubuntu\nPin-Priority: -1\n' > /etc/apt/preferences.d/mozilla
 apt_retry update
 apt_retry install -y --no-install-recommends firefox
 
@@ -251,9 +252,10 @@ UNIT
 systemctl daemon-reload
 systemctl enable toolplane-desktop.service
 
-for bin in Xtigervnc startxfce4 xdotool import firefox; do
+for bin in Xtigervnc startxfce4 xdotool import; do
   command -v "\$bin" >/dev/null
 done
+test -x /usr/lib/firefox/firefox
 systemctl is-enabled --quiet toolplane-desktop.service
 
 if [[ "\$KEEP_APT_MIRROR" -eq 0 && -f /run/ubuntu.sources.orig ]]; then

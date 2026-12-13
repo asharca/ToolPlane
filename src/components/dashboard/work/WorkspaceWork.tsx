@@ -74,6 +74,8 @@ import {
   useAgentMessageQueue,
 } from "@/components/dashboard/AgentMessageQueue";
 import { A2AContextView, useA2AContexts } from "./A2AContextView";
+import type { DeletedWorkSessions } from "./DeleteConversationDialog";
+import type { CleanedSessions, CleanupAction } from "./CleanupSessionsDialog";
 import {
   ArtifactInspectorContext,
   type SessionArtifactItem,
@@ -135,6 +137,7 @@ import {
   useWorkspacePanels,
 } from "./WorkspacePanels";
 import { useWorkComposer } from "./useWorkComposer";
+import { usePrewarmedSandbox } from "./usePrewarmedSandbox";
 import {
   useWorkSessionStream,
   useWorkStreamTurn,
@@ -732,7 +735,7 @@ export function WorkspaceWork({
           agent?.ready && isExecutableAgentRuntimeKind(agent.runtimeKind),
         ));
   const describeRuntimeError = useRuntimeErrorText();
-  const { startFeedbackCapture, capturing: capturingFeedback } =
+  const { openFeedbackDrawer, capturing: capturingFeedback } =
     useFeedbackCapture();
   const composer = useWorkComposer({
     slug,
@@ -801,6 +804,16 @@ export function WorkspaceWork({
     selected?.messages,
     tAgents,
   ]);
+  // Before the first message, the browser panel shows the prewarmed draft's sandbox.
+  const draftConversationId =
+    !viewingA2A && !selected && !conversation
+      ? composer.prewarmedConversationId
+      : null;
+  const prewarmedSandbox = usePrewarmedSandbox(
+    draftConversationId ? agentId : null,
+    draftConversationId,
+  );
+  const screenSandbox = controlSandbox ?? prewarmedSandbox.sandbox;
   const panelSessionScope = viewingA2A
     ? `a2a:${activeAgentId}:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
     : creatingMode
@@ -817,6 +830,7 @@ export function WorkspaceWork({
         ? controlAgent.id
         : null,
     conversationId: conversation?.id ?? (selected?.conversationId || null),
+    draftConversationId,
     desktopRevision: `${controlAgent?.currentRevisionVersion ?? ""}:${
       conversation?.agentRevisionVersion ?? selected?.agentRevisionVersion ?? ""
     }`,
@@ -827,6 +841,7 @@ export function WorkspaceWork({
     // Work sessions reload their own record; a server-selected conversation needs the page data.
     refreshSandbox: () => {
       if (conversation) router.refresh();
+      else if (draftConversationId) prewarmedSandbox.refresh();
       else void refreshSelected();
     },
     // Server-selected conversations stream through the conversation events; Work sessions through their own stream.
@@ -839,7 +854,7 @@ export function WorkspaceWork({
           aiActive: running && streamDesktopTools,
           aiActing: streamDesktopActing,
         },
-    controlSandbox,
+    controlSandbox: screenSandbox,
     sandboxApiBase: sessionReadOnly
       ? undefined
       : selected
@@ -881,10 +896,9 @@ export function WorkspaceWork({
     !sessionReadOnly &&
     selected.runtimeKind === "pi-sdk" &&
     !selectedActive &&
-    !busy &&
     !composerPending &&
     !conversationAccessRevoked &&
-    lastUserMessage?.piEntryId
+    lastUserMessage
       ? lastUserMessage.id
       : null;
   const showConfigurationNotice =
@@ -931,6 +945,7 @@ export function WorkspaceWork({
             {retryableMessageId ? (
               <button
                 type="button"
+                disabled={Boolean(busy)}
                 className={conversationErrorActionClassName}
                 onClick={() =>
                   void composer.mutateConversationTree({
@@ -948,14 +963,14 @@ export function WorkspaceWork({
               className={conversationErrorSubtleActionClassName}
               disabled={capturingFeedback}
               onClick={() => {
-                void startFeedbackCapture({
+                openFeedbackDrawer({
                   workspaceSlug: slug,
                   category: "failure",
                   errorText: displayedErrorText ?? "",
                   failureCode:
                     runtimeError?.code ?? workFailureCode ?? undefined,
                   workSessionId: selected?.id,
-                  conversationId: conversation?.id,
+                  conversationId: conversation?.id ?? selected?.conversationId,
                   agentId: controlAgent?.id ?? agent?.id,
                   agentName: controlAgent?.name ?? agent?.name,
                   sessionTitle:
@@ -1151,35 +1166,71 @@ export function WorkspaceWork({
     workAgents,
   ]);
 
-  /** After deleting the open Work session, show the Agent's next conversation. */
-  function removeWorkSession(
-    target: ConversationSummary & { workSessionId: string },
-  ) {
-    deletedWorkSessionIds.current.add(target.workSessionId);
-    setItems((current) =>
-      current.filter((item) => item.id !== target.workSessionId),
-    );
-    if (activeResourceIdRef.current !== `session:${target.workSessionId}`)
+  /** After deleting Work sessions, show the Agent's next conversation if the open one went away. */
+  function removeWorkSessions({
+    agentId,
+    workSessionIds,
+  }: DeletedWorkSessions) {
+    const removed = new Set(workSessionIds);
+    for (const id of removed) deletedWorkSessionIds.current.add(id);
+    setItems((current) => current.filter((item) => !removed.has(item.id)));
+    const active = activeResourceIdRef.current;
+    if (
+      !active?.startsWith("session:") ||
+      !removed.has(active.slice("session:".length))
+    )
       return;
     const order =
-      sidebarPreferences.groupPreferences.conversationOrder?.[target.agentId];
+      sidebarPreferences.groupPreferences.conversationOrder?.[agentId];
     const nextSession = sortSidebarItems(
       items.filter(
         (item) =>
-          item.agentId === target.agentId && item.id !== target.workSessionId,
+          item.agentId === agentId &&
+          !deletedWorkSessionIds.current.has(item.id),
       ),
       order,
     )[0];
     const nextConversation = sortSidebarItems(
-      conversations.filter((item) => item.agentId === target.agentId),
+      conversations.filter((item) => item.agentId === agentId),
       order,
     )[0];
     const href = nextSession
       ? workHref(slug, nextSession.id)
       : nextConversation
-        ? `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(target.agentId)}&c=${encodeURIComponent(nextConversation.id)}`
-        : `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(target.agentId)}`;
+        ? `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(agentId)}&c=${encodeURIComponent(nextConversation.id)}`
+        : `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(agentId)}`;
     router.replace(href, { scroll: false });
+  }
+
+  /**
+   * After a cleanup run, drops deleted resources and leaves the open one if it
+   * went away, like the single deletes do.
+   */
+  function finishCleanup(action: CleanupAction, cleaned: CleanedSessions) {
+    const { agentId: cleanedAgentId } = cleaned;
+    if (action === "delete") {
+      if (cleaned.workSessionIds.length)
+        removeWorkSessions({
+          agentId: cleanedAgentId,
+          workSessionIds: cleaned.workSessionIds,
+        });
+      if (cleaned.a2aContextIds.length)
+        a2a.removeContexts(cleanedAgentId, cleaned.a2aContextIds);
+      const active = activeResourceIdRef.current;
+      if (
+        (active?.startsWith("conversation:") &&
+          cleaned.conversationIds.includes(
+            active.slice("conversation:".length),
+          )) ||
+        (active?.startsWith("a2a:") &&
+          cleaned.a2aContextIds.includes(active.slice("a2a:".length)))
+      )
+        router.replace(
+          `/app/${encodeURIComponent(slug)}/work?agent=${encodeURIComponent(cleanedAgentId)}`,
+          { scroll: false },
+        );
+    }
+    router.refresh();
   }
 
   /** Removes the Agent from the page first, then deletes it on the server. */
@@ -1279,7 +1330,8 @@ export function WorkspaceWork({
                 setDraftSelectionKey(null);
                 setMobilePane("work");
               }}
-              onWorkSessionDeleted={removeWorkSession}
+              onWorkSessionDeleted={removeWorkSessions}
+              onSessionsCleaned={finishCleanup}
               onDeleteAgent={(target) => void deleteAgent(target)}
             />
 
@@ -1891,6 +1943,16 @@ export function WorkspaceWork({
                               }
                               onTakeoverRequest={panels.openTakeoverScreen}
                               onTakeoverAnswered={panels.releaseScreenControl}
+                              onRetry={
+                                retryableMessageId
+                                  ? () =>
+                                      void composer.mutateConversationTree({
+                                        kind: "retry",
+                                        messageId: retryableMessageId,
+                                      })
+                                  : undefined
+                              }
+                              retrying={Boolean(busy)}
                               feedbackContext={{
                                 workspaceSlug: slug,
                                 workSessionId: selected.id,
@@ -2031,7 +2093,7 @@ export function WorkspaceWork({
                   ? `a2a:${a2a.context?.contextId ?? requestedA2ATaskId ?? ""}`
                   : (conversation?.id ?? selected?.id ?? "new"),
                 hasSandbox: hasWorkspacePanel,
-                sandbox: controlSandbox,
+                sandbox: screenSandbox,
                 pending: Boolean(workspacePending),
                 readOnly: sessionReadOnly || controlSandbox?.readOnly === true,
                 initialPath: activeWorkingDirectory,

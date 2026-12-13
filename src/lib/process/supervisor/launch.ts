@@ -14,8 +14,6 @@ import { db } from "@/lib/db";
 import { recordEvent } from "@/lib/observability/events";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { ensureConnectorBroker } from "@/lib/sandboxes/connector-broker";
-import { isDesktopSandboxImage } from "@/lib/sandboxes/desktop";
-import { liveAgentComputerId } from "@/lib/agents/computer-link";
 import {
   dockerRuntimeRegistered,
   sandboxContainerName,
@@ -280,7 +278,6 @@ export async function launchProcess(
   let piRuntimeVolume: string | undefined;
   let lspRuntimeVolume: { volume: string; directory: string } | undefined;
   let sandboxLimits: SandboxResourceLimits | undefined;
-  let disableSandboxDesktop = false;
   try {
     if (spec.kind === "sandbox" && spec.sandboxKind === "docker") {
       const sandbox = await db.sandbox.findFirst({
@@ -297,16 +294,6 @@ export async function launchProcess(
             throw new Error(
               "Agent session sandboxes require the registered Docker runtime 'runsc'.",
             );
-          if (
-            workspaceId &&
-            typeof config.agentId === "string" &&
-            isDesktopSandboxImage(spec.image ?? "") &&
-            typeof db.agent?.findFirst === "function"
-          ) {
-            disableSandboxDesktop = Boolean(
-              await liveAgentComputerId(workspaceId, config.agentId),
-            );
-          }
           const revision =
             typeof config.agentRevisionId === "string" &&
             typeof db.agentRevision?.findFirst === "function"
@@ -549,9 +536,6 @@ export async function launchProcess(
               SANDBOX_VOLUME: managedSpec.volumeName ?? "",
               SANDBOX_NETWORK: managedSpec.network,
               SANDBOX_ALLOW_SUDO: String(managedSpec.allowSudo === true),
-              ...(disableSandboxDesktop
-                ? { SANDBOX_DISABLE_DESKTOP: "true" }
-                : {}),
               ...(sandboxOciRuntime
                 ? { SANDBOX_OCI_RUNTIME: sandboxOciRuntime }
                 : {}),

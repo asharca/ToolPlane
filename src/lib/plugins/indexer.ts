@@ -102,6 +102,7 @@ async function prepare(
       registry.repository,
       commit,
       entry.path,
+      entry.skills,
     );
     const scan = scanMarketArtifact(
       null,

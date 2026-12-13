@@ -8,7 +8,10 @@ import {
 import { canAutoRecoverVm } from "@/lib/sandboxes/vm/lifecycle";
 import { liveAgentComputerId } from "./computer-link";
 import type { AgentRevisionConfig } from "./revision-types";
-import { runtimeExternalSandboxProxyUrl } from "./runtime-access";
+import {
+  runtimeExternalSandboxFilesUrl,
+  runtimeExternalSandboxProxyUrl,
+} from "./runtime-access";
 
 export { liveAgentComputerId };
 
@@ -67,6 +70,7 @@ export async function resolveSessionExternalSandboxes(input: {
       access,
       deploymentId,
       url: runtimeExternalSandboxProxyUrl(row.sandboxId),
+      filesUrl: runtimeExternalSandboxFilesUrl(row.sandboxId),
       label: `external sandbox ${JSON.stringify(name)} (${kind}, ${access})`,
       timeoutMs: EXTERNAL_SANDBOX_TIMEOUT_MS,
     };

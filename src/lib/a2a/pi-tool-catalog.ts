@@ -20,6 +20,7 @@ export const PiCommunicationInputs = {
       messageId: Id,
       files: z.array(LocalFileInput).max(MAX_A2A_TASK_FILES).optional(),
       wait: z.boolean().optional(),
+      taskId: Id.optional(),
     })
     .strict(),
   child: Child,
@@ -40,7 +41,7 @@ export const piCommunicationCatalog = [
   {
     name: "pi_a2a_submit",
     description:
-      "Delegate one idempotent request and, by default, wait up to 4.5 minutes for the child's result; returns taskId with the child task and received files, or pending:true if it is still running (then use pi_a2a_status). Set wait:false to start several children before collecting their results with pi_a2a_status. Attach real sandbox files with files:[{path}] or task-owned files:[{fileId}] (administrator-configured per child task, default 20 files and 100 MiB of input); the receiver gets its own copy, never a shared path.",
+      "Delegate one idempotent request and, by default, wait up to 4.5 minutes for the child's result; returns taskId with the child task and received files, or pending:true if it is still running (then use pi_a2a_status). Set wait:false to start several children before collecting their results with pi_a2a_status. To continue the conversation with an earlier direct child of the same target, pass its taskId: an input-required child receives the message as its answer, otherwise a follow-up child task joins the same conversation. Attach real sandbox files with files:[{path}] or task-owned files:[{fileId}] (administrator-configured per child task, default 20 files and 100 MiB of input); the receiver gets its own copy, never a shared path.",
     schema: PiCommunicationInputs.submit,
   },
   {

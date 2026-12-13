@@ -1016,6 +1016,8 @@ export async function recordTaskExecutionStage(
   });
 }
 
+export type FinishedTaskResult = { state: TaskState; detail?: string };
+
 export async function finishTask(
   id: string,
   leaseToken: string,
@@ -1023,7 +1025,7 @@ export async function finishTask(
   detail?: string,
   artifact?: Artifact,
   nativeResult?: { nativeOperationId: string },
-): Promise<void> {
+): Promise<FinishedTaskResult | undefined> {
   const committed = await db.$transaction(async (tx) => {
     const row = await lockTask(tx, id);
     if (
@@ -1176,8 +1178,16 @@ export async function finishTask(
       });
       current = await persist(tx, row, task, event);
     }
-    if (!confirmedNative && local && !row.cancelRequestedAt && deadlineExceeded)
+    if (!confirmedNative && actual === TaskState.TASK_STATE_CANCELED) {
+      detail = undefined;
+    } else if (
+      !confirmedNative &&
+      local &&
+      !row.cancelRequestedAt &&
+      deadlineExceeded
+    ) {
       detail = taskDeadlineFailure(row);
+    }
     transition(task, actual, detail);
     const updated = await persist(tx, current, task, statusEvent(task), {
       leaseToken: null,
@@ -1186,9 +1196,12 @@ export async function finishTask(
     });
     if (local && terminal(actual) && actual !== TaskState.TASK_STATE_COMPLETED)
       await cancelLocalDescendants(tx, row);
-    return updated;
+    return { row: updated, state: actual, detail };
   });
-  if (committed) await recordTaskSettled(committed);
+  if (committed) await recordTaskSettled(committed.row);
+  return committed
+    ? { state: committed.state, detail: committed.detail }
+    : undefined;
 }
 export async function interruptTask(
   id: string,
@@ -1231,14 +1244,18 @@ export async function interruptTask(
         },
       };
     }
-    transition(
-      task,
+    const actual =
       row.cancelRequestedAt && !row.remoteDispatchedAt
         ? TaskState.TASK_STATE_CANCELED
-        : TaskState.TASK_STATE_FAILED,
+        : TaskState.TASK_STATE_FAILED;
+    transition(
+      task,
+      actual,
       row.remoteDispatchedAt
         ? `${detail} Remote completion or cancellation could not be confirmed; the remote service may still be running.`
-        : detail,
+        : actual === TaskState.TASK_STATE_CANCELED
+          ? undefined
+          : detail,
     );
     const updated = await persist(tx, row, task, statusEvent(task), {
       leaseToken: null,

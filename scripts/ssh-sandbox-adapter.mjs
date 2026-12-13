@@ -1,11 +1,17 @@
 import { spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 
 // Read from the deployed application root. Server-action bundlers turn a
 // module-relative asset URL into a browser URL that fs cannot open.
 let worker;
 const MAX_RESPONSE = 7_500_000;
+const STREAM_CHUNK = 65_536;
+const MAX_STREAM_FRAME = 1_048_576;
+const MAX_STREAM_HEADER = 65_536;
+const MAX_STREAM_BYTES = 2_000_000_000;
+const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60_000;
 const TOOLS = new Set([
   "sandbox_info",
   "shell_exec",
@@ -291,10 +297,378 @@ export function createSshSandbox(raw, identity = {}, options = {}) {
     if (!tools.has(tool)) throw new Error("Unknown SSH sandbox tool.");
     return sendWorkerRequest(tool, args, env);
   }
+  function streamError(message, code) {
+    return Object.assign(new Error(message), { code });
+  }
+  async function uploadFile(relPath, readableStream, opts = {}) {
+    if (!tools.has("write_file"))
+      throw streamError(
+        "write_file is unavailable on this sandbox.",
+        "FORBIDDEN",
+      );
+    const maxBytes = opts.maxBytes ?? MAX_STREAM_BYTES;
+    if (
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 ||
+      maxBytes > MAX_STREAM_BYTES
+    )
+      throw streamError("Invalid maxBytes.", "EINVAL");
+    const allowEmpty = opts.allowEmpty !== false;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
+    const signal = opts.signal;
+    if (active.size >= 4) throw streamError("SSH sandbox is busy.", "EBUSY");
+    if (signal?.aborted)
+      throw streamError("SSH file upload aborted.", "EABORT");
+
+    const child = spawn("/usr/bin/ssh", sshArguments(target, remoteWorker), {
+      shell: false,
+      env: localEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    active.add(child);
+    child.stderr.resume();
+
+    let settled = false;
+    let drainResolve = null;
+    const wakeDrain = () => {
+      if (drainResolve) {
+        const resolve = drainResolve;
+        drainResolve = null;
+        resolve();
+      }
+    };
+    const abortChild = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      wakeDrain();
+      child.stdin.destroy();
+      child.kill("SIGKILL");
+      readableStream?.destroy?.();
+    };
+    const onAbort = () => abortChild();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      abortChild();
+    }, timeoutMs);
+    let timedOut = false;
+    const timeoutMark = setTimeout(
+      () => {
+        timedOut = true;
+      },
+      Math.max(0, timeoutMs - 1),
+    );
+
+    const closePromise = new Promise((resolve, reject) => {
+      let stdoutSize = 0;
+      const stdoutChunks = [];
+      let failedError = null;
+      const failOnce = (err) => {
+        if (!failedError) failedError = err;
+        abortChild();
+      };
+      child.on("error", () =>
+        failOnce(
+          streamError(
+            "SSH sandbox unavailable; verify the pinned host key, identity, remote Python and root directory.",
+            "FAILED",
+          ),
+        ),
+      );
+      child.stdin.on("error", () => {
+        wakeDrain();
+      });
+      child.stdin.on("drain", wakeDrain);
+      child.stdout.on("data", (chunk) => {
+        stdoutSize += chunk.length;
+        if (stdoutSize > MAX_STREAM_HEADER) {
+          failOnce(streamError("SSH upload reply exceeded limit.", "FAILED"));
+          return;
+        }
+        stdoutChunks.push(chunk);
+      });
+      child.on("close", (code) => {
+        active.delete(child);
+        clearTimeout(timer);
+        clearTimeout(timeoutMark);
+        signal?.removeEventListener("abort", onAbort);
+        wakeDrain();
+        settled = true;
+        if (failedError) return reject(failedError);
+        if (timedOut)
+          return reject(streamError("SSH file upload timed out.", "ETIMEDOUT"));
+        if (signal?.aborted)
+          return reject(streamError("SSH file upload aborted.", "EABORT"));
+        if (code !== 0 && stdoutChunks.length === 0)
+          return reject(streamError("SSH file upload failed.", "FAILED"));
+        try {
+          const response = JSON.parse(
+            Buffer.concat(stdoutChunks).toString("utf8"),
+          );
+          if (!response?.ok || !response.result) {
+            return reject(
+              streamError(
+                response?.error || "SSH file upload failed.",
+                response?.code || "FAILED",
+              ),
+            );
+          }
+          resolve(response.result);
+        } catch {
+          reject(streamError("SSH file upload failed.", "FAILED"));
+        }
+      });
+    });
+
+    const writeStdin = async (buf) => {
+      if (settled || signal?.aborted || child.stdin.destroyed)
+        throw streamError("SSH upload interrupted.", "FAILED");
+      if (child.stdin.write(buf)) return;
+      await new Promise((resolve) => {
+        drainResolve = resolve;
+      });
+    };
+
+    try {
+      const header = `${JSON.stringify({
+        root: target.root,
+        tool: "_stream_write",
+        args: { path: relPath, maxBytes, allowEmpty },
+      })}\n`;
+      await writeStdin(Buffer.from(header, "utf8"));
+      let written = 0;
+      for await (const rawChunk of readableStream) {
+        if (settled || signal?.aborted) break;
+        const buffer = Buffer.isBuffer(rawChunk)
+          ? rawChunk
+          : Buffer.from(rawChunk);
+        written += buffer.length;
+        if (written > maxBytes) {
+          abortChild();
+          throw streamError("File exceeds write limit.", "EFBIG");
+        }
+        for (let offset = 0; offset < buffer.length; offset += STREAM_CHUNK) {
+          const slice = buffer.subarray(offset, offset + STREAM_CHUNK);
+          const frameLen = Buffer.allocUnsafe(4);
+          frameLen.writeUInt32BE(slice.length, 0);
+          await writeStdin(frameLen);
+          await writeStdin(slice);
+        }
+      }
+      if (!settled && !signal?.aborted && !child.stdin.destroyed) {
+        await writeStdin(Buffer.alloc(4));
+        child.stdin.end();
+      }
+      return await closePromise;
+    } catch (error) {
+      abortChild();
+      try {
+        await closePromise;
+      } catch (closeError) {
+        if (error?.code !== "EFBIG") throw closeError;
+      }
+      throw error;
+    }
+  }
+
+  async function downloadFile(relPath, opts = {}) {
+    if (!tools.has("download_file"))
+      throw streamError(
+        "download_file is unavailable on this sandbox.",
+        "FORBIDDEN",
+      );
+    const maxBytes = opts.maxBytes ?? MAX_STREAM_BYTES;
+    if (
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 ||
+      maxBytes > MAX_STREAM_BYTES
+    )
+      throw streamError("Invalid maxBytes.", "EINVAL");
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
+    const signal = opts.signal;
+    if (active.size >= 4) throw streamError("SSH sandbox is busy.", "EBUSY");
+    if (signal?.aborted)
+      throw streamError("SSH file download aborted.", "EABORT");
+
+    const child = spawn("/usr/bin/ssh", sshArguments(target, remoteWorker), {
+      shell: false,
+      env: localEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    active.add(child);
+    child.stderr.resume();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let headerParsed = false;
+      let eof = false;
+      let headerBuf = Buffer.alloc(0);
+      let frameAcc = Buffer.alloc(0);
+      let expectedFrameLen = null;
+      let receivedBytes = 0;
+      const pass = new PassThrough();
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const abort = (err) => {
+        if (eof && headerParsed) return;
+        const reason =
+          err ?? streamError("SSH file download aborted.", "EABORT");
+        cleanup();
+        child.stdin.destroy();
+        child.kill("SIGKILL");
+        if (!headerParsed && !settled) {
+          settled = true;
+          reject(reason);
+        } else if (!pass.destroyed) {
+          pass.destroy(reason);
+        }
+      };
+      const onAbort = () =>
+        abort(streamError("SSH file download aborted.", "EABORT"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(
+        () => abort(streamError("SSH file download timed out.", "ETIMEDOUT")),
+        timeoutMs,
+      );
+
+      pass.on("drain", () => {
+        if (headerParsed && !eof) child.stdout.resume();
+      });
+      pass.once("close", () => {
+        if (headerParsed && !eof) abort();
+      });
+
+      const processFrames = (chunk) => {
+        if (eof) return;
+        frameAcc = frameAcc.length ? Buffer.concat([frameAcc, chunk]) : chunk;
+        while (frameAcc.length > 0 && !eof) {
+          if (expectedFrameLen === null) {
+            if (frameAcc.length < 4) break;
+            const len = frameAcc.readUInt32BE(0);
+            frameAcc = frameAcc.subarray(4);
+            if (len === 0) {
+              eof = true;
+              cleanup();
+              child.stdin.end();
+              pass.end();
+              return;
+            }
+            if (len > MAX_STREAM_FRAME) {
+              abort(streamError("Invalid SSH stream frame.", "FAILED"));
+              return;
+            }
+            expectedFrameLen = len;
+          }
+          const take = Math.min(expectedFrameLen, frameAcc.length);
+          if (take === 0) break;
+          const payload = frameAcc.subarray(0, take);
+          frameAcc = frameAcc.subarray(take);
+          expectedFrameLen -= take;
+          if (expectedFrameLen === 0) expectedFrameLen = null;
+          receivedBytes += payload.length;
+          if (receivedBytes > maxBytes) {
+            abort(streamError("File exceeds download limit.", "EFBIG"));
+            return;
+          }
+          if (!pass.write(payload)) {
+            child.stdout.pause();
+          }
+        }
+      };
+
+      child.on("error", () =>
+        abort(
+          streamError(
+            "SSH sandbox unavailable; verify the pinned host key, identity, remote Python and root directory.",
+            "FAILED",
+          ),
+        ),
+      );
+      child.stdin.on("error", () => {
+        if (!eof) abort(streamError("SSH file download failed.", "FAILED"));
+      });
+      child.stdout.on("data", (chunk) => {
+        if (headerParsed) {
+          processFrames(chunk);
+          return;
+        }
+        headerBuf = headerBuf.length
+          ? Buffer.concat([headerBuf, chunk])
+          : chunk;
+        const newline = headerBuf.indexOf(0x0a);
+        if (newline < 0) {
+          if (headerBuf.length > MAX_STREAM_HEADER) {
+            abort(streamError("SSH download header exceeded limit.", "FAILED"));
+          }
+          return;
+        }
+        const headerLine = headerBuf.subarray(0, newline).toString("utf8");
+        const remainder = headerBuf.subarray(newline + 1);
+        headerBuf = Buffer.alloc(0);
+        let header;
+        try {
+          header = JSON.parse(headerLine);
+        } catch {
+          abort(streamError("Invalid SSH download header.", "FAILED"));
+          return;
+        }
+        if (!header?.ok) {
+          abort(
+            streamError(
+              header?.error || "SSH file download failed.",
+              header?.code || "FAILED",
+            ),
+          );
+          return;
+        }
+        headerParsed = true;
+        settled = true;
+        resolve({
+          size: header.size,
+          filename: header.filename,
+          stream: pass,
+          abort,
+        });
+        if (remainder.length > 0) processFrames(remainder);
+      });
+      child.on("close", (code) => {
+        active.delete(child);
+        cleanup();
+        if (!headerParsed && !settled) {
+          settled = true;
+          reject(streamError("SSH file download failed.", "FAILED"));
+          return;
+        }
+        if (!eof && !pass.destroyed) {
+          pass.destroy(
+            streamError(
+              code === 0
+                ? "SSH file download truncated."
+                : "SSH file download failed.",
+              "FAILED",
+            ),
+          );
+        }
+      });
+
+      const reqBody = `${JSON.stringify({
+        root: target.root,
+        tool: "_stream_read",
+        args: { path: relPath, maxBytes },
+      })}\n`;
+      child.stdin.write(reqBody);
+    });
+  }
+
   return {
     async ready() {
       await request("sandbox_info");
     },
+    uploadFile,
+    downloadFile,
     async callTool(tool, args, env) {
       if (!tools.has(tool)) return null;
       try {

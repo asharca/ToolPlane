@@ -68,6 +68,8 @@ const runtimeFailures = defineFailures({
   PI_PROCESS_STOP_UNCONFIRMED: "PI process stop unconfirmed.",
   PI_PROMPT_SOURCE_REQUIRED: "PI prompt source required.",
   PI_PROTOCOL_ERROR: "PI protocol error.",
+  PI_RUNTIME_IMAGE_UNAVAILABLE:
+    "The Pi runtime image is missing and could not be pulled. Ask an administrator to check registry access from the application's Docker daemon, or load the image there, then try again.",
   PI_SANDBOX_BUSY: "PI sandbox busy.",
   PI_SDK_ABORTED: "PI sdk aborted.",
   PI_SDK_ABORT_FAILED: "PI sdk abort failed.",

@@ -45,6 +45,24 @@ export function sandboxExecutionBusy(sandboxId: string): boolean {
   return state.owners.has(sandboxId);
 }
 
+export function acquireSandboxExecutionLease(sandboxId: string): () => void {
+  const held = state.owners.get(sandboxId);
+  if (held) {
+    const current = state.context.getStore();
+    if (current?.sandboxId === sandboxId && current.token === held)
+      return () => undefined;
+    throw new SandboxExecutionBusyError();
+  }
+  const token = Symbol(sandboxId);
+  state.owners.set(sandboxId, token);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (state.owners.get(sandboxId) === token) state.owners.delete(sandboxId);
+  };
+}
+
 export function withSandboxExecutionLease<T>(
   sandboxId: string,
   operation: () => Promise<T>,

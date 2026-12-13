@@ -6,11 +6,14 @@ import {
   listSandboxFiles,
   type LocalTaskSandboxLease,
 } from "@/lib/a2a/local-sandbox";
+import { db } from "@/lib/db";
 import { mimeTypeForFilename } from "@/lib/file-preview";
 import { recordEvent } from "@/lib/observability/events";
+import { publishedFileIds } from "./reply-artifacts";
 
 const OUTPUTS_DIRECTORY = "outputs";
 const MAX_OUTPUT_FILES = 8;
+const MAX_DEDUP_HEADROOM = 20;
 const MAX_FILENAME_LENGTH = 100;
 
 export function outputsInstruction(workspaceRoot: string) {
@@ -38,23 +41,66 @@ function outputFilename(path: string) {
   );
 }
 
+async function loadPublishedArtifactFiles(
+  taskId: string,
+): Promise<{ size: number; sha256: string }[]> {
+  // Re-read the persisted snapshot because `row` predates turn-time tool calls.
+  const latest = await db.a2ATask.findUnique({
+    where: { id: taskId },
+    select: { snapshot: true },
+  });
+  const fileIds = latest ? [...new Set(publishedFileIds(latest.snapshot))] : [];
+  if (!fileIds.length) return [];
+  const rows = await db.a2ATaskFile.findMany({
+    where: {
+      taskId,
+      id: { in: fileIds },
+      status: "ready",
+      size: { not: null },
+      sha256: { not: null },
+    },
+    select: { size: true, sha256: true },
+  });
+  return rows.filter(
+    (file): file is { size: number; sha256: string } =>
+      file.size !== null && file.sha256 !== null,
+  );
+}
+
 export async function publishTurnOutputs(
   row: A2ATask,
   signal: AbortSignal,
   lease?: LocalTaskSandboxLease,
 ) {
+  const published = await loadPublishedArtifactFiles(row.id);
+  const publishedHashes = new Set(published.map((file) => file.sha256));
+  const hashSizes = [
+    ...new Set(
+      published
+        .map((file) => file.size)
+        .filter((size) => Number.isSafeInteger(size) && size > 0),
+    ),
+  ];
+  const listLimit =
+    MAX_OUTPUT_FILES + Math.min(publishedHashes.size, MAX_DEDUP_HEADROOM);
   const { files, truncated } = await listSandboxFiles(
     row,
     OUTPUTS_DIRECTORY,
     {
-      maxEntries: MAX_OUTPUT_FILES,
+      maxEntries: listLimit,
       newerThanMs: row.createdAt.getTime(),
+      ...(hashSizes.length ? { hashSizes } : {}),
     },
     signal,
     lease,
   );
   if (!files.length) return;
-  if (truncated) {
+  const unpublished = files.filter(
+    (file) => !(file.sha256 && publishedHashes.has(file.sha256)),
+  );
+  if (!unpublished.length) return;
+  const selected = unpublished.slice(0, MAX_OUTPUT_FILES);
+  if (truncated || unpublished.length > MAX_OUTPUT_FILES) {
     await recordEvent({
       domain: "agent",
       eventName: "agent.outputs.truncated",
@@ -66,7 +112,7 @@ export async function publishTurnOutputs(
   await publishLocalArtifact(row.id, row.leaseToken, {
     artifactId: "toolplane-outputs",
     name: OUTPUTS_DIRECTORY,
-    parts: files.map(({ path }) => ({
+    parts: selected.map(({ path }) => ({
       path: `${OUTPUTS_DIRECTORY}/${path}`,
       filename: outputFilename(path),
       mediaType: mimeTypeForFilename(path),

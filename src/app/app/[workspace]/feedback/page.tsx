@@ -5,20 +5,20 @@ import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { DashboardPage } from "@/components/dashboard/DashboardUI";
 import { FeedbackClient } from "@/components/dashboard/FeedbackClient";
-import { collectFeedbackDiagnosticContext } from "@/lib/feedback/service";
 import {
   FEEDBACK_CATEGORIES,
   type FeedbackCategory,
-  type FeedbackDiagnosticContext,
 } from "@/lib/feedback/types";
 
 export const dynamic = "force-dynamic";
 
-function normalizeCategory(value: string | undefined): FeedbackCategory {
+function normalizeCategory(
+  value: string | undefined,
+): FeedbackCategory | undefined {
   if (value && (FEEDBACK_CATEGORIES as readonly string[]).includes(value)) {
     return value as FeedbackCategory;
   }
-  return "bug";
+  return undefined;
 }
 
 function cleanParam(value: string | undefined): string | undefined {
@@ -38,7 +38,7 @@ export default async function WorkspaceFeedbackPage({
     taskId?: string;
     conversationId?: string;
     agentId?: string;
-    captured?: string;
+    new?: string;
   }>;
 }) {
   const [{ workspace }, query, user, t] = await Promise.all([
@@ -56,23 +56,20 @@ export default async function WorkspaceFeedbackPage({
   const ws = await resolveWorkspaceScope({ slug: workspace }, user.id);
   if (!ws) redirect("/app");
 
+  const category = normalizeCategory(query.category);
   const failureCode = cleanParam(query.failureCode);
   const workSessionId = cleanParam(query.workSessionId);
   const taskId = cleanParam(query.taskId);
   const conversationId = cleanParam(query.conversationId);
   const agentId = cleanParam(query.agentId);
-
-  let initialDiagnostics: FeedbackDiagnosticContext | null = null;
-  if (workSessionId || conversationId || taskId || agentId || failureCode) {
-    initialDiagnostics = await collectFeedbackDiagnosticContext(user.id, {
-      workspaceId: ws.id,
+  const autoOpen = Boolean(
+    query.new === "1" ||
+      failureCode ||
+      workSessionId ||
+      taskId ||
+      conversationId ||
       agentId,
-      conversationId,
-      taskId,
-      workSessionId,
-      failureCode,
-    }).catch(() => null);
-  }
+  );
 
   return (
     <DashboardPage className="max-w-4xl py-8">
@@ -80,18 +77,14 @@ export default async function WorkspaceFeedbackPage({
       <FeedbackClient
         workspaceId={ws.id}
         workspaceSlug={ws.slug}
-        captured={query.captured === "1"}
-        initialDiagnostics={initialDiagnostics}
+        autoOpen={autoOpen}
         initialPrefill={{
-          category: normalizeCategory(query.category),
-          failureCode:
-            failureCode ?? initialDiagnostics?.failureCode ?? undefined,
-          workSessionId:
-            workSessionId ?? initialDiagnostics?.workSessionId ?? undefined,
-          taskId: taskId ?? initialDiagnostics?.taskId ?? undefined,
-          conversationId:
-            conversationId ?? initialDiagnostics?.conversationId ?? undefined,
-          agentId: agentId ?? initialDiagnostics?.agentId ?? undefined,
+          category,
+          failureCode,
+          workSessionId,
+          taskId,
+          conversationId,
+          agentId,
         }}
       />
     </DashboardPage>

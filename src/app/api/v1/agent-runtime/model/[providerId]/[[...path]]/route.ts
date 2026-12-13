@@ -166,6 +166,14 @@ async function proxyProviderRequest(
       baseUrl: true,
       apiKey: true,
       models: true,
+      modelRecords: {
+        select: {
+          modelId: true,
+          contextWindow: true,
+          maxInputTokens: true,
+          maxOutputTokens: true,
+        },
+      },
     },
   });
   if (!provider)

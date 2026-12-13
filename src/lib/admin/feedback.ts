@@ -17,14 +17,53 @@ import {
   type FeedbackSummaryItem,
 } from "@/lib/feedback/types";
 
+export const ADMIN_FEEDBACK_SORTS = ["lastSeen", "occurrences"] as const;
+export type AdminFeedbackSort = (typeof ADMIN_FEEDBACK_SORTS)[number];
+
 export type AdminFeedbackFilters = {
   source?: string;
   status?: string;
   category?: string;
   workspaceId?: string;
+  q?: string;
+  sort?: AdminFeedbackSort;
   page?: number;
   pageSize?: number;
 };
+
+export type AdminFeedbackStats = {
+  total: number;
+  open: number;
+  acknowledged: number;
+  resolved: number;
+  dismissed: number;
+  systemOpen: number;
+};
+
+export async function getAdminFeedbackStats(): Promise<AdminFeedbackStats> {
+  const [byStatus, systemOpen] = await Promise.all([
+    db.feedback.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+    }),
+    db.feedback.count({
+      where: { source: "system", status: "open" },
+    }),
+  ]);
+  const counts = new Map(byStatus.map((row) => [row.status, row._count._all]));
+  const open = counts.get("open") ?? 0;
+  const acknowledged = counts.get("acknowledged") ?? 0;
+  const resolved = counts.get("resolved") ?? 0;
+  const dismissed = counts.get("dismissed") ?? 0;
+  return {
+    total: open + acknowledged + resolved + dismissed,
+    open,
+    acknowledged,
+    resolved,
+    dismissed,
+    systemOpen,
+  };
+}
 
 export async function listAdminFeedback(
   filters?: AdminFeedbackFilters,
@@ -62,6 +101,20 @@ export async function listAdminFeedback(
     where.workspaceId = workspaceId;
   }
 
+  const q = filters?.q?.trim();
+  if (q) {
+    where.OR = [
+      { title: { contains: q, mode: "insensitive" } },
+      { failureCode: { contains: q, mode: "insensitive" } },
+      { failureReason: { contains: q, mode: "insensitive" } },
+    ];
+  }
+
+  const orderBy: Prisma.FeedbackOrderByWithRelationInput[] =
+    filters?.sort === "occurrences"
+      ? [{ occurrences: "desc" }, { lastSeenAt: "desc" }]
+      : [{ lastSeenAt: "desc" }, { createdAt: "desc" }];
+
   const rawPage = filters?.page ?? 1;
   const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
   const rawPageSize = filters?.pageSize ?? 25;
@@ -72,7 +125,7 @@ export async function listAdminFeedback(
   const [rows, total] = await Promise.all([
     db.feedback.findMany({
       where,
-      orderBy: [{ lastSeenAt: "desc" }, { createdAt: "desc" }],
+      orderBy,
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: feedbackSummaryInclude,

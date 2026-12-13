@@ -366,11 +366,12 @@ function sessionToolCatalogIdentity(
   authorized: AuthorizedSessionMcp,
 ): SessionToolCatalogIdentity | undefined {
   const { grant, spec, inAgentSandbox } = authorized;
-  if (spec.kind !== "bridge" || !grant.runtimeImageDigest) return undefined;
+  if (spec.kind === "bridge" && !grant.runtimeImageDigest) return undefined;
   return {
     deploymentId,
     definitionChecksum: grant.definitionChecksum,
-    runtimeImageDigest: grant.runtimeImageDigest,
+    runtimeImageDigest:
+      spec.kind === "bridge" ? (grant.runtimeImageDigest ?? null) : null,
     runtimeFilesChecksum: grant.runtimeFilesChecksum,
     spec,
     inAgentSandbox,
@@ -391,41 +392,78 @@ async function listLiveSessionTools(
   return tools;
 }
 
+async function listAuthorizedLiveTools(
+  context: SessionMcpContext,
+  deploymentId: string,
+  authorized: AuthorizedSessionMcp,
+) {
+  const runtime = await resolveSessionMcp(
+    context,
+    deploymentId,
+    true,
+    undefined,
+    authorized,
+  );
+  return listLiveSessionTools(
+    runtime.processId,
+    sessionToolCatalogIdentity(deploymentId, authorized),
+    // A shared remote connection is the deployment itself: keep its catalog
+    // current so grant sync can publish the next revision.
+    runtime.processId === deploymentId,
+  );
+}
+
+const REMOTE_CATALOG_REFRESH_MS = 5 * 60_000;
+const remoteCatalogRefreshes = new Map<string, number>();
+
+/**
+ * A remote server can change its tools under the same definition, so a cached
+ * listing is refreshed after the session starts, at most once per interval.
+ */
+function refreshRemoteSessionTools(
+  context: SessionMcpContext,
+  deploymentId: string,
+) {
+  const last = remoteCatalogRefreshes.get(deploymentId);
+  if (last !== undefined && Date.now() - last < REMOTE_CATALOG_REFRESH_MS)
+    return;
+  remoteCatalogRefreshes.set(deploymentId, Date.now());
+  void runSessionMcpOperation(context, deploymentId, async () =>
+    listAuthorizedLiveTools(
+      context,
+      deploymentId,
+      await authorizeSessionMcpRequest(context, deploymentId),
+    ),
+  ).catch(() => remoteCatalogRefreshes.delete(deploymentId));
+}
+
 /** Discovery is protocol evidence only; it never invokes any business tool. */
 export async function listSessionMcpTools(
   context: SessionMcpContext,
   deploymentId: string,
 ) {
-  return runSessionMcpOperation(context, deploymentId, async () => {
-    const authorized = await authorizeSessionMcpRequest(context, deploymentId);
-    const identity = sessionToolCatalogIdentity(deploymentId, authorized);
-    const cached = identity && (await readSessionToolCatalog(identity));
-    if (cached) {
-      // A starting or stopped server never blocks discovery; the session's
-      // first tool call waits for its start in the deployment queue.
-      if (
-        !liveMcpRuntimeSnapshot(
-          sessionMcpProcessId(context, deploymentId, authorized.inAgentSandbox),
-        )
+  // A cached listing is a read: it never queues behind another session's tool
+  // call on the same deployment.
+  const authorized = await authorizeSessionMcpRequest(context, deploymentId);
+  const identity = sessionToolCatalogIdentity(deploymentId, authorized);
+  const cached = identity && (await readSessionToolCatalog(identity));
+  if (cached) {
+    // A starting or stopped server never blocks discovery; the session's
+    // first tool call waits for its start in the deployment queue.
+    if (authorized.spec.kind === "remote")
+      refreshRemoteSessionTools(context, deploymentId);
+    else if (
+      !liveMcpRuntimeSnapshot(
+        sessionMcpProcessId(context, deploymentId, authorized.inAgentSandbox),
       )
-        void warmSessionMcp(context, deploymentId).catch(() => undefined);
-      return cached.filter((tool) => authorized.allowed.has(tool.name));
-    }
-    const runtime = await resolveSessionMcp(
-      context,
-      deploymentId,
-      true,
-      undefined,
-      authorized,
-    );
-    const tools = await listLiveSessionTools(
-      runtime.processId,
-      identity,
-      // A shared remote connection is the deployment itself: keep its catalog
-      // current so grant sync can publish the next revision.
-      runtime.processId === deploymentId,
-    );
-    return tools.filter((tool) => runtime.allowed.has(tool.name));
+    )
+      void warmSessionMcp(context, deploymentId).catch(() => undefined);
+    return cached.filter((tool) => authorized.allowed.has(tool.name));
+  }
+  return runSessionMcpOperation(context, deploymentId, async () => {
+    const current = await authorizeSessionMcpRequest(context, deploymentId);
+    const tools = await listAuthorizedLiveTools(context, deploymentId, current);
+    return tools.filter((tool) => current.allowed.has(tool.name));
   });
 }
 

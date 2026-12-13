@@ -1,5 +1,5 @@
 import "server-only";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { normalizeAdminPage } from "@/lib/admin/pagination";
 import { killWorkspaceProcesses } from "@/lib/workspace/teardown";
@@ -56,7 +56,7 @@ export async function listUsers({
 }
 
 export async function getUserDetail(id: string) {
-  return db.user.findUnique({
+  const user = await db.user.findUnique({
     where: { id },
     select: {
       id: true,
@@ -84,6 +84,58 @@ export async function getUserDetail(id: string) {
       },
     },
   });
+  if (!user) return null;
+
+  const now = new Date();
+  const since24h = new Date(now.getTime() - 86_400_000);
+  const since7d = new Date(now.getTime() - 7 * 86_400_000);
+  const since30d = new Date(now.getTime() - 30 * 86_400_000);
+  const ownedWorkspaceIds = user.ownedWorkspaces.map((w) => w.id);
+
+  const [activityRows, ownedUsageRows] = await Promise.all([
+    db.$queryRaw<
+      Array<{
+        events7d: number;
+        errors24h: number;
+        lastActiveAt: Date | null;
+      }>
+    >(Prisma.sql`
+      SELECT
+        count(*) FILTER (WHERE "createdAt" >= ${since7d})::int AS "events7d",
+        count(*) FILTER (WHERE "createdAt" >= ${since24h} AND (outcome IN ('error', 'timeout') OR level = 'error'))::int AS "errors24h",
+        max("createdAt") AS "lastActiveAt"
+      FROM "LogEvent"
+      WHERE "actorId" = ${id}`),
+    ownedWorkspaceIds.length
+      ? db.$queryRaw<
+          Array<{ turns30d: number; costUsd30d: number }>
+        >(Prisma.sql`
+          SELECT
+            count(*)::int AS "turns30d",
+            (COALESCE(SUM("costMicros"), 0) / 1000000.0)::float8 AS "costUsd30d"
+          FROM "AgentUsage"
+          WHERE "workspaceId" IN (${Prisma.join(ownedWorkspaceIds)})
+            AND "createdAt" >= ${since30d}`)
+      : Promise.resolve([{ turns30d: 0, costUsd30d: 0 }]),
+  ]);
+
+  const activity = activityRows[0] ?? {
+    events7d: 0,
+    errors24h: 0,
+    lastActiveAt: null,
+  };
+  const ownedUsage = ownedUsageRows[0] ?? { turns30d: 0, costUsd30d: 0 };
+
+  return {
+    ...user,
+    analytics: {
+      events7d: activity.events7d,
+      errors24h: activity.errors24h,
+      lastActiveAt: activity.lastActiveAt,
+      turns30d: ownedUsage.turns30d,
+      costUsd30d: ownedUsage.costUsd30d,
+    },
+  };
 }
 
 function refuseSelf(actingUserId: string, userId: string) {

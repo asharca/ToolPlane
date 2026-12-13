@@ -13,6 +13,7 @@ import {
   TaskState,
   type SendMessageResult,
 } from "@a2a-js/sdk";
+import { TaskNotFoundError } from "@a2a-js/sdk/errors";
 import type { A2ATask } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
@@ -276,6 +277,42 @@ async function recordObservation(
   if (receiveFiles) await stageTaskFileTransfers(id);
   if (committed) await recordTaskSettled(committed);
 }
+/** A follow-up task in the same local context joins that context's latest peer context (A2A task refinement). */
+async function peerContinuation(
+  row: A2ATask,
+  references: string[],
+): Promise<{ contextId?: string; referenceTaskIds?: string[] }> {
+  const previous = await db.a2ATask.findFirst({
+    where: {
+      contextId: row.contextId,
+      id: { not: row.id },
+      remoteContextId: { not: null },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { remoteContextId: true, remoteTaskId: true },
+  });
+  if (!previous?.remoteContextId) return {};
+  // Only references to earlier tasks in the same peer context translate to peer IDs; local IDs never leave.
+  const referenced = references.length
+    ? await db.a2ATask.findMany({
+        where: {
+          id: { in: references },
+          contextId: row.contextId,
+          remoteContextId: previous.remoteContextId,
+          remoteTaskId: { not: null },
+        },
+        select: { remoteTaskId: true },
+      })
+    : [];
+  const referenceTaskIds = referenced.length
+    ? referenced.flatMap((task) =>
+        task.remoteTaskId ? [task.remoteTaskId] : [],
+      )
+    : previous.remoteTaskId
+      ? [previous.remoteTaskId]
+      : [];
+  return { contextId: previous.remoteContextId, referenceTaskIds };
+}
 /** Submit exactly once per accepted local message. Subsequent work uses GetTask, not SendMessage retries. */
 export const executeRemoteTask: TaskExecutor = async (row, signal) => {
   const grant = row.grant as unknown as TaskGrant;
@@ -328,24 +365,48 @@ export const executeRemoteTask: TaskExecutor = async (row, signal) => {
   });
   signal.throwIfAborted();
   // Local identity, tenant, authority metadata and unrelated task references are never forwarded.
-  const request = SendMessageRequest.fromJSON({
-    message: {
-      messageId: outboundId,
-      role: "ROLE_USER",
-      parts: parts.map((part) => Part.toJSON(part)),
-      ...(row.remoteTaskId
-        ? { taskId: row.remoteTaskId, contextId: row.remoteContextId }
-        : {}),
-    },
-    configuration: {
-      returnImmediately: true,
-      historyLength: 0,
-      acceptedOutputModes: input.configuration?.acceptedOutputModes.length
-        ? input.configuration.acceptedOutputModes
-        : ["*/*"],
-    },
-  });
-  const result = await client.sendMessage(request, { signal });
+  const send = (binding: {
+    taskId?: string;
+    contextId?: string;
+    referenceTaskIds?: string[];
+  }) =>
+    client.sendMessage(
+      SendMessageRequest.fromJSON({
+        message: {
+          messageId: outboundId,
+          role: "ROLE_USER",
+          parts: parts.map((part) => Part.toJSON(part)),
+          ...binding,
+        },
+        configuration: {
+          returnImmediately: true,
+          historyLength: 0,
+          acceptedOutputModes: input.configuration?.acceptedOutputModes.length
+            ? input.configuration.acceptedOutputModes
+            : ["*/*"],
+        },
+      }),
+      { signal },
+    );
+  const continuation = row.remoteTaskId
+    ? {
+        taskId: row.remoteTaskId,
+        contextId: row.remoteContextId ?? undefined,
+      }
+    : await peerContinuation(row, message.referenceTaskIds);
+  let result: SendMessageResult;
+  try {
+    result = await send(continuation);
+  } catch (error) {
+    // A peer that no longer knows the context accepted nothing, so a new peer context is still a single submission.
+    if (
+      row.remoteTaskId ||
+      !continuation.contextId ||
+      !(error instanceof TaskNotFoundError)
+    )
+      throw error;
+    result = await send({});
+  }
   await recordObservation(row.id, result, row.leaseToken);
   return { state: TaskState.TASK_STATE_WORKING, deferred: true };
 };

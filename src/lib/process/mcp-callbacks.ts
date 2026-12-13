@@ -159,6 +159,7 @@ export async function sample(
     throw new McpError(-32000, "MCP_SAMPLING_MODEL_UNAVAILABLE");
   const provider = await db.modelProvider.findFirst({
     where: { id: providerId, workspaceId },
+    include: { modelRecords: { where: { modelId } } },
   });
   if (!provider?.apiKey.trim() || !provider.models.includes(modelId))
     throw new McpError(-32000, "MCP_SAMPLING_MODEL_UNAVAILABLE");

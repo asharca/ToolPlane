@@ -872,10 +872,42 @@ describe("official Pi SDK headless session host", () => {
         .at(-1)
         ?.body.messages.filter((message) => message.role === "user"),
     ).toHaveLength(2);
+    const keptLeaf = assertDefined(
+      assertDefined(kept.result).sessionEntries,
+    ).leafEntryId;
+    const leafRewound = await host.request(
+      "prompt",
+      "REWOUND_TO_LEAF_USER",
+      f.context,
+      { navigateToEntryId: keptLeaf },
+    );
+    expect(leafRewound.success).toBe(true);
+    const leafContext = JSON.stringify(f.requests.at(-1)?.body);
+    expect(leafContext).toContain("KEPT_USER");
+    expect(leafContext).toContain("REWOUND_TO_LEAF_USER");
+    expect(leafContext).not.toContain("EDITED_USER");
+    const currentLeaf = assertDefined(
+      assertDefined(leafRewound.result).sessionEntries,
+    ).leafEntryId;
+    const leafNoop = await host.request("prompt", "LEAF_NOOP_USER", f.context, {
+      navigateToEntryId: currentLeaf,
+    });
+    expect(leafNoop.success).toBe(true);
+    expect(JSON.stringify(f.requests.at(-1)?.body)).toContain(
+      "REWOUND_TO_LEAF_USER",
+    );
     const before = f.requests.length;
     expect(
       await host.request("prompt", "never sent", f.context, {
         navigateBeforeEntryId: "missing-entry",
+      }),
+    ).toMatchObject({
+      success: false,
+      error: { code: "PI_SDK_ENTRY_NOT_FOUND" },
+    });
+    expect(
+      await host.request("prompt", "never sent", f.context, {
+        navigateToEntryId: "missing-leaf",
       }),
     ).toMatchObject({
       success: false,
