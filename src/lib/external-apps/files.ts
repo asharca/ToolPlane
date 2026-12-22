@@ -16,6 +16,8 @@ import {
   attachmentMimeType,
   modelReadsAttachment,
 } from "@/lib/attachments/messages";
+import { getDocumentService } from "@/lib/attachments/document-service";
+import { needsDocumentService } from "@/lib/attachments/document-types";
 import { discardAttachments } from "@/lib/attachments/uploads";
 import { db } from "@/lib/db";
 import { StorageQuotaExceededError } from "@/lib/storage/user-quota";
@@ -262,7 +264,12 @@ export async function storeTurnFiles(
     }
   }
   for (const source of sources) {
-    if (assistant && !modelReadsAttachment(source.mimeType))
+    if (
+      assistant &&
+      (!modelReadsAttachment(source.mimeType) ||
+        (needsDocumentService(source.mimeType) &&
+          !(await getDocumentService())))
+    )
       throw new ExternalAppError("unsupported_file_type", { param: "input" });
     if (source.size > maxBytes)
       throw new ExternalAppError("request_too_large", { param: "input" });

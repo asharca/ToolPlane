@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/db", () => ({
-  db: { workspaceAttachment: { findMany: mocks.attachmentFindMany } },
+  db: {
+    workspaceAttachment: { findMany: mocks.attachmentFindMany },
+    systemSetting: { findUnique: async () => null },
+  },
 }));
 vi.mock("@/lib/attachments/storage", () => ({
   readWorkspaceAttachment: mocks.readAttachment,
@@ -48,6 +51,7 @@ function stored(
     mimeType: "text/plain",
     size: 4,
     storagePath: "objects/file.txt",
+    extractedText: null,
     ...overrides,
   };
 }
@@ -519,10 +523,12 @@ describe("workspace attachment messages", () => {
   });
 
   it("explains an unreadable document instead of failing every later turn", async () => {
-    const [damaged, scan] = await documentTexts([
+    const [damaged, scan, sheet] = await documentTexts([
       { name: "bad.docx", bytes: Buffer.from("not a zip") },
       { name: "scan.pdf", bytes: pdfWithPages([""]) },
+      { name: "sheet.xlsx", bytes: Buffer.from("PK") },
     ]);
+    expect(sheet).toContain("could not be read: no document service");
     expect(damaged).toContain("could not be read: the file is damaged");
     expect(scan).toContain("could not be read: it contains no text");
   });
@@ -547,9 +553,8 @@ describe("workspace attachment messages", () => {
   it("rejects unsupported types instead of silently dropping them", async () => {
     mocks.attachmentFindMany.mockResolvedValue([
       stored({
-        name: "sheet.xlsx",
-        mimeType:
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        name: "archive.zip",
+        mimeType: "application/zip",
       }),
     ]);
 

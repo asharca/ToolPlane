@@ -15,7 +15,8 @@ async function pdfText(bytes) {
     throw error;
   }
   let text = "";
-  let found = false;
+  let withText = 0;
+  let pages = 0;
   for (let number = 1; number <= pdf.numPages; number += 1) {
     const page = await pdf.getPage(number);
     const { items } = await page.getTextContent();
@@ -24,11 +25,16 @@ async function pdfText(bytes) {
       .join("")
       .trim();
     page.cleanup();
-    found ||= content !== "";
+    pages += 1;
+    if (content) withText += 1;
     text += `[Page ${number}]\n${content}\n\n`;
     if (text.length > limit) break;
   }
-  return { text: found ? text.trim() : "" };
+  // Scans often carry a few digital pages, such as a cover.
+  return {
+    text: withText ? text.trim() : "",
+    scanned: withText * 2 < pages,
+  };
 }
 
 async function wordText(bytes) {
@@ -52,10 +58,16 @@ async function wordText(bytes) {
 let result;
 try {
   const bytes = await buffer(process.stdin);
-  const { text, problem } = await (kind === "pdf" ? pdfText : wordText)(bytes);
+  const read = kind === "pdf" ? pdfText : wordText;
+  const { text, problem, scanned = false } = await read(bytes);
   if (problem) result = { problem };
   else if (!text) result = { problem: "empty" };
-  else result = { text: text.slice(0, limit), truncated: text.length > limit };
+  else
+    result = {
+      text: text.slice(0, limit),
+      truncated: text.length > limit,
+      scanned,
+    };
 } catch {
   result = { problem: "unreadable" };
 }

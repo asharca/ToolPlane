@@ -280,6 +280,7 @@ export async function runChatTurn(
                       {
                         workspaceId: thread.workspaceId,
                         scope: { chatThreadId: threadId },
+                        signal,
                       },
                     )) as UIMessage[];
                   })(),
