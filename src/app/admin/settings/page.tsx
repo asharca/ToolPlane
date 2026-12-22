@@ -25,11 +25,6 @@ import { VmSandboxAutoStopSettingsForm } from "@/components/admin/VmSandboxAutoS
 import { SandboxResourcesSettingsForm } from "@/components/admin/SandboxResourcesSettingsForm";
 import { AgentComputerDefaultsSettingsForm } from "@/components/admin/AgentComputerDefaultsSettingsForm";
 import { PrivateHostsSettingsForm } from "@/components/admin/PrivateHostsSettingsForm";
-import { DocumentServiceSettingsForm } from "@/components/admin/DocumentServiceSettingsForm";
-import {
-  DOCUMENT_SERVICE_SETTING_KEY,
-  getDocumentService,
-} from "@/lib/attachments/document-service";
 import { RuntimeSettingsForm } from "@/components/admin/RuntimeSettingsForm";
 import { SkillImportSettingsForm } from "@/components/admin/SkillImportSettingsForm";
 import { TransportSettingsForm } from "@/components/admin/TransportSettingsForm";
@@ -97,7 +92,6 @@ export default async function AdminSettingsPage() {
     logSettings,
     mcpOAuthOverview,
     oidcOverview,
-    documentService,
   ] = await Promise.all([
     getTranslations("admin"),
     resolveAgentAttachmentLimit(),
@@ -114,7 +108,6 @@ export default async function AdminSettingsPage() {
     getLogSettings(),
     getMcpOAuthAdminOverview(),
     getOidcAdminOverview(requestHeaders),
-    getDocumentService(),
   ]);
   const [ops, locale, changes] = await Promise.all([
     getTranslations("adminOps"),
@@ -133,7 +126,6 @@ export default async function AdminSettingsPage() {
       AUTH_OIDC_SETTING_KEY,
       "user.limits",
       LOG_SETTINGS_KEY,
-      DOCUMENT_SERVICE_SETTING_KEY,
     ]),
   ]);
   const section = (key: string, children: ReactNode) => {
@@ -177,7 +169,6 @@ export default async function AdminSettingsPage() {
     { id: "agent-execution", label: t("settingsAgentExecution") },
     { id: "mcp-runtime", label: t("settingsMcpRuntime") },
     { id: "transport", label: t("settingsTransport") },
-    { id: "document-service", label: t("documentService") },
     { id: "log-settings", label: t("logsSettings") },
     { id: "mcp-oauth", label: t("mcpOAuthClients") },
   ];
@@ -314,14 +305,6 @@ export default async function AdminSettingsPage() {
                 />,
               )}
             </fieldset>
-            <div id="document-service" className="scroll-mt-6">
-              {section(
-                DOCUMENT_SERVICE_SETTING_KEY,
-                <DocumentServiceSettingsForm
-                  url={documentService?.url ?? null}
-                />,
-              )}
-            </div>
             <div id="log-settings" className="scroll-mt-6">
               {section(
                 LOG_SETTINGS_KEY,

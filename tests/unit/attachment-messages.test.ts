@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   db: {
     workspaceAttachment: { findMany: mocks.attachmentFindMany },
-    systemSetting: { findUnique: async () => null },
+    marketListing: { findUnique: async () => null },
   },
 }));
 vi.mock("@/lib/attachments/storage", () => ({

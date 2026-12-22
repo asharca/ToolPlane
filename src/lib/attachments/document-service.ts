@@ -2,20 +2,14 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { getTransportSettings } from "@/lib/admin/transport-settings";
 import { db } from "@/lib/db";
-import { writeAudit } from "@/lib/observability/audit";
 import { logSystemEvent } from "@/lib/observability/system";
-import {
-  decryptSecretText,
-  encryptSecretText,
-  type SecretEnvelope,
-} from "@/lib/security/secrets";
+import { readOfficialPluginPreset } from "@/lib/plugins/env-store";
+import { PluginError } from "@/lib/plugins/errors";
 import { DOCUMENT_TYPES, MAX_DOCUMENT_CHARACTERS } from "./document-types";
 
 // A ModalPlane server: it recognizes scans and reads Office files that
 // scripts/document-text.mjs cannot.
-export const DOCUMENT_SERVICE_SETTING_KEY = "documents.service";
 const REQUEST_TIMEOUT_MS = 60_000;
 const POLL_MS = 2_000;
 const MAX_POLL_FAILURES = 10;
@@ -25,24 +19,17 @@ const MAX_JOBS = 2;
 
 type DocumentService = { url: string; apiKey: string };
 
-const storedSchema = z.object({
-  v: z.literal(1),
-  url: z.string(),
-  encryptedApiKey: z.unknown(),
-});
-
+/** The server and key an administrator preset for the ModalPlane CLI plugin. */
 export async function getDocumentService(): Promise<DocumentService | null> {
-  const row = await db.systemSetting.findUnique({
-    where: { key: DOCUMENT_SERVICE_SETTING_KEY },
-    select: { value: true },
-  });
-  if (!row) return null;
   try {
-    const { url, encryptedApiKey } = storedSchema.parse(JSON.parse(row.value));
-    return { url, apiKey: decryptSecretText(encryptedApiKey) };
+    const preset = await readOfficialPluginPreset("modalplane-cli");
+    const url = preset?.MODALPLANE_BASE_URL;
+    const apiKey = preset?.MODALPLANE_API_KEY;
+    return url && apiKey ? { url, apiKey } : null;
   } catch (error) {
+    if (!(error instanceof PluginError)) throw error;
     // Conversations go on without it until an administrator enters it again.
-    logSystemEvent("attachments.document_service.unreadable_setting", {
+    logSystemEvent("attachments.document_service.unreadable_preset", {
       error,
       level: "warn",
     });
@@ -50,98 +37,21 @@ export async function getDocumentService(): Promise<DocumentService | null> {
   }
 }
 
-export type DocumentServiceErrorCode =
-  | "invalidUrl"
-  | "keyRequired"
-  | "connectionFailed"
-  | "noParser";
-export class DocumentServiceError extends Error {
-  constructor(readonly code: DocumentServiceErrorCode) {
-    super(code);
-    this.name = "DocumentServiceError";
-  }
-}
-
-async function serviceOrigin(raw: string): Promise<string> {
-  const url = URL.parse(raw.trim());
-  const { allowHttp } = await getTransportSettings();
-  if (
-    !url ||
-    url.username ||
-    url.password ||
-    url.pathname !== "/" ||
-    url.search ||
-    url.hash ||
-    !(url.protocol === "https:" || (allowHttp && url.protocol === "http:"))
-  )
-    throw new DocumentServiceError("invalidUrl");
-  return url.origin;
-}
-
-/** Saves the service only once it answers and offers document parsing. */
-export async function saveDocumentService(
-  input: { url: string; apiKey: string },
-  actorId: string,
-) {
-  const url = await serviceOrigin(input.url);
-  const current = await getDocumentService();
-  // A stored key is never sent to a different server.
-  const apiKey =
-    input.apiKey.trim() || (current?.url === url ? current.apiKey : "");
-  if (!apiKey) throw new DocumentServiceError("keyRequired");
-  let parsers: Parser[];
-  try {
-    parsers = await documentParsers({ url, apiKey });
-  } catch {
-    throw new DocumentServiceError("connectionFailed");
-  }
-  if (!parsers.length) throw new DocumentServiceError("noParser");
-  await writeSetting(
-    { url, encryptedApiKey: encryptSecretText(apiKey) },
-    actorId,
-  );
-}
-
-export async function removeDocumentService(actorId: string) {
-  await writeSetting(null, actorId);
-}
-
-async function writeSetting(
-  value: { url: string; encryptedApiKey: SecretEnvelope } | null,
-  actorId: string,
-) {
-  const key = DOCUMENT_SERVICE_SETTING_KEY;
-  const serialized = value && JSON.stringify({ v: 1, ...value });
-  await db.$transaction(async (tx) => {
-    if (serialized)
-      await tx.systemSetting.upsert({
-        where: { key },
-        create: { key, value: serialized },
-        update: { value: serialized },
-      });
-    else await tx.systemSetting.deleteMany({ where: { key } });
-    await writeAudit(tx, {
-      actorId,
-      action: value ? "setting.changed" : "setting.reset",
-      targetType: "systemSetting",
-      targetId: key,
-      changes: { after: value && { url: value.url } },
-    });
-  });
-}
-
 async function request(
   service: DocumentService,
   path: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  const response = await fetch(`${service.url}/api/v1${path}`, {
-    ...init,
-    headers: { ...init.headers, authorization: `Bearer ${service.apiKey}` },
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const response = await fetch(
+    `${service.url.replace(/\/+$/, "")}/api/v1${path}`,
+    {
+      ...init,
+      headers: { ...init.headers, authorization: `Bearer ${service.apiKey}` },
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
   if (response.ok) return response;
   await response.body?.cancel();
   throw new Error(`Document service answered ${response.status}`);

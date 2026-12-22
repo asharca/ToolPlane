@@ -6,41 +6,23 @@ import { buffer, json } from "node:stream/consumers";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { pdfWithPages } from "../fixtures/pdf";
 
-const settings = vi.hoisted(() => new Map<string, string>());
+const plugin = vi.hoisted(() => ({ listing: null as object | null }));
 const saved = vi.hoisted(() => new Map<string, string>());
-vi.mock("@/lib/db", () => {
-  const systemSetting = {
-    findUnique: async ({ where }: { where: { key: string } }) => {
-      const value = settings.get(where.key);
-      return value === undefined ? null : { value };
+vi.mock("@/lib/db", () => ({
+  db: {
+    marketListing: { findUnique: async () => plugin.listing },
+    workspaceAttachment: {
+      updateMany: async (input: {
+        where: { id: string };
+        data: { extractedText: string };
+      }) => saved.set(input.where.id, input.data.extractedText),
     },
-    upsert: async ({ create }: { create: { key: string; value: string } }) => {
-      settings.set(create.key, create.value);
-    },
-  };
-  return {
-    db: {
-      systemSetting,
-      workspaceAttachment: {
-        updateMany: async (input: {
-          where: { id: string };
-          data: { extractedText: string };
-        }) => saved.set(input.where.id, input.data.extractedText),
-      },
-      $transaction: async (run: (tx: object) => Promise<void>) =>
-        run({ systemSetting }),
-    },
-  };
-});
-vi.mock("@/lib/observability/audit", () => ({ writeAudit: vi.fn() }));
+  },
+}));
 vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
 
-import { writeAudit } from "@/lib/observability/audit";
-import {
-  DOCUMENT_SERVICE_SETTING_KEY,
-  saveDocumentService,
-} from "@/lib/attachments/document-service";
 import { documentText } from "@/lib/attachments/document-text";
+import { encryptSecretText } from "@/lib/security/secrets";
 
 const PDF = "application/pdf";
 const XLSX =
@@ -115,6 +97,25 @@ const server = createServer((req, res) => {
 });
 let url = "";
 
+function presetListing(input: { official?: boolean; status?: string } = {}) {
+  return {
+    id: "listing",
+    status: input.status ?? "published",
+    githubRegistryResource: {
+      registry: { official: input.official ?? true, workspaceId: null },
+    },
+    officialEnvPreset: {
+      encryptedValues: encryptSecretText(
+        JSON.stringify({
+          listingId: "listing",
+          // The preset form stores addresses with their trailing slash.
+          values: { MODALPLANE_BASE_URL: `${url}/`, MODALPLANE_API_KEY: KEY },
+        }),
+      ),
+    },
+  };
+}
+
 function read(mimeType: string, id: string, signal?: AbortSignal) {
   return documentText({
     attachment: {
@@ -132,10 +133,6 @@ function read(mimeType: string, id: string, signal?: AbortSignal) {
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_SECRET", "test-auth-secret");
-  settings.set(
-    "transport.policy",
-    JSON.stringify({ allowHttp: true, a2aInlineBytes: 1_048_576 }),
-  );
   const { promise, resolve } = Promise.withResolvers<void>();
   server.listen(0, "127.0.0.1", resolve);
   await promise;
@@ -146,32 +143,27 @@ afterAll(() => {
   server.close();
   vi.unstubAllEnvs();
 });
-beforeEach(async () => {
+beforeEach(() => {
   outcome = "succeeded";
   gate = null;
   submitted = 0;
   uploadNames = [];
-  await saveDocumentService({ url, apiKey: KEY }, "admin");
+  plugin.listing = presetListing();
 });
 
-it("keeps its key encrypted and never sends it to another server", async () => {
-  expect(settings.get(DOCUMENT_SERVICE_SETTING_KEY)).not.toContain(KEY);
-  expect(JSON.stringify(vi.mocked(writeAudit).mock.calls)).not.toContain(KEY);
-  await saveDocumentService({ url, apiKey: "" }, "admin");
+it("uses only the preset of a published official plugin", async () => {
   const before = authorizations.length;
-  await expect(
-    saveDocumentService(
-      { url: url.replace("127.0.0.1", "localhost"), apiKey: "" },
-      "admin",
-    ),
-  ).rejects.toMatchObject({ code: "keyRequired" });
+  for (const listing of [
+    null,
+    { ...presetListing(), officialEnvPreset: null },
+    presetListing({ official: false }),
+    presetListing({ status: "suspended" }),
+    { ...presetListing(), id: "another-listing" },
+  ]) {
+    plugin.listing = listing;
+    expect(await read(XLSX, randomUUID())).toEqual({ problem: "unsupported" });
+  }
   expect(authorizations).toHaveLength(before);
-  await expect(
-    saveDocumentService({ url, apiKey: "wrong" }, "admin"),
-  ).rejects.toMatchObject({ code: "connectionFailed" });
-  await expect(
-    saveDocumentService({ url: `${url}/mcp`, apiKey: KEY }, "admin"),
-  ).rejects.toMatchObject({ code: "invalidUrl" });
 });
 
 it("reads spreadsheets and scans once and leaves no copy behind", async () => {

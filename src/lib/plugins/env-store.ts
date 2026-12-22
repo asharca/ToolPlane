@@ -316,6 +316,33 @@ export function readWorkspacePluginCustomNonSecretValues(input: {
   return nonSecretValues;
 }
 
+/** Preset values of a published official plugin, for the platform's own use. */
+export async function readOfficialPluginPreset(
+  slug: string,
+): Promise<Record<string, string> | null> {
+  const listing = await db.marketListing.findUnique({
+    where: { namespace_slug: { namespace: "official", slug } },
+    select: {
+      id: true,
+      status: true,
+      githubRegistryResource: {
+        select: { registry: { select: { official: true, workspaceId: true } } },
+      },
+      officialEnvPreset: { select: { encryptedValues: true } },
+    },
+  });
+  if (
+    listing?.status !== "published" ||
+    !listing.officialEnvPreset ||
+    !isOfficialRegistrySource(listing.githubRegistryResource?.registry)
+  )
+    return null;
+  return decryptOfficialPluginPresetValues(
+    listing.id,
+    listing.officialEnvPreset.encryptedValues,
+  );
+}
+
 export async function saveOfficialPluginEnvPreset(
   adminUserId: string,
   listingId: string,
