@@ -208,7 +208,7 @@ export async function runtimeToolApproval(
         grant.agentId,
         grant.agentRevisionId,
       );
-      const decision = unattended
+      const policy = unattended
         ? isFeedbackToolName(input.toolName)
           ? "deny"
           : "allow"
@@ -218,6 +218,9 @@ export async function runtimeToolApproval(
               : undefined,
             input.toolName,
           );
+      // Nobody can answer a prompt in an external app's conversation.
+      const decision =
+        policy === "ask" && grant.entryPolicy?.externalAppId ? "deny" : policy;
       if (
         decision === "ask" &&
         (await tx.agentToolApproval.count({

@@ -53,6 +53,7 @@ export async function resolveAgentRequestSession<
       id: conversationId,
       agentId: agent.id,
       publicApiConversation: null,
+      externalConversation: { is: null },
     },
   });
   if (!conversation)

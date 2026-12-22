@@ -120,6 +120,7 @@ export async function rotateChannelConversation(params: {
       id: params.conversationId,
       agentId: params.agentId,
       agent: { workspaceId: params.workspaceId },
+      externalConversation: { is: null },
     },
     include: {
       workSession: true,

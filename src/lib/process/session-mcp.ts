@@ -38,7 +38,11 @@ import {
   validateSessionMcpRuntimeImage,
 } from "./mcp-runtime-image";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
-import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
+import {
+  runMcpDeploymentCall,
+  type McpDeploymentLease,
+} from "@/lib/workspace/mcp-operation";
+import { sessionEndUserAuthorization } from "@/lib/external-apps/mcp-identity";
 import type { SessionMcpContext } from "./session-mcp-context";
 
 export type { SessionMcpContext } from "./session-mcp-context";
@@ -204,6 +208,7 @@ type AuthorizedSessionMcp = Awaited<
 >;
 
 async function resolveSessionMcp(
+  lease: McpDeploymentLease,
   context: SessionMcpContext,
   deploymentId: string,
   requireToolGrant = true,
@@ -278,9 +283,16 @@ async function resolveSessionMcp(
       deploymentId,
       !inAgentSandbox,
     );
-    if (liveMcpRuntimeSnapshot(otherPlacement))
+    if (liveMcpRuntimeSnapshot(otherPlacement)) {
+      await lease.drainCalls();
       await stopProcess(otherPlacement);
+    }
   }
+  const credentialIdentity = mcpRuntimeCredentialIdentity(spec);
+  // Starting replaces a live connection whose OAuth token rotated.
+  const live = liveMcpRuntimeSnapshot(processId);
+  if (live && live.credentialIdentity !== credentialIdentity)
+    await lease.drainCalls();
   await startProcess(processId, spec, {
     workspaceId: context.workspaceId,
     configSourceDeploymentId: deploymentId,
@@ -289,7 +301,7 @@ async function resolveSessionMcp(
   // startProcess is idempotent: a surviving process must not keep using rotated
   // or removed secrets under a freshly authorized session request.
   const snapshot = liveMcpRuntimeSnapshot(processId);
-  if (snapshot?.credentialIdentity !== mcpRuntimeCredentialIdentity(spec))
+  if (snapshot?.credentialIdentity !== credentialIdentity)
     throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
   if (
     spec.kind === "remote" &&
@@ -306,6 +318,7 @@ async function resolveSessionMcp(
 }
 
 async function recheckSessionMcpBeforeEffect(
+  lease: McpDeploymentLease,
   context: SessionMcpContext,
   deploymentId: string,
   requestedToolName: string,
@@ -318,18 +331,36 @@ async function recheckSessionMcpBeforeEffect(
     requestedToolName,
   );
   if (verified.inAgentSandbox !== previous.inAgentSandbox) {
-    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+    return resolveSessionMcp(
+      lease,
+      context,
+      deploymentId,
+      true,
+      requestedToolName,
+    );
   }
   const expectedProcessId =
     verified.spec.kind === "remote"
       ? deploymentId
       : sessionMcpProcessId(context, deploymentId, verified.inAgentSandbox);
   if (expectedProcessId !== previous.processId) {
-    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+    return resolveSessionMcp(
+      lease,
+      context,
+      deploymentId,
+      true,
+      requestedToolName,
+    );
   }
   const snapshot = liveMcpRuntimeSnapshot(expectedProcessId);
   if (!snapshot) {
-    return resolveSessionMcp(context, deploymentId, true, requestedToolName);
+    return resolveSessionMcp(
+      lease,
+      context,
+      deploymentId,
+      true,
+      requestedToolName,
+    );
   }
   if (
     snapshot.credentialIdentity !== mcpRuntimeCredentialIdentity(verified.spec)
@@ -347,15 +378,17 @@ async function recheckSessionMcpBeforeEffect(
   };
 }
 
-async function runSessionMcpOperation<T>(
+async function runSessionMcpCall<P, T>(
   context: SessionMcpContext,
   deploymentId: string,
-  operation: () => Promise<T>,
+  prepare: (lease: McpDeploymentLease) => Promise<P>,
+  call: (prepared: P) => Promise<T>,
 ): Promise<T> {
-  const result = await runMcpDeploymentOperation(
+  const result = await runMcpDeploymentCall(
     context.workspaceId,
     deploymentId,
-    operation,
+    prepare,
+    call,
   );
   if (!result.accepted) throw new Error("MCP_SESSION_FORBIDDEN");
   return result.value;
@@ -396,25 +429,39 @@ async function listLiveSessionTools(
   return tools;
 }
 
-async function listAuthorizedLiveTools(
+function listAuthorizedLiveTools(
   context: SessionMcpContext,
   deploymentId: string,
-  authorized: AuthorizedSessionMcp,
 ) {
-  const runtime = await resolveSessionMcp(
+  return runSessionMcpCall(
     context,
     deploymentId,
-    true,
-    undefined,
-    authorized,
-  );
-  return listLiveSessionTools(
-    runtime.processId,
-    sessionToolCatalogIdentity(deploymentId, authorized),
-    // A shared remote connection is the deployment itself: keep its catalog
-    // current so grant sync can publish the next revision.
-    runtime.processId === deploymentId,
-    deploymentId,
+    async (lease) => {
+      const authorized = await authorizeSessionMcpRequest(
+        context,
+        deploymentId,
+      );
+      const runtime = await resolveSessionMcp(
+        lease,
+        context,
+        deploymentId,
+        true,
+        undefined,
+        authorized,
+      );
+      return { authorized, processId: runtime.processId };
+    },
+    async ({ authorized, processId }) => {
+      const tools = await listLiveSessionTools(
+        processId,
+        sessionToolCatalogIdentity(deploymentId, authorized),
+        // A shared remote connection is the deployment itself: keep its catalog
+        // current so grant sync can publish the next revision.
+        processId === deploymentId,
+        deploymentId,
+      );
+      return tools.filter((tool) => authorized.allowed.has(tool.name));
+    },
   );
 }
 
@@ -433,13 +480,9 @@ function refreshRemoteSessionTools(
   if (last !== undefined && Date.now() - last < REMOTE_CATALOG_REFRESH_MS)
     return;
   remoteCatalogRefreshes.set(deploymentId, Date.now());
-  void runSessionMcpOperation(context, deploymentId, async () =>
-    listAuthorizedLiveTools(
-      context,
-      deploymentId,
-      await authorizeSessionMcpRequest(context, deploymentId),
-    ),
-  ).catch(() => remoteCatalogRefreshes.delete(deploymentId));
+  void listAuthorizedLiveTools(context, deploymentId).catch(() =>
+    remoteCatalogRefreshes.delete(deploymentId),
+  );
 }
 
 /** Discovery is protocol evidence only; it never invokes any business tool. */
@@ -465,11 +508,7 @@ export async function listSessionMcpTools(
       void warmSessionMcp(context, deploymentId).catch(() => undefined);
     return cached.filter((tool) => authorized.allowed.has(tool.name));
   }
-  return runSessionMcpOperation(context, deploymentId, async () => {
-    const current = await authorizeSessionMcpRequest(context, deploymentId);
-    const tools = await listAuthorizedLiveTools(context, deploymentId, current);
-    return tools.filter((tool) => current.allowed.has(tool.name));
-  });
+  return listAuthorizedLiveTools(context, deploymentId);
 }
 
 /** Pre-start an authorized session MCP server in parallel with Pi startup. */
@@ -478,12 +517,27 @@ export async function warmSessionMcp(
   deploymentId: string,
   detachedOnly = false,
 ): Promise<void> {
-  await runSessionMcpOperation(context, deploymentId, async () => {
-    const authorized = await authorizeSessionMcpRequest(context, deploymentId);
-    // An agent-sandbox placement mounts the session sandbox admission creates.
-    if (detachedOnly && authorized.inAgentSandbox) return;
-    await resolveSessionMcp(context, deploymentId, true, undefined, authorized);
-  });
+  await runSessionMcpCall(
+    context,
+    deploymentId,
+    async (lease) => {
+      const authorized = await authorizeSessionMcpRequest(
+        context,
+        deploymentId,
+      );
+      // An agent-sandbox placement mounts the session sandbox admission creates.
+      if (detachedOnly && authorized.inAgentSandbox) return;
+      await resolveSessionMcp(
+        lease,
+        context,
+        deploymentId,
+        true,
+        undefined,
+        authorized,
+      );
+    },
+    async () => undefined,
+  );
 }
 
 /**
@@ -514,56 +568,72 @@ export async function callSessionMcpTool(
   args: Record<string, unknown>,
   callbacks?: { token: AgentRuntimeTokenPayload; signal: AbortSignal },
 ) {
-  return runSessionMcpOperation(context, deploymentId, async () => {
-    const authorized = await authorizeSessionMcpRequest(
-      context,
-      deploymentId,
-      true,
-      name,
-    );
-    const runtime = await resolveSessionMcp(
-      context,
-      deploymentId,
-      true,
-      name,
-      authorized,
-    );
-    const identity = sessionToolCatalogIdentity(deploymentId, authorized);
-    const tools =
-      (identity && (await readSessionToolCatalog(identity))) ??
-      (await listLiveSessionTools(
-        runtime.processId,
-        identity,
-        false,
+  return runSessionMcpCall(
+    context,
+    deploymentId,
+    async (lease) => {
+      const authorized = await authorizeSessionMcpRequest(
+        context,
         deploymentId,
-      ));
-    if (!tools.some((tool) => tool.name === name))
-      throw new Error("MCP_TOOL_UNAVAILABLE");
-    const fresh = await recheckSessionMcpBeforeEffect(
-      context,
-      deploymentId,
-      name,
-      runtime,
-    );
-    const result = await mcpRpc(
-      fresh.processId,
-      "tools/call",
-      { name, arguments: args },
-      fresh.toolDeadlineMs,
-      {
+        true,
+        name,
+      );
+      const runtime = await resolveSessionMcp(
+        lease,
+        context,
         deploymentId,
-        signal: callbacks?.signal,
-        callbackContext: {
+        true,
+        name,
+        authorized,
+      );
+      const identity = sessionToolCatalogIdentity(deploymentId, authorized);
+      const tools =
+        (identity && (await readSessionToolCatalog(identity))) ??
+        (await listLiveSessionTools(
+          runtime.processId,
+          identity,
+          false,
           deploymentId,
-          workspaceId: context.workspaceId,
-          session: context,
-          token: callbacks?.token,
+        ));
+      if (!tools.some((tool) => tool.name === name))
+        throw new Error("MCP_TOOL_UNAVAILABLE");
+      const upstreamAuthorization = await sessionEndUserAuthorization(
+        context,
+        authorized.deployment,
+      );
+      const fresh = await recheckSessionMcpBeforeEffect(
+        lease,
+        context,
+        deploymentId,
+        name,
+        runtime,
+      );
+      return { ...fresh, upstreamAuthorization };
+    },
+    async (runtime) => {
+      const result = await mcpRpc(
+        runtime.processId,
+        "tools/call",
+        { name, arguments: args },
+        runtime.toolDeadlineMs,
+        {
+          deploymentId,
+          ...(runtime.upstreamAuthorization
+            ? { upstreamAuthorization: runtime.upstreamAuthorization }
+            : {}),
+          signal: callbacks?.signal,
+          callbackContext: {
+            deploymentId,
+            workspaceId: context.workspaceId,
+            session: context,
+            token: callbacks?.token,
+          },
         },
-      },
-    );
-    if (!result) throw new Error("MCP_TOOL_EXECUTION_UNKNOWN");
-    return result;
-  });
+      );
+      if (!result) throw new Error("MCP_TOOL_EXECUTION_UNKNOWN");
+      return result;
+    },
+  );
 }
 
 /** Explicit composer reads only; this is not an arbitrary JSON-RPC gateway. */
@@ -583,25 +653,51 @@ export async function sessionMcpRequest(
     ].includes(method)
   )
     throw new Error("MCP_METHOD_FORBIDDEN");
-  return runSessionMcpOperation(context, deploymentId, async () => {
-    const runtime = await resolveSessionMcp(context, deploymentId, false);
-    const result = await mcpRpc(
-      runtime.processId,
-      method,
-      params,
-      runtime.toolDeadlineMs,
-      {
+  return runSessionMcpCall(
+    context,
+    deploymentId,
+    async (lease) => {
+      const authorized = await authorizeSessionMcpRequest(
+        context,
         deploymentId,
-        callbackContext: {
+        false,
+      );
+      const upstreamAuthorization = await sessionEndUserAuthorization(
+        context,
+        authorized.deployment,
+      );
+      const runtime = await resolveSessionMcp(
+        lease,
+        context,
+        deploymentId,
+        false,
+        undefined,
+        authorized,
+      );
+      return { ...runtime, upstreamAuthorization };
+    },
+    async (runtime) => {
+      const result = await mcpRpc(
+        runtime.processId,
+        method,
+        params,
+        runtime.toolDeadlineMs,
+        {
           deploymentId,
-          workspaceId: context.workspaceId,
-          session: context,
+          ...(runtime.upstreamAuthorization
+            ? { upstreamAuthorization: runtime.upstreamAuthorization }
+            : {}),
+          callbackContext: {
+            deploymentId,
+            workspaceId: context.workspaceId,
+            session: context,
+          },
         },
-      },
-    );
-    if (!result) throw new Error("MCP_RESOURCE_UNAVAILABLE");
-    return result;
-  });
+      );
+      if (!result) throw new Error("MCP_RESOURCE_UNAVAILABLE");
+      return result;
+    },
+  );
 }
 
 /** Stop sidecars only. Session work volumes and user files remain untouched. */

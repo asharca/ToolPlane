@@ -91,6 +91,7 @@ export async function handleConversationExecution(
           id: conversationId,
           agentId,
           agent: { workspaceId: agent.workspaceId },
+          externalConversation: { is: null },
         },
         select: { id: true },
       });

@@ -29,7 +29,11 @@ async function proxy(req: Request, { params }: Params) {
     where: {
       id: agentId,
       conversations: {
-        some: { id: conversationId, publicApiConversation: null },
+        some: {
+          id: conversationId,
+          publicApiConversation: null,
+          externalConversation: { is: null },
+        },
       },
       workspace: workspaceAccessWhere(user.id),
     },

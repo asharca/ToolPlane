@@ -28,6 +28,7 @@ export async function callWithCallbacks(
   signal: AbortSignal,
   byteLimit: number,
   tooLarge: () => Error,
+  upstreamAuthorization?: string,
 ) {
   const cap = new AbortController();
   const active = AbortSignal.any([signal, cap.signal]);
@@ -35,7 +36,14 @@ export async function callWithCallbacks(
   const remote = new StreamableHTTPClientTransport(
     new URL(`http://127.0.0.1:${port}/session`),
     {
-      requestInit: { headers: { "x-toolplane-mcp-owner": randomUUID() } },
+      requestInit: {
+        headers: {
+          "x-toolplane-mcp-owner": randomUUID(),
+          ...(upstreamAuthorization
+            ? { "x-toolplane-upstream-authorization": upstreamAuthorization }
+            : {}),
+        },
+      },
       fetch: async (input, init) => {
         const cleanup = init?.method === "DELETE";
         const combined = AbortSignal.any([

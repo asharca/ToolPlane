@@ -1,0 +1,101 @@
+-- CreateTable
+CREATE TABLE "ExternalApp" (
+    "id" TEXT NOT NULL,
+    "workspaceId" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "assistantId" TEXT,
+    "agentId" TEXT,
+    "actorId" TEXT,
+    "sharedMcpIds" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "rpmLimit" INTEGER NOT NULL DEFAULT 60,
+    "dailyTurnLimit" INTEGER NOT NULL DEFAULT 1000,
+    "maxConcurrent" INTEGER NOT NULL DEFAULT 5,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "ExternalApp_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ExternalAppKey" (
+    "id" TEXT NOT NULL,
+    "appId" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "prefix" TEXT NOT NULL,
+    "tokenHash" TEXT NOT NULL,
+    "lastUsedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ExternalAppKey_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ExternalAppConversation" (
+    "id" TEXT NOT NULL,
+    "appId" TEXT NOT NULL,
+    "subjectHash" TEXT NOT NULL,
+    "chatThreadId" TEXT,
+    "conversationId" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "ExternalAppConversation_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateIndex
+CREATE INDEX "ExternalApp_workspaceId_createdAt_idx" ON "ExternalApp"("workspaceId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "ExternalApp_assistantId_idx" ON "ExternalApp"("assistantId");
+
+-- CreateIndex
+CREATE INDEX "ExternalApp_agentId_idx" ON "ExternalApp"("agentId");
+
+-- CreateIndex
+CREATE INDEX "ExternalApp_actorId_idx" ON "ExternalApp"("actorId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ExternalAppKey_tokenHash_key" ON "ExternalAppKey"("tokenHash");
+
+-- CreateIndex
+CREATE INDEX "ExternalAppKey_appId_idx" ON "ExternalAppKey"("appId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ExternalAppConversation_chatThreadId_key" ON "ExternalAppConversation"("chatThreadId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ExternalAppConversation_conversationId_key" ON "ExternalAppConversation"("conversationId");
+
+-- CreateIndex
+CREATE INDEX "ExternalAppConversation_appId_subjectHash_updatedAt_idx" ON "ExternalAppConversation"("appId", "subjectHash", "updatedAt");
+
+-- AddForeignKey
+ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_assistantId_fkey" FOREIGN KEY ("assistantId") REFERENCES "ChatAssistant"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_agentId_fkey" FOREIGN KEY ("agentId") REFERENCES "Agent"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppKey" ADD CONSTRAINT "ExternalAppKey_appId_fkey" FOREIGN KEY ("appId") REFERENCES "ExternalApp"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_appId_fkey" FOREIGN KEY ("appId") REFERENCES "ExternalApp"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_chatThreadId_fkey" FOREIGN KEY ("chatThreadId") REFERENCES "ChatThread"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "Conversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- An app has exactly one target, and a conversation belongs to exactly one runtime.
+ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_one_target"
+  CHECK (num_nonnulls("assistantId", "agentId") = 1);
+ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_one_target"
+  CHECK (num_nonnulls("chatThreadId", "conversationId") = 1);

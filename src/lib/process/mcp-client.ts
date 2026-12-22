@@ -18,6 +18,7 @@ import {
   type McpToolDefinition,
 } from "./mcp-tool-catalog";
 import { persistDeploymentMcpToolCatalog } from "./mcp-tool-catalog-store";
+import { mcpHeaderSecrets } from "./mcp-header-secrets";
 import { recordEvent } from "@/lib/observability/events";
 import { getLogContext, withLogContext } from "@/lib/observability/context";
 import type { McpCallbackContext } from "./mcp-callbacks";
@@ -74,6 +75,11 @@ export type McpRpcOptions = {
   extraSandboxEnv?: Record<string, string>;
   /** Logical Deployment ID for observability when the first argument is a session-scoped process ID. */
   deploymentId?: string;
+  /**
+   * An external app's end user, sent upstream instead of every credential the
+   * remote connection is configured with. Requires `callbackContext`.
+   */
+  upstreamAuthorization?: string;
 };
 
 export type McpToolCatalogOptions = McpRpcOptions & {
@@ -265,6 +271,7 @@ async function mcpRpcAtPort(
         signal,
         options.maxResponseBytes ?? 16_777_216,
         () => new McpPayloadTooLargeError(),
+        options.upstreamAuthorization,
       );
       options.onResponseBytes?.(reply.bytes);
       json = { result: reply.result };
@@ -398,9 +405,14 @@ export async function mcpRpc(
   const hasExtraEnv =
     options.extraSandboxEnv !== undefined &&
     Object.keys(options.extraSandboxEnv).length > 0;
-  const extraSecrets = Object.values(options.extraSandboxEnv ?? {}).filter(
-    Boolean,
-  );
+  // Only a private callback session can carry another account's credential.
+  if (options.upstreamAuthorization && !options.callbackContext) return null;
+  const extraSecrets = [
+    ...Object.values(options.extraSandboxEnv ?? {}).filter(Boolean),
+    ...(options.upstreamAuthorization
+      ? mcpHeaderSecrets({ authorization: options.upstreamAuthorization })
+      : []),
+  ];
   const internalToken = hasExtraEnv
     ? liveSandboxInternalToken(deploymentId)
     : null;

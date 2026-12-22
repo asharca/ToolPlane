@@ -70,6 +70,7 @@ export async function updateAgentMessageQueue(input: {
       id: input.conversationId,
       agentId: input.agentId,
       agent: { workspaceId: input.workspaceId },
+      externalConversation: { is: null },
     },
     select: {
       legacyRevisionUnresolved: true,

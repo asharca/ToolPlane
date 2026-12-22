@@ -40,7 +40,10 @@ export const GET = withRequestLogging(
           take: 12,
         }),
         db.chatThread.findMany({
-          where: { workspace: workspaceWhere },
+          where: {
+            workspace: workspaceWhere,
+            externalConversation: { is: null },
+          },
           select: {
             id: true,
             title: true,

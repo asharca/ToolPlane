@@ -143,7 +143,7 @@ export function runtimeRequestUnavailable(
   )
     return false;
   const execution =
-    /\/(?:agents|agent-runtimes?|agent-endpoints|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
+    /\/(?:agents|agent-runtimes?|agent-endpoints|external|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
       route,
     ) || route.includes("/api/openai/v1/chat");
   return (
@@ -164,7 +164,7 @@ export function runtimeRequest<T>(
 ): Promise<T> {
   if (fixture() || runtimeRequestUnavailable(route, method)) return operation();
   const execution =
-    /\/(?:agents|agent-runtimes?|agent-endpoints|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
+    /\/(?:agents|agent-runtimes?|agent-endpoints|external|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
       route,
     ) || route.includes("/api/openai/v1/chat");
   if (!execution) return operation();

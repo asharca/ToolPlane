@@ -91,11 +91,16 @@ export async function getChatTurnReplay(
 export async function getChatThreadForExecution(
   userId: string,
   threadId: string,
+  externalAppId?: string,
 ) {
   const thread = await db.chatThread.findFirst({
     where: {
       id: threadId,
       workspace: workspaceAccessWhere(userId),
+      // An end user's thread runs only through the app that owns it.
+      externalConversation: externalAppId
+        ? { is: { appId: externalAppId, app: { status: "active" } } }
+        : { is: null },
     },
     include: {
       assistant: {

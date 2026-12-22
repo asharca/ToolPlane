@@ -868,6 +868,7 @@ async function runLoadedAgentMessage(params: {
           id: body.conversationId,
           agentId: agent.id,
           agent: { workspaceId: agent.workspaceId },
+          externalConversation: { is: null },
         },
       }))
     )
@@ -888,6 +889,7 @@ async function runLoadedAgentMessage(params: {
       where: {
         agentId: agent.id,
         agent: { workspaceId: agent.workspaceId },
+        externalConversation: { is: null },
         ...(params.connectionId
           ? {
               id: body.conversationId ?? selectedIds[0] ?? "",

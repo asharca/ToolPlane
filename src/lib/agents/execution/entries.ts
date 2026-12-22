@@ -83,7 +83,11 @@ import {
   taskBudgetWarning,
   type BudgetWarning,
 } from "@/lib/agents/budget-warning";
-import { taskOutput, taskReplySegments } from "./live-output";
+import {
+  subscribeTaskOutput,
+  taskOutput,
+  taskReplySegments,
+} from "./live-output";
 import type { AgentMessageQueue } from "./message-queue";
 import { chatUserMessageId } from "./chat-reply";
 import { isSilentAgentReply } from "@/lib/agents/messaging";
@@ -154,6 +158,7 @@ export async function submitAgentEntry(
         ? { channelSource: input.channelSource }
         : {}),
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      ...(input.externalAppId ? { externalAppId: input.externalAppId } : {}),
     });
     const grant = await createLocalEntryGrant(
       tx,
@@ -383,6 +388,12 @@ export async function submitAgentEntry(
   wake();
   return accepted;
 }
+/** Rechecks authorization and catches a change no process event announced. */
+const ENTRY_RECHECK_MS = 5_000;
+/** Observers of the stored projection also see changes this process did not announce. */
+const ENTRY_PROJECTION_MS = 1_000;
+const ENTRY_LIVE_MS = 500;
+
 /** Each entry owns its presentation; disconnect only detaches the observer. */
 export async function runAgentEntry(
   input: AgentEntryInput & {
@@ -432,6 +443,24 @@ export async function runAgentEntry(
   };
   let observedQueue = "";
   let observedReply = "";
+  /** In-process output only; never reads the database. */
+  const observeLive = async (running: boolean) => {
+    const queue = input.onMessageQueue
+      ? taskOutput(accepted.row.id)?.messageQueue
+      : undefined;
+    if (queue && JSON.stringify(queue) !== observedQueue) {
+      observedQueue = JSON.stringify(queue);
+      await input.onMessageQueue?.(queue);
+    }
+    if (input.onReplySegments && running) {
+      const segments = taskReplySegments(accepted.row.id) ?? [];
+      const key = JSON.stringify(segments);
+      if (segments.length && key !== observedReply) {
+        observedReply = key;
+        input.onReplySegments(segments);
+      }
+    }
+  };
   const observeActivities = async (projection: unknown) => {
     if (!input.onActivity) return;
     for (const activity of nativeUiView(projection).activities) {
@@ -454,9 +483,43 @@ export async function runAgentEntry(
       await input.onPromptInvocation(invocation);
     }
   };
+  const recheckMs =
+    input.onActivity ||
+    input.onUiRequired ||
+    input.onPromptInvocation ||
+    input.onBudgetWarning
+      ? ENTRY_PROJECTION_MS
+      : ENTRY_RECHECK_MS;
+  // Subscribed before the first read, so a commit in between is never missed.
+  let changed = true;
+  let recheckAt = 0;
+  let wait = new AbortController();
+  const unsubscribe = subscribeTaskOutput((taskId, reason) => {
+    if (taskId !== accepted.row.id || reason === "update") return;
+    changed = true;
+    wait.abort();
+  });
+  const waitForChange = async () => {
+    wait = new AbortController();
+    if (changed) return;
+    const live = input.onMessageQueue || input.onReplySegments;
+    const signal = input.signal
+      ? AbortSignal.any([input.signal, wait.signal])
+      : wait.signal;
+    await delay(live ? ENTRY_LIVE_MS : recheckMs, undefined, { signal }).catch(
+      () => input.signal?.throwIfAborted(),
+    );
+  };
   try {
     while (true) {
       input.signal?.throwIfAborted();
+      if (!changed && Date.now() < recheckAt) {
+        await observeLive(true);
+        await waitForChange();
+        continue;
+      }
+      changed = false;
+      recheckAt = Date.now() + recheckMs;
       const row = await getTaskRow(accepted.grant, accepted.row.id);
       const task = Task.fromJSON(row.snapshot);
       // Close the terminal-observation/accounting race for successful entry replies.
@@ -476,24 +539,8 @@ export async function runAgentEntry(
         }
       }
       await observeBudgetWarning();
-      const queue = taskOutput(row.id)?.messageQueue;
-      if (
-        queue &&
-        input.onMessageQueue &&
-        JSON.stringify(queue) !== observedQueue
-      ) {
-        observedQueue = JSON.stringify(queue);
-        await input.onMessageQueue(queue);
-      }
+      await observeLive(!settled(row.state));
       await observeActivities(row.uiProjection);
-      if (input.onReplySegments && !settled(row.state)) {
-        const segments = taskReplySegments(row.id) ?? [];
-        const key = JSON.stringify(segments);
-        if (segments.length && key !== observedReply) {
-          observedReply = key;
-          input.onReplySegments(segments);
-        }
-      }
       await observePrompts(task);
       if (settled(row.state)) return { task, path };
       if (input.onUiRequired && row.leaseToken) {
@@ -510,7 +557,7 @@ export async function runAgentEntry(
       }
       if (row.deadlineAt <= new Date())
         throw new UnsupportedOperationError(taskDeadlineFailure(row));
-      await delay(500, undefined, { signal: input.signal });
+      await waitForChange();
     }
   } catch (error) {
     // Work's explicit cancel flag is authoritative. A socket close/shutdown is not.
@@ -552,6 +599,8 @@ export async function runAgentEntry(
       await observeBudgetWarning();
     }
     throw error;
+  } finally {
+    unsubscribe();
   }
 }
 function artifactReplyText(task: Task, includeQueuedReplies: boolean) {

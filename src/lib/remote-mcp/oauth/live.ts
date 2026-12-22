@@ -10,7 +10,8 @@ import {
 } from "@/lib/process/supervisor";
 import type { SpawnSpec } from "@/lib/process/spawn-spec";
 import { resolveMcpConnectionSpawnSpec } from "@/lib/process/mcp-credentials";
-import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
+import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
+import { runMcpDeploymentCall } from "@/lib/workspace/mcp-operation";
 
 /** A port alone isn't authority: the owner must still hold the same live grant. */
 export async function checkedOAuthBridge(
@@ -68,12 +69,12 @@ export async function withCurrentOAuthBridge<T>(
     snapshot: LiveMcpRuntimeSnapshot,
   ) => Promise<T>,
 ): Promise<T> {
-  const result = await runMcpDeploymentOperation(
+  const result = await runMcpDeploymentCall(
     workspaceId,
     deploymentId,
-    async () => {
-      if (!liveMcpRuntimeSnapshot(deploymentId))
-        throw new Error("MCP_CONNECTION_UNAVAILABLE");
+    async (lease) => {
+      const live = liveMcpRuntimeSnapshot(deploymentId);
+      if (!live) throw new Error("MCP_CONNECTION_UNAVAILABLE");
       try {
         const { spec } = await resolveMcpConnectionSpawnSpec({
           workspaceId,
@@ -81,9 +82,15 @@ export async function withCurrentOAuthBridge<T>(
         });
         if (spec.kind !== "remote" || !spec.oauth)
           throw new Error("MCP_DEFINITION_CHANGED");
+        // A rotated token or changed endpoint replaces the running bridge.
+        if (
+          live.oauthRevision !== spec.oauth.revision ||
+          live.remoteConnectionIdentity !== remoteMcpConnectionIdentity(spec)
+        )
+          await lease.drainCalls();
         await startProcess(deploymentId, spec, { workspaceId });
         const snapshot = await checkedOAuthBridge(deploymentId, deploymentId);
-        return operation(spec, snapshot);
+        return { spec, snapshot };
       } catch (error) {
         if (
           error instanceof Error &&
@@ -91,11 +98,13 @@ export async function withCurrentOAuthBridge<T>(
             error.message,
           )
         ) {
+          await lease.drainCalls();
           await killProcess(deploymentId, { finalStatus: "setup_required" });
         }
         throw error;
       }
     },
+    ({ spec, snapshot }) => operation(spec, snapshot),
   );
   if (!result.accepted) throw new Error("MCP_CONNECTION_UNAVAILABLE");
   return result.value;

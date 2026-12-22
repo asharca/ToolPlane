@@ -53,7 +53,8 @@ or "temporary" shortcut: fix the cause or add a check. Agents copy them.
 
 ## Lessons learned
 
-Before changing code, read [LESSONS.md](LESSONS.md) and apply the relevant lessons.
+Before changing code, scan the index in [LESSONS.md](LESSONS.md), open only the
+domain files that match the change, and apply the relevant lessons.
 When a user correction, rework, regression, or verification gap reveals a reusable
 lesson, update that notebook in the same change with evidence, the check that would
 have caught it, and the enforcement layer above. Merge duplicate causes; do not
@@ -92,6 +93,11 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   legacy execution or reuse its credentials when creating a new Pi draft.
   Public API infrastructure remains, but no runtime supports public Endpoint execution.
   Hermes Agent records and their history are removed by the runtime-removal migration.
+- External apps (`src/lib/external-apps/`) act for one end user per request. Reach
+  their conversations only through `ownedConversation`; console, export and search
+  queries keep `externalConversation: { is: null }`. An authenticated MCP connection
+  runs with that end user's token unless the app lists it in `sharedMcpIds`; never
+  fall back to the workspace credential, and never persist or log the token.
 - Return plaintext API tokens only at creation; persist only their hashes.
   Keep credentials out of logs, test artifacts, and committed files.
 - VM computers use isolated libvirt ports, filtered egress and encrypted SSH credentials. Mount the host-privileged libvirt socket only with the opt-in KVM Compose override.
@@ -188,7 +194,8 @@ sandboxes, and agents. Route groups do not appear in URLs:
 | Work lifecycle and conversation display | `src/lib/work/lifecycle.ts`, `state-machine.ts`; `src/lib/conversation/content-projection.ts` is shared by live, saved, and exported output. |
 | Messaging channels | [Messaging platforms](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_MESSAGING_PLATFORMS); `src/lib/agents/channel-*.ts` |
 | Public agent API | [Agent public API](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_PUBLIC_API); `src/lib/agents/public-api/` |
-| Workspace control MCP | [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); `src/lib/agents/control-mcp.ts`, `control-service.ts`; creation accepts `pi-sdk` and produces an unauthorized draft requiring explicit revision review/application. |
+|External apps|`src/lib/external-apps/` (`auth.ts`, `conversations.ts`, `assistant-target.ts`, `agent-target.ts`, `mcp-identity.ts`); `src/app/api/v1/external/`. A server key selects one Assistant or Agent; both targets share one event contract. Assistant execution is shared with the console through `src/lib/chat/turn.ts`.|
+|Workspace control MCP| [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); `src/lib/agents/control-mcp.ts`, `control-service.ts`; creation accepts `pi-sdk` and produces an unauthorized draft requiring explicit revision review/application. |
 | Agents in plugin packages | `src/lib/plugins/agent-sync.ts`, `src/lib/pi-packages/manifest.ts`; immutable releases use allowlisted manifests without secrets. The former Agent market was removed. |
 
 MCP deployments run real processes/containers. Reconcile persisted deployment

@@ -187,6 +187,7 @@ export async function sessionHttp(req, res, open) {
       s.upstream = await open({
         onmessage: (m) => deliver(s, m),
         onclose: () => void close(s),
+        authorization: req.headers["x-toolplane-upstream-authorization"],
       });
       if (!sessions.has(s.id) || res.destroyed) {
         await s.upstream.close();

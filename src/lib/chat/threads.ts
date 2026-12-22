@@ -33,6 +33,7 @@ export async function createChatThread(
   userId: string,
   assistantId: string,
   input: CreateChatThreadInput,
+  onCreated?: (tx: Prisma.TransactionClient, threadId: string) => Promise<void>,
 ) {
   return db.$transaction(async (tx) => {
     await tx.$queryRaw(
@@ -52,7 +53,7 @@ export async function createChatThread(
         409,
         "Publish an Assistant revision before creating a thread",
       );
-    return tx.chatThread.create({
+    const thread = await tx.chatThread.create({
       data: {
         workspaceId: assistant.workspaceId,
         assistantId,
@@ -61,6 +62,8 @@ export async function createChatThread(
         title: input.title ?? null,
       },
     });
+    await onCreated?.(tx, thread.id);
+    return thread;
   });
 }
 
@@ -71,7 +74,12 @@ export async function getChatThreadForWorkspace(
   threadId: string,
 ) {
   const thread = await db.chatThread.findFirst({
-    where: { id: threadId, workspace: workspaceScopeWhere(scope), assistantId },
+    where: {
+      id: threadId,
+      workspace: workspaceScopeWhere(scope),
+      assistantId,
+      externalConversation: { is: null },
+    },
     include: {
       assistant: {
         include: {
@@ -92,6 +100,7 @@ export async function getChatThreadForUser(userId: string, threadId: string) {
     where: {
       id: threadId,
       workspace: workspaceAccessWhere(userId),
+      externalConversation: { is: null },
     },
     include: {
       assistant: {
@@ -216,6 +225,7 @@ export async function previewChatThreadRevisionUpgrade(
     where: {
       id: threadId,
       workspace: workspaceAccessWhere(userId),
+      externalConversation: { is: null },
     },
     select: {
       assistantId: true,
@@ -342,6 +352,7 @@ export async function upgradeChatThreadRevision(
       where: {
         id: threadId,
         workspace: workspaceAccessWhere(userId),
+        externalConversation: { is: null },
       },
       select: { id: true, assistantId: true },
     });

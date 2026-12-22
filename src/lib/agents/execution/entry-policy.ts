@@ -17,6 +17,7 @@ export type EntryIdentity = {
   conversationId?: string;
   channelId?: string;
   channelSource?: NonNullable<LocalA2AGrant["entryPolicy"]>["channelSource"];
+  externalAppId?: string;
 };
 const missing = () => new TaskNotFoundError();
 /** Never infer a platform user from a channel sender or workspace owner. */
@@ -80,13 +81,22 @@ export async function createEntryPolicy(
         legacyRevisionUnresolved: true,
         workSession: { select: { id: true } },
         publicApiConversation: { select: { id: true } },
+        externalConversation: {
+          select: { appId: true, app: { select: { status: true } } },
+        },
       },
     });
     if (
       !conversation?.agentRevisionId ||
       conversation.legacyRevisionUnresolved ||
       conversation.workSession ||
-      conversation.publicApiConversation
+      conversation.publicApiConversation ||
+      // Only the owning app may continue its end user's conversation, and a
+      // disabled app loses every running turn on the next check.
+      conversation.externalConversation?.appId !== source.externalAppId ||
+      (conversation.externalConversation &&
+        (source.kind !== "chat" ||
+          conversation.externalConversation.app.status !== "active"))
     )
       throw missing();
     if (source.kind === "channel") {
@@ -162,6 +172,7 @@ export async function assertEntryPolicy(tx: Tx, grant: LocalA2AGrant) {
       ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
       ...(entry.channelId ? { channelId: entry.channelId } : {}),
       ...(entry.channelSource ? { channelSource: entry.channelSource } : {}),
+      ...(entry.externalAppId ? { externalAppId: entry.externalAppId } : {}),
     },
   );
   if (
