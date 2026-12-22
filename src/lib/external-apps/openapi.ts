@@ -1,51 +1,233 @@
-const errorSchema = { $ref: "#/components/schemas/ExternalAppError" };
-const json = (description: string, schema: object) => ({
-  description,
-  content: { "application/json": { schema } },
-});
-const failure = (description: string) => json(description, errorSchema);
+import { EXTERNAL_API_PATH } from "./protocol";
+
+type Method = {
+  summary: string;
+  description?: string;
+  /** Request body fields this API reads; others are refused by name. */
+  body?: Record<string, object>;
+  required?: string[];
+  form?: boolean;
+  query?: Record<string, object>;
+  returns: string;
+  /** The app itself, not one of its end users. */
+  appOnly?: boolean;
+};
+
+const reference = (path: string) =>
+  `https://developers.openai.com/api/reference/resources/${path}`;
+const string = { type: "string" };
+const metadata = {
+  type: "object",
+  additionalProperties: { type: "string" },
+  description: "Up to 16 short strings of your own.",
+};
+const page = {
+  limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+  order: { type: "string", enum: ["asc", "desc"], default: "desc" },
+  after: string,
+};
 
 const endUser = {
   name: "X-ToolPlane-End-User",
   in: "header",
   required: true,
   description:
-    "Your stable ID for the signed-in end user. Set it on your server from your own session, never from browser input.",
+    "Your stable ID for the signed-in end user. Set it on your server from your own session, never from browser input. Conversations, responses and files belong to one end user.",
   schema: { type: "string", maxLength: 200 },
 };
-const conversationId = {
-  name: "conversationId",
-  in: "path",
-  required: true,
-  schema: { type: "string" },
+
+const createResponse = {
+  input: {
+    description:
+      "Text, or messages with `input_text`, `input_file` and `input_image` parts. Files are a `file_id` or inline base64, at most 5; URLs are not fetched. An Agent finds them in its workspace; an Assistant reads images and UTF-8 text. For a new conversation, earlier messages are passed on as context.",
+    oneOf: [string, { type: "array", items: { type: "object" } }],
+  },
+  conversation: {
+    ...string,
+    description: "The conversation to continue. Omit it to start a new one.",
+  },
+  previous_response_id: {
+    ...string,
+    description: "Continues from the conversation's latest response.",
+  },
+  tools: {
+    type: "array",
+    description:
+      "Signs the end user in to MCP connections the app already has: `server_label` is the connection ID shown in the console, with `authorization` for a bearer token or `headers` for other schemes. `server_url` is optional and must be the connection's own address. Credentials stay in memory for this response only.",
+    items: {
+      type: "object",
+      required: ["type", "server_label"],
+      properties: {
+        type: { type: "string", enum: ["mcp"] },
+        server_label: string,
+        authorization: string,
+        headers: { type: "object", additionalProperties: string },
+      },
+    },
+  },
+  stream: { type: "boolean", default: false },
+  background: {
+    type: "boolean",
+    default: false,
+    description:
+      "Keeps the response running when the client goes away. Without it, disconnecting stops the response.",
+  },
+  metadata,
+  model: { type: "string", enum: ["default"] },
 };
-const turnId = {
-  name: "turnId",
-  in: "path",
-  required: true,
-  schema: { type: "string" },
+
+const paths: Record<string, Record<string, Method>> = {
+  "/responses": {
+    post: {
+      summary: "Send a message",
+      description: `[Reference](${reference("responses")}). Send an \`Idempotency-Key\` header to make a retry return the same response. Tool calls appear as \`mcp_call\` items without their input or output. Files the Agent delivers are \`file_path\` annotations; download them from the Files API. Parameters the Assistant or Agent decides, such as \`instructions\` or \`temperature\`, are refused with \`unsupported_parameter\`.`,
+      body: createResponse,
+      required: ["input"],
+      returns: "A response, or its events when `stream` is true.",
+    },
+  },
+  "/responses/{response_id}": {
+    get: {
+      summary: "Read or resume a response",
+      query: {
+        stream: { type: "boolean" },
+        starting_after: {
+          type: "integer",
+          description:
+            "The last `sequence_number` received. Once the live events are gone, only the final event follows.",
+        },
+      },
+      returns: "The response, or its events when `stream` is true.",
+    },
+  },
+  "/responses/{response_id}/cancel": {
+    post: { summary: "Stop a response", returns: "The response." },
+  },
+  "/conversations": {
+    post: {
+      summary: "Create a conversation",
+      description: `[Reference](${reference("conversations")}).`,
+      body: { metadata },
+      returns: "The conversation.",
+    },
+  },
+  "/conversations/{conversation_id}": {
+    get: { summary: "Read a conversation", returns: "The conversation." },
+    post: {
+      summary: "Replace a conversation's metadata",
+      body: { metadata },
+      required: ["metadata"],
+      returns: "The conversation.",
+    },
+    delete: {
+      summary: "Delete a conversation with its responses and files",
+      returns: "The deletion result.",
+    },
+  },
+  "/conversations/{conversation_id}/items": {
+    get: {
+      summary: "List a conversation's messages",
+      query: page,
+      returns: "A page of messages.",
+    },
+  },
+  "/files": {
+    get: {
+      summary: "List uploaded files",
+      query: page,
+      returns: "A page of files.",
+    },
+    post: {
+      summary: "Upload a file",
+      description: `[Reference](${reference("files")}). At most 50 MB, less if the administrator set a lower limit.`,
+      form: true,
+      body: {
+        file: { type: "string", format: "binary" },
+        purpose: {
+          type: "string",
+          enum: ["user_data", "assistants", "vision"],
+        },
+      },
+      required: ["file", "purpose"],
+      returns: "The file.",
+    },
+  },
+  "/files/{file_id}": {
+    get: { summary: "Read a file's metadata", returns: "The file." },
+    delete: {
+      summary: "Delete an uploaded file",
+      description: "Conversations keep their own copy.",
+      returns: "The deletion result.",
+    },
+  },
+  "/files/{file_id}/content": {
+    get: { summary: "Download a file", returns: "The file's bytes." },
+  },
+  "/models": {
+    get: {
+      summary: "List models",
+      description: "Always `default`: the app key selects who answers.",
+      appOnly: true,
+      returns: "One model.",
+    },
+  },
 };
-const operation = {
-  tags: ["External apps"],
-  security: [{ externalAppKey: [] }],
-};
-const common = {
-  "401": failure("The key is invalid, revoked, or was sent by a browser."),
-  "403": failure("The app is disabled."),
-  "429": failure("A request, message or concurrency limit was reached."),
-};
-const eventStream = {
+
+const failure = {
   description:
-    "Server-sent events. `started` carries conversation_id and turn_id. `text` means: keep the first `offset` characters of the reply, then append `text`. `tool` reports a tool's name and status. `completed` is always last and carries the final status, text and error. A stream that ends without `completed` was interrupted: reopen it from the events endpoint.",
-  content: { "text/event-stream": { schema: { type: "string" } } },
+    "An error with a stable `code`, a safe `message` and the `param` it concerns.",
+  content: {
+    "application/json": {
+      schema: { $ref: "#/components/schemas/ExternalAppError" },
+    },
+  },
 };
-const base = "/api/v1/external";
+
+function operation(path: string, method: Method) {
+  const schema = {
+    type: "object",
+    properties: method.body,
+    ...(method.required ? { required: method.required } : {}),
+  };
+  return {
+    tags: ["External apps"],
+    security: [{ externalAppKey: [] }],
+    summary: method.summary,
+    ...(method.description ? { description: method.description } : {}),
+    parameters: [
+      ...(method.appOnly ? [] : [endUser]),
+      ...[...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => ({
+        name,
+        in: "path",
+        required: true,
+        schema: string,
+      })),
+      ...Object.entries(method.query ?? {}).map(([name, value]) => ({
+        name,
+        in: "query",
+        schema: value,
+      })),
+    ],
+    ...(method.body
+      ? {
+          requestBody: {
+            required: Boolean(method.required),
+            content: {
+              [method.form ? "multipart/form-data" : "application/json"]: {
+                schema,
+              },
+            },
+          },
+        }
+      : {}),
+    responses: { "200": { description: method.returns }, default: failure },
+  };
+}
 
 export const externalAppsOpenApi = {
   tag: {
     name: "External apps",
-    description:
-      "Lets another project talk to one Assistant or Agent. Create the app and its key in the console; the key selects the target. Call this API from your server only.",
+    description: `Lets another project talk to one Assistant or Agent through the OpenAI Responses, Conversations and Files APIs. Create the app and its key in the console, then point any OpenAI SDK at \`${EXTERNAL_API_PATH}\`. Call it from your server only.`,
   },
   securitySchemes: {
     externalAppKey: {
@@ -61,203 +243,26 @@ export const externalAppsOpenApi = {
       properties: {
         error: {
           type: "object",
-          required: ["code", "message"],
+          required: ["message", "type", "param", "code"],
           properties: {
-            code: { type: "string" },
-            message: { type: "string" },
-          },
-        },
-      },
-    },
-    ExternalAppTurnResult: {
-      type: "object",
-      required: ["conversation_id", "turn_id", "status"],
-      properties: {
-        conversation_id: { type: "string" },
-        turn_id: { type: "string" },
-        status: {
-          type: "string",
-          enum: [
-            "running",
-            "completed",
-            "failed",
-            "cancelled",
-            "input_required",
-          ],
-        },
-        text: { type: "string" },
-        error: {
-          type: "object",
-          properties: {
-            code: { type: "string" },
-            message: { type: "string" },
+            message: string,
+            type: string,
+            param: { type: ["string", "null"] },
+            code: string,
           },
         },
       },
     },
   },
-  paths: {
-    [base]: {
-      get: {
-        ...operation,
-        summary: "Read the app and its MCP identity needs",
-        description:
-          "`identity: user` marks a connection that needs a token for each end user in `mcp_tokens`.",
-        responses: {
-          "200": json("The app.", {
-            type: "object",
-            properties: {
-              id: { type: "string" },
-              name: { type: "string" },
-              target: { type: "string", enum: ["assistant", "agent"] },
-              mcp: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    id: { type: "string" },
-                    name: { type: "string" },
-                    identity: {
-                      type: "string",
-                      enum: ["shared", "user", "anonymous", "refused"],
-                    },
-                  },
-                },
-              },
-            },
-          }),
-          ...common,
-        },
-      },
-    },
-    [`${base}/conversations`]: {
-      get: {
-        ...operation,
-        summary: "List the end user's conversations",
-        parameters: [endUser],
-        responses: {
-          "200": json("The 50 most recent conversations.", { type: "object" }),
-          ...common,
-        },
-      },
-      post: {
-        ...operation,
-        summary: "Start a conversation",
-        parameters: [endUser],
-        responses: {
-          "201": json("The conversation ID.", { type: "object" }),
-          "409": failure("The Assistant or Agent cannot run now."),
-          ...common,
-        },
-      },
-    },
-    [`${base}/conversations/{conversationId}`]: {
-      get: {
-        ...operation,
-        summary: "Read messages and the running turn",
-        parameters: [endUser, conversationId],
-        responses: {
-          "200": json(
-            "Messages in order. `active_turn_id` is set while a turn runs.",
-            { type: "object" },
-          ),
-          "404": failure("Not a conversation of this end user."),
-          ...common,
-        },
-      },
-      delete: {
-        ...operation,
-        summary: "Delete a conversation",
-        parameters: [endUser, conversationId],
-        responses: {
-          "204": { description: "Deleted." },
-          "404": failure("Not a conversation of this end user."),
-          "409": failure("A turn is still running."),
-          ...common,
-        },
-      },
-    },
-    [`${base}/conversations/{conversationId}/turns`]: {
-      post: {
-        ...operation,
-        summary: "Send a message",
-        description:
-          "Streams the reply. Disconnecting does not stop the turn. Repeating a request with the same idempotency key follows the same turn.",
-        parameters: [endUser, conversationId],
-        requestBody: {
-          required: true,
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                additionalProperties: false,
-                required: ["input", "idempotency_key"],
-                properties: {
-                  input: { type: "string", maxLength: 20_000 },
-                  idempotency_key: { type: "string", maxLength: 200 },
-                  mcp_tokens: {
-                    type: "object",
-                    description:
-                      "Bearer tokens of this end user, by MCP connection ID. Kept in memory for this turn only.",
-                    additionalProperties: { type: "string" },
-                  },
-                  stream: {
-                    type: "boolean",
-                    default: true,
-                    description: "False waits and returns one JSON result.",
-                  },
-                },
-              },
-            },
-          },
-        },
-        responses: {
-          "200": {
-            ...eventStream,
-            content: {
-              ...eventStream.content,
-              "application/json": {
-                schema: { $ref: "#/components/schemas/ExternalAppTurnResult" },
-              },
-            },
-          },
-          "400": failure("Invalid input, or an MCP token is missing."),
-          "402": failure("The Agent's monthly budget is used up."),
-          "404": failure("Not a conversation of this end user."),
-          "409": failure(
-            "The conversation is busy, the target cannot run, or the key was reused with another message.",
-          ),
-          ...common,
-        },
-      },
-    },
-    [`${base}/conversations/{conversationId}/turns/{turnId}/events`]: {
-      get: {
-        ...operation,
-        summary: "Reopen a turn's stream",
-        description: "Replays the turn from its start, then follows it live.",
-        parameters: [endUser, conversationId, turnId],
-        responses: {
-          "200": eventStream,
-          "404": failure("Not a turn of this conversation."),
-          ...common,
-        },
-      },
-    },
-    [`${base}/conversations/{conversationId}/turns/{turnId}/cancel`]: {
-      post: {
-        ...operation,
-        summary: "Stop a running turn",
-        parameters: [endUser, conversationId, turnId],
-        responses: {
-          "200": json("Whether a running turn was asked to stop.", {
-            type: "object",
-            properties: { cancel_requested: { type: "boolean" } },
-          }),
-          "404": failure("Not a turn of this conversation."),
-          ...common,
-        },
-      },
-    },
-  },
+  paths: Object.fromEntries(
+    Object.entries(paths).map(([path, methods]) => [
+      `${EXTERNAL_API_PATH}${path}`,
+      Object.fromEntries(
+        Object.entries(methods).map(([name, method]) => [
+          name,
+          operation(path, method),
+        ]),
+      ),
+    ]),
+  ),
 };

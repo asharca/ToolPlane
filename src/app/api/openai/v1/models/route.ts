@@ -1,16 +1,11 @@
-import { withRequestLogging } from "@/lib/observability/http";
-import { AgentApiError, errorResponse } from "@/lib/agents/public-api/errors";
-import { createAgentRequestId } from "@/lib/agents/public-api/ids";
+import { authenticateExternalApp } from "@/lib/external-apps/auth";
+import { externalPage, externalRoute } from "@/lib/external-apps/http";
+import { externalModel } from "@/lib/external-apps/protocol";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const GET = withRequestLogging("/api/openai/v1/models", async () =>
-  errorResponse(
-    new AgentApiError(
-      "runtime_unavailable",
-      "The legacy Agent execution API has been retired. Create a newly authorized Pi Agent and use its session routes.",
-      410,
-    ),
-    createAgentRequestId(),
-  ),
-);
+
+export const GET = externalRoute("/models", async (request) => {
+  await authenticateExternalApp(request);
+  return externalPage(request, [externalModel]);
+});

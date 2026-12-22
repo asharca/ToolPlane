@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   createServer,
@@ -11,22 +11,29 @@ import { networkInterfaces } from "node:os";
 import { TaskState } from "@a2a-js/sdk";
 import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { GET as APP } from "@/app/api/v1/external/route";
-import {
-  GET as LIST,
-  POST as CREATE,
-} from "@/app/api/v1/external/conversations/route";
-import {
-  DELETE as REMOVE,
-  GET as READ,
-} from "@/app/api/v1/external/conversations/[conversationId]/route";
-import { POST as TURN } from "@/app/api/v1/external/conversations/[conversationId]/turns/route";
-import { GET as EVENTS } from "@/app/api/v1/external/conversations/[conversationId]/turns/[turnId]/events/route";
-import { POST as CANCEL } from "@/app/api/v1/external/conversations/[conversationId]/turns/[turnId]/cancel/route";
+import OpenAI, { toFile } from "openai";
+import type {
+  Response as ModelResponse,
+  ResponseCreateParamsNonStreaming,
+  ResponseStreamEvent,
+} from "openai/resources/responses/responses";
+import * as conversationItems from "@/app/api/openai/v1/conversations/[conversationId]/items/route";
+import * as conversationRoute from "@/app/api/openai/v1/conversations/[conversationId]/route";
+import * as conversations from "@/app/api/openai/v1/conversations/route";
+import * as fileContent from "@/app/api/openai/v1/files/[fileId]/content/route";
+import * as fileRoute from "@/app/api/openai/v1/files/[fileId]/route";
+import * as files from "@/app/api/openai/v1/files/route";
+import * as modelRoute from "@/app/api/openai/v1/models/[model]/route";
+import * as models from "@/app/api/openai/v1/models/route";
+import * as cancelRoute from "@/app/api/openai/v1/responses/[responseId]/cancel/route";
+import * as responseRoute from "@/app/api/openai/v1/responses/[responseId]/route";
+import * as responses from "@/app/api/openai/v1/responses/route";
+import { textArtifact } from "@/lib/a2a/model";
 import { claimTask, finishTask } from "@/lib/a2a/store";
 import { getConversation, listConversations } from "@/lib/agents/queries";
 import {
   finishTaskOutput,
+  publishTaskActivity,
   publishTaskText,
   startTaskOutput,
 } from "@/lib/agents/execution/live-output";
@@ -34,7 +41,9 @@ import type * as SandboxRuntimeModule from "@/lib/agents/sandbox-runtime";
 import { createChatAssistant } from "@/lib/chat/assistants";
 import { getChatThreadForUser } from "@/lib/chat/threads";
 import { db } from "@/lib/db";
-import { sessionEndUserAuthorization } from "@/lib/external-apps/mcp-identity";
+import type * as AttachmentStorage from "@/lib/attachments/storage";
+import { sessionEndUserHeaders } from "@/lib/external-apps/mcp-identity";
+import { listWorkspaceFiles } from "@/lib/storage/workspace-files";
 import {
   createExternalApp,
   createExternalAppKey,
@@ -65,6 +74,35 @@ vi.mock("@/lib/agents/sandbox-runtime", async (original) => ({
     .mockResolvedValue({ commands: [], tools: [], skills: [], prompts: [] }),
 }));
 
+// Stored objects live in Docker volumes; their own suites cover that.
+const objects = vi.hoisted(() => new Map<string, Uint8Array>());
+vi.mock("@/lib/attachments/storage", async (original) => {
+  const real = await original<typeof AttachmentStorage>();
+  return {
+    ...real,
+    writeWorkspaceAttachment: async (
+      input: Parameters<typeof real.writeWorkspaceAttachment>[0],
+    ) => {
+      const bytes = new Uint8Array(
+        await new Response(input.body).arrayBuffer(),
+      );
+      objects.set(
+        real.attachmentObjectPath(input.objectId ?? "", input.filename),
+        bytes,
+      );
+      return {
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    },
+    readWorkspaceAttachment: (_workspace: string, path: string) =>
+      new Blob([new Uint8Array(objects.get(path) ?? [])]).stream(),
+    deleteWorkspaceAttachmentFile: async (_workspace: string, path: string) => {
+      objects.delete(path);
+    },
+  };
+});
+
 const stamp = randomUUID().slice(0, 8);
 const WORKSPACE_TOKEN = `workspace-${randomUUID()}`;
 let ownerId = "";
@@ -76,7 +114,9 @@ let mcpId = "";
 let held: Array<() => void> = [];
 let heldCalls = 0;
 /** What the remote MCP server saw on each tool call. */
-let seen: Array<{ authorization?: string; workspaceHeader?: string }> = [];
+let seen: Array<{ authorization?: string; apiKey?: string }> = [];
+/** The last user message each model call received. */
+const prompts: string[] = [];
 
 async function readJson(req: IncomingMessage) {
   const body: Buffer[] = [];
@@ -112,7 +152,13 @@ async function serveMcp(req: IncomingMessage, res: ServerResponse) {
         : message.method === "tools/call"
           ? { content: [{ type: "text", text: "account checked" }] }
           : {};
-  if (message.method === "tools/call") seen.push({ authorization });
+  if (message.method === "tools/call")
+    seen.push({
+      authorization,
+      ...(req.headers["x-api-key"]
+        ? { apiKey: String(req.headers["x-api-key"]) }
+        : {}),
+    });
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
 }
@@ -126,6 +172,7 @@ async function serveModel(req: IncomingMessage, res: ServerResponse) {
     );
   const last = body.messages.at(-1);
   const prompt = JSON.stringify(last.content);
+  prompts.push(prompt);
   if (last.role !== "tool" && prompt.includes("use the tool")) {
     chunk({
       role: "assistant",
@@ -175,94 +222,105 @@ async function app(
   return { id, key };
 }
 
-function request(
-  key: string,
-  user: string | null,
-  body?: unknown,
-  headers: Record<string, string> = {},
-) {
-  return new Request("http://localhost/api/v1/external", {
-    ...(body === undefined
-      ? {}
-      : { method: "POST", body: JSON.stringify(body) }),
-    headers: {
-      authorization: `Bearer ${key}`,
-      "content-type": "application/json",
-      ...(user ? { "x-toolplane-end-user": user } : {}),
+type Handler = (request: Request, context: never) => Promise<Response>;
+const routes: Array<[RegExp, Record<string, unknown>, string?]> = [
+  [/^\/models$/, models],
+  [/^\/models\/([^/]+)$/, modelRoute, "model"],
+  [/^\/conversations$/, conversations],
+  [/^\/conversations\/([^/]+)$/, conversationRoute, "conversationId"],
+  [/^\/conversations\/([^/]+)\/items$/, conversationItems, "conversationId"],
+  [/^\/responses$/, responses],
+  [/^\/responses\/([^/]+)$/, responseRoute, "responseId"],
+  [/^\/responses\/([^/]+)\/cancel$/, cancelRoute, "responseId"],
+  [/^\/files$/, files],
+  [/^\/files\/([^/]+)$/, fileRoute, "fileId"],
+  [/^\/files\/([^/]+)\/content$/, fileContent, "fileId"],
+];
+
+/** The official SDK, talking to the real route handlers. */
+function sdk(key: string, user?: string, headers: Record<string, string> = {}) {
+  return new OpenAI({
+    apiKey: key,
+    baseURL: "http://localhost/api/openai/v1",
+    maxRetries: 0,
+    defaultHeaders: {
+      ...(user ? { "X-ToolPlane-End-User": user } : {}),
       ...headers,
+    },
+    fetch: async (url, init) => {
+      const request = new Request(url as string, init);
+      const path = new URL(request.url).pathname.slice("/api/openai/v1".length);
+      for (const [pattern, module, param] of routes) {
+        const match = pattern.exec(path);
+        const handler = module[request.method] as Handler | undefined;
+        if (match && handler)
+          return handler(request, {
+            params: Promise.resolve(param ? { [param]: match[1] } : {}),
+          } as never);
+      }
+      return new Response(null, { status: 404 });
     },
   });
 }
-const conversationParams = (conversationId: string) => ({
-  params: Promise.resolve({ conversationId }),
-});
-const turnParams = (conversationId: string, turnId: string) => ({
-  params: Promise.resolve({ conversationId, turnId }),
-});
 
-async function conversation(key: string, user: string): Promise<string> {
-  const response = await CREATE(request(key, user, {}), undefined);
-  expect(response.status).toBe(201);
-  return (await response.json()).id;
-}
-
-function turn(
-  key: string,
+const asUser = (user: string) => [
+  {
+    type: "mcp" as const,
+    server_label: mcpId,
+    authorization: `token-of-${user}`,
+  },
+];
+const ask = (
   user: string,
-  conversationId: string,
-  input: string,
-  options: Record<string, unknown> = {},
-) {
-  return TURN(
-    request(key, user, {
-      input,
-      idempotency_key: randomUUID(),
-      mcp_tokens: { [mcpId]: `token-of-${user}` },
-      ...options,
-    }),
-    conversationParams(conversationId),
-  );
-}
+  input: ResponseCreateParamsNonStreaming["input"],
+  options: Partial<ResponseCreateParamsNonStreaming> = {},
+) => ({ model: "default", input, tools: asUser(user), ...options });
 
-type Frame = { event: string; data: Record<string, unknown> };
-async function* frames(response: Response): AsyncGenerator<Frame> {
-  if (!response.body) throw new Error("Missing event stream");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+async function code(
+  call: Promise<unknown> | (() => Promise<unknown>),
+): Promise<unknown> {
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      buffer += decoder.decode(value, { stream: true });
-      let end = buffer.indexOf("\n\n");
-      while (end >= 0) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const event = /^event: (.*)$/m.exec(block)?.[1];
-        const data = /^data: (.*)$/m.exec(block)?.[1];
-        if (event && data) yield { event, data: JSON.parse(data) };
-        end = buffer.indexOf("\n\n");
-      }
-    }
-  } finally {
-    await reader.cancel();
+    await (typeof call === "function" ? call() : call);
+  } catch (error) {
+    if (error instanceof OpenAI.APIError) return error.code;
+    throw error;
   }
+  return "no error";
 }
-async function collect(response: Response): Promise<Frame[]> {
-  const all: Frame[] = [];
-  for await (const frame of frames(response)) all.push(frame);
+async function collect(stream: AsyncIterable<ResponseStreamEvent>) {
+  const all: ResponseStreamEvent[] = [];
+  for await (const event of stream) all.push(event);
   return all;
 }
-/** Applies text events the way a client is documented to. */
-function assembled(all: Frame[]): string {
-  let text = "";
-  for (const { event, data } of all)
-    if (event === "text")
-      text = text.slice(0, data.offset as number) + (data.text as string);
-  return text;
+/** Every event is numbered by position and the last one is final. */
+function finalResponse(events: ResponseStreamEvent[], first = 0) {
+  expect(events.map((event) => event.sequence_number)).toEqual(
+    events.map((_, index) => first + index),
+  );
+  const last = events.at(-1);
+  if (
+    last?.type !== "response.completed" &&
+    last?.type !== "response.failed" &&
+    last?.type !== "response.incomplete"
+  )
+    throw new Error(`Unexpected last event ${last?.type}`);
+  return last.response;
 }
-const code = async (response: Response) => (await response.json()).error.code;
+const deltas = (events: ResponseStreamEvent[]) =>
+  events
+    .map((event) =>
+      event.type === "response.output_text.delta" ? event.delta : "",
+    )
+    .join("");
+function responseId(event: ResponseStreamEvent | undefined): string {
+  if (event?.type !== "response.created") throw new Error("Not created");
+  return event.response.id;
+}
+const bindingId = (conversation: string) => conversation.slice("conv_".length);
+const conversationOf = (response: ModelResponse) => {
+  if (!response.conversation) throw new Error("Missing conversation");
+  return response.conversation.id;
+};
 
 beforeAll(async () => {
   // Loopback is never a valid remote MCP target; this host's own address is,
@@ -370,6 +428,9 @@ beforeAll(async () => {
     })
   ).id;
   await publishFixtureAgentRevision(workspaceId, agentId);
+  await db.agentServer.create({
+    data: { agentId, deploymentId: mcpId, allowedToolNames: ["whoami"] },
+  });
 });
 
 afterAll(async () => {
@@ -379,6 +440,7 @@ afterAll(async () => {
     await db.externalAppConversation.deleteMany({
       where: { app: { workspaceId } },
     });
+    await db.externalAppFile.deleteMany({ where: { app: { workspaceId } } });
     await db.a2AContext.deleteMany({ where: { workspaceId } });
     await db.conversation.deleteMany({ where: { agent: { workspaceId } } });
     await db.workspace.delete({ where: { id: workspaceId } });
@@ -392,32 +454,27 @@ afterAll(async () => {
 describe.sequential("external apps", () => {
   it("accepts only live server keys and never stores them", async () => {
     const { id, key } = await app({ kind: "assistant", id: assistantId });
-    const info = await APP(request(key, null), undefined);
-    expect(await info.json()).toEqual({
-      id,
-      name: "Reader",
-      target: "assistant",
-      mcp: [{ id: mcpId, name: "Library", identity: "user" }],
-    });
+    const client = sdk(key, "alice");
+    expect((await client.models.list()).data).toMatchObject([
+      { id: "default", object: "model" },
+    ]);
     const stored = await db.externalAppKey.findFirstOrThrow({
       where: { appId: id },
     });
     expect(JSON.stringify(stored)).not.toContain(key);
 
-    const browser = request(key, null, undefined, {
-      origin: "http://localhost",
-    });
-    expect((await APP(browser, undefined)).status).toBe(401);
-    expect((await LIST(request(key, null), undefined)).status).toBe(400);
+    const browser = sdk(key, "alice", { origin: "http://localhost" });
+    expect(await code(browser.models.list())).toBe("invalid_api_key");
+    expect(await code(sdk(key).conversations.create())).toBe(
+      "end_user_required",
+    );
 
     const scope = await manageScope();
     await setExternalAppActive(scope, id, false);
-    expect(await code(await APP(request(key, null), undefined))).toBe(
-      "app_disabled",
-    );
+    expect(await code(client.models.list())).toBe("app_disabled");
     await setExternalAppActive(scope, id, true);
     await revokeExternalAppKey(scope, id, stored.id);
-    expect((await APP(request(key, null), undefined)).status).toBe(401);
+    expect(await code(client.models.list())).toBe("invalid_api_key");
   });
 
   it("refuses a target from another workspace", async () => {
@@ -452,53 +509,93 @@ describe.sequential("external apps", () => {
       where: { id },
       data: { actorId: outsiderId },
     });
-    expect(await code(await APP(request(key, null), undefined))).toBe(
-      "app_disabled",
-    );
+    expect(await code(sdk(key, "alice").models.list())).toBe("app_disabled");
   });
 
   it("isolates end users, apps and the console from each other", async () => {
     const first = await app({ kind: "assistant", id: assistantId });
     const second = await app({ kind: "assistant", id: assistantId });
-    const id = await conversation(first.key, "alice");
-    const done = await turn(first.key, "alice", id, "hello", { stream: false });
-    expect(await done.json()).toMatchObject({
-      status: "completed",
-      text: "First half. Second half.",
+    const alice = sdk(first.key, "alice");
+    const { id } = await alice.conversations.create({
+      metadata: { topic: "books" },
     });
-    for (const [key, user] of [
-      [first.key, "bob"],
-      [second.key, "alice"],
-    ] as const) {
-      expect(
-        (await READ(request(key, user), conversationParams(id))).status,
-      ).toBe(404);
-      expect((await turn(key, user, id, "hello")).status).toBe(404);
-      expect(
-        (await REMOVE(request(key, user), conversationParams(id))).status,
-      ).toBe(404);
-      expect(
-        (await (await LIST(request(key, user), undefined)).json())
-          .conversations,
-      ).toEqual([]);
-    }
-    const read = await READ(
-      request(first.key, "alice"),
-      conversationParams(id),
+    const reply = await alice.responses.create(
+      ask("alice", "hello", { conversation: id }),
     );
-    expect((await read.json()).messages).toMatchObject([
-      { role: "user", text: "hello" },
-      { role: "assistant", text: "First half. Second half." },
+    expect(reply).toMatchObject({
+      status: "completed",
+      output_text: "First half. Second half.",
+      conversation: { id },
+    });
+    const upload = await alice.files.create({
+      file: await toFile(Buffer.from("secret"), "note.txt"),
+      purpose: "user_data",
+    });
+    for (const other of [sdk(first.key, "bob"), sdk(second.key, "alice")]) {
+      for (const call of [
+        () => other.conversations.retrieve(id),
+        () => other.conversations.items.list(id),
+        () => other.conversations.delete(id),
+        () => other.responses.create(ask("bob", "hello", { conversation: id })),
+      ])
+        expect(await code(call)).toBe("conversation_not_found");
+      for (const call of [
+        () => other.responses.retrieve(reply.id),
+        () => other.responses.cancel(reply.id),
+        () =>
+          other.responses.create(
+            ask("bob", "hello", { previous_response_id: reply.id }),
+          ),
+        () =>
+          other.responses.create(
+            ask("bob", [
+              { type: "item_reference", id: reply.output[0].id ?? "" },
+              { role: "user", content: "hello" },
+            ]),
+          ),
+      ])
+        expect(await code(call)).toBe("response_not_found");
+      for (const call of [
+        () => other.files.retrieve(upload.id),
+        () => other.files.content(upload.id),
+        () => other.files.delete(upload.id),
+        () =>
+          other.responses.create(
+            ask("bob", [
+              {
+                role: "user",
+                content: [{ type: "input_file", file_id: upload.id }],
+              },
+            ]),
+          ),
+      ])
+        expect(await code(call)).toBe("file_not_found");
+      expect((await other.files.list()).data).toEqual([]);
+    }
+    const items = await collectItems(alice, id);
+    expect(items).toMatchObject([
+      { role: "user", content: [{ type: "input_text", text: "hello" }] },
+      {
+        role: "assistant",
+        content: [{ type: "output_text", text: "First half. Second half." }],
+      },
     ]);
+    expect((await alice.conversations.retrieve(id)).metadata).toEqual({
+      topic: "books",
+    });
     const { chatThreadId, subjectHash } =
-      await db.externalAppConversation.findUniqueOrThrow({ where: { id } });
+      await db.externalAppConversation.findUniqueOrThrow({
+        where: { id: bindingId(id) },
+      });
     expect(subjectHash).not.toContain("alice");
     expect(await getChatThreadForUser(ownerId, chatThreadId ?? "")).toBeNull();
 
-    expect(
-      (await REMOVE(request(first.key, "alice"), conversationParams(id)))
-        .status,
-    ).toBe(204);
+    expect(await alice.conversations.delete(id)).toMatchObject({
+      deleted: true,
+    });
+    expect(await code(alice.responses.retrieve(reply.id))).toBe(
+      "response_not_found",
+    );
     expect(
       await db.chatThread.count({ where: { id: chatThreadId ?? "" } }),
     ).toBe(0);
@@ -509,38 +606,92 @@ describe.sequential("external apps", () => {
       kind: "assistant",
       id: assistantId,
     });
-    const alice = await conversation(key, "alice");
-    const bob = await conversation(key, "bob");
-    const missing = await turn(key, "alice", alice, "use the tool", {
-      mcp_tokens: {},
-    });
-    expect(missing.status).toBe(400);
-    expect((await missing.json()).error).toMatchObject({
+    const alice = sdk(key, "alice");
+    const refused = await alice.responses
+      .create(ask("alice", "use the tool", { tools: [] }))
+      .catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      status: 400,
       code: "mcp_token_required",
-      mcp: [{ id: mcpId, name: "Library" }],
+      error: { mcp: [{ id: mcpId, name: "Library" }] },
     });
+    // A caller can only sign in to the app's own connections, not add one.
+    expect(
+      await code(
+        alice.responses.create(
+          ask("alice", "hello", {
+            tools: [
+              {
+                type: "mcp",
+                server_label: "other",
+                server_url: "https://example.com/mcp",
+              },
+            ],
+          }),
+        ),
+      ),
+    ).toBe("mcp_server_not_found");
+    expect(
+      await code(
+        alice.responses.create(
+          ask("alice", "hello", {
+            tools: [
+              { ...asUser("alice")[0], server_url: "https://example.com/mcp" },
+            ],
+          }),
+        ),
+      ),
+    ).toBe("mcp_server_not_found");
+    expect(await db.externalAppConversation.count({ where: { appId } })).toBe(
+      0,
+    );
 
     seen = [];
     const replies = await Promise.all([
-      turn(key, "alice", alice, "use the tool").then(collect),
-      turn(key, "bob", bob, "use the tool").then(collect),
+      alice.responses
+        .create({ ...ask("alice", "use the tool"), stream: true })
+        .then(collect),
+      sdk(key, "bob")
+        .responses.create({
+          ...ask("bob", "use the tool", {
+            tools: [
+              {
+                type: "mcp",
+                server_label: mcpId,
+                headers: { "X-Api-Key": "key-of-bob" },
+              },
+            ],
+          }),
+          stream: true,
+        })
+        .then(collect),
     ]);
-    expect(seen.map((call) => call.authorization).sort()).toEqual([
-      "Bearer token-of-alice",
-      "Bearer token-of-bob",
+    expect(
+      seen.toSorted((a, b) => (a.apiKey ?? "").localeCompare(b.apiKey ?? "")),
+    ).toEqual([
+      { authorization: "Bearer token-of-alice" },
+      { apiKey: "key-of-bob" },
     ]);
-    for (const reply of replies) {
-      expect(reply.filter((frame) => frame.event === "tool")).toMatchObject([
-        { data: { name: "whoami", status: "running" } },
-        { data: { name: "whoami", status: "completed" } },
-      ]);
-      expect(reply.at(-1)).toMatchObject({
-        event: "completed",
-        data: { status: "completed" },
+    for (const events of replies) {
+      const response = finalResponse(events);
+      expect(response).toMatchObject({
+        status: "completed",
+        output: [
+          {
+            type: "mcp_call",
+            name: "whoami",
+            server_label: mcpId,
+            status: "completed",
+          },
+          { type: "message", status: "completed" },
+        ],
       });
       // Tool output stays with the tool's owner.
-      expect(JSON.stringify(reply)).not.toContain("account checked");
+      expect(JSON.stringify(events)).not.toContain("account checked");
     }
+    // What storage keeps gives the same response as the live run did.
+    const live = finalResponse(replies[0]);
+    expect(await alice.responses.retrieve(live.id)).toMatchObject(live);
 
     seen = [];
     await updateExternalApp(await manageScope(), appId, {
@@ -550,7 +701,7 @@ describe.sequential("external apps", () => {
       dailyTurnLimit: 1_000,
       maxConcurrent: 5,
     });
-    await collect(await turn(key, "alice", alice, "use the tool"));
+    await alice.responses.create(ask("alice", "use the tool"));
     expect(seen).toMatchObject([
       { authorization: `Bearer ${WORKSPACE_TOKEN}` },
     ]);
@@ -558,68 +709,245 @@ describe.sequential("external apps", () => {
       where: { id: appId },
     });
     expect(sharedMcpIds).toEqual([mcpId]);
-    const persisted = JSON.stringify(
+    const persisted = JSON.stringify([
       await db.chatThread.findMany({
         where: { workspaceId },
         include: { messages: true, turns: true },
       }),
-    );
+      await db.externalAppResponse.findMany({ where: { appId } }),
+    ]);
     expect(persisted).not.toContain("token-of-alice");
+    expect(persisted).not.toContain("key-of-bob");
   });
 
-  it("keeps a turn running after a disconnect, replays it and cancels it", async () => {
+  it("refuses what it cannot honor instead of ignoring it", async () => {
+    const { key } = await app({ kind: "assistant", id: assistantId });
+    const client = sdk(key, "alice");
+    for (const [options, expected] of [
+      [{ instructions: "Be brief" }, "unsupported_parameter"],
+      [{ temperature: 0 }, "unsupported_parameter"],
+      [{ store: false }, "unsupported_parameter"],
+      [{ model: "gpt-5" }, "model_not_found"],
+    ] as const)
+      expect(
+        await code(client.responses.create(ask("alice", "hello", options))),
+      ).toBe(expected);
+    expect(
+      await code(
+        client.responses.create(
+          ask("alice", [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "input_image",
+                  detail: "auto",
+                  image_url: "http://127.0.0.1/a.png",
+                },
+              ],
+            },
+          ]),
+        ),
+      ),
+    ).toBe("unsupported_parameter");
+  });
+
+  it("continues from the latest response and accepts a client's own history", async () => {
+    const { key } = await app({ kind: "assistant", id: assistantId });
+    const client = sdk(key, "alice");
+    const first = await client.responses.create(ask("alice", "one"));
+    const second = await client.responses.create(
+      ask("alice", "two", { previous_response_id: first.id }),
+    );
+    expect(second).toMatchObject({
+      conversation: first.conversation,
+      previous_response_id: first.id,
+    });
+    expect(
+      await code(
+        client.responses.create(
+          ask("alice", "again", { previous_response_id: first.id }),
+        ),
+      ),
+    ).toBe("previous_response_not_latest");
+
+    const own = await client.responses.create(
+      ask("alice", [
+        { role: "user", content: "my earlier question" },
+        { type: "item_reference", id: first.output[0].id ?? "" },
+        { role: "user", content: "and now?" },
+      ]),
+    );
+    expect(conversationOf(own)).not.toBe(conversationOf(first));
+    expect(prompts.at(-1)).toContain("User: my earlier question");
+    expect(prompts.at(-1)).toContain("Assistant: First half. Second half.");
+    expect(prompts.at(-1)).toContain("and now?");
+  });
+
+  it("gives the Assistant uploaded and inline files, kept apart from the console", async () => {
+    const { id: appId, key } = await app({
+      kind: "assistant",
+      id: assistantId,
+    });
+    const client = sdk(key, "alice");
+    const stored = objects.size;
+    const upload = await client.files.create({
+      file: await toFile(Buffer.from("uploaded words"), "notes.md"),
+      purpose: "user_data",
+    });
+    expect(upload).toMatchObject({ filename: "notes.md", bytes: 14 });
+    const withFiles = (user: string) =>
+      ask(user, [
+        {
+          role: "user" as const,
+          content: [
+            { type: "input_text" as const, text: "read these" },
+            { type: "input_file" as const, file_id: upload.id },
+            {
+              type: "input_file" as const,
+              filename: "inline.txt",
+              file_data: `data:text/plain;base64,${Buffer.from("inline words").toString("base64")}`,
+            },
+          ],
+        },
+      ]);
+    const reply = await client.responses.create(withFiles("alice"));
+    expect(reply.status).toBe("completed");
+    expect(prompts.at(-1)).toContain("uploaded words");
+    expect(prompts.at(-1)).toContain("inline words");
+    // Conversations keep their own copy of an upload.
+    await client.files.delete(upload.id);
+    const [question] = await collectItems(client, conversationOf(reply));
+    if (question.type !== "message") throw new Error("Not a message");
+    const copy = question.content.find((part) => part.type === "input_file");
+    expect(await (await client.files.content(copy?.file_id ?? "")).text()).toBe(
+      "uploaded words",
+    );
+    expect(await code(client.files.delete(copy?.file_id ?? ""))).toBe(
+      "file_in_use",
+    );
+    expect(
+      await code(
+        client.responses.create(
+          ask("alice", [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "input_file",
+                  filename: "book.pdf",
+                  file_data: `data:application/pdf;base64,${Buffer.from("%PDF").toString("base64")}`,
+                },
+              ],
+            },
+          ]),
+        ),
+      ),
+    ).toBe("unsupported_file_type");
+    expect(await db.externalAppConversation.count({ where: { appId } })).toBe(
+      1,
+    );
+
+    await client.files.create({
+      file: await toFile(Buffer.from("left behind"), "left.txt"),
+      purpose: "user_data",
+    });
+    const listed = await listWorkspaceFiles(await manageScope(), {
+      kind: "all",
+      sort: "createdAt",
+      limit: 100,
+      cursor: null,
+    });
+    expect(listed?.files).toEqual([]);
+    expect(await deleteExternalApp(await manageScope(), appId)).toBe(true);
+    expect(objects.size).toBe(stored);
+  });
+
+  it("resumes, repeats and cancels a background response", async () => {
     const { key } = await app(
       { kind: "assistant", id: assistantId },
       { maxConcurrent: 1 },
     );
-    const id = await conversation(key, "alice");
-    const body = { idempotency_key: randomUUID() };
-    const dropped = frames(await turn(key, "alice", id, "hold on", body));
-    const started = (await dropped.next()).value as Frame;
-    const turnId = started.data.turn_id as string;
-    await dropped.next();
-    await dropped.return(undefined);
+    const client = sdk(key, "alice");
+    const { id: conversation } = await client.conversations.create();
+    const headers = { "Idempotency-Key": randomUUID() };
+    const body = ask("alice", "hold on", { conversation, background: true });
+    const dropped = await client.responses.create(
+      { ...body, stream: true },
+      { headers },
+    );
+    const begun: ResponseStreamEvent[] = [];
+    for await (const event of dropped) {
+      begun.push(event);
+      if (event.type === "response.output_text.delta") break;
+    }
+    const id = responseId(begun[0]);
 
-    // The same request resubscribes; another one waits for the running turn.
-    const retried = frames(await turn(key, "alice", id, "hold on", body));
-    expect(((await retried.next()).value as Frame).data.turn_id).toBe(turnId);
-    await retried.return(undefined);
-    expect(await code(await turn(key, "alice", id, "hold on"))).toBe(
-      "conversation_busy",
-    );
-    const second = await conversation(key, "bob");
-    expect(await code(await turn(key, "bob", second, "hello"))).toBe(
-      "concurrency_limited",
-    );
+    // Repeating the request finds the same response; another one has to wait.
+    const repeated = await client.responses.create(body, { headers });
+    expect(repeated).toMatchObject({ id, status: "in_progress" });
+    expect(
+      await code(
+        client.responses.create(ask("alice", "other", { conversation })),
+      ),
+    ).toBe("conversation_busy");
+    expect(
+      await code(sdk(key, "bob").responses.create(ask("bob", "hello"))),
+    ).toBe("concurrency_limited");
+    expect(
+      await code(
+        client.responses.create({ ...body, input: "different" }, { headers }),
+      ),
+    ).toBe("idempotency_conflict");
     expect(heldCalls).toBe(1);
 
-    const resumed = await EVENTS(request(key, "alice"), turnParams(id, turnId));
-    expect(
-      (await EVENTS(request(key, "bob"), turnParams(second, turnId))).status,
-    ).toBe(404);
+    const resumed = await client.responses.retrieve(id, {
+      stream: true,
+      starting_after: begun.length - 1,
+    });
     for (const release of held) release();
     held = [];
-    const replay = await collect(resumed);
-    expect(assembled(replay)).toBe("First half. Second half.");
-    expect(replay.at(-1)?.data).toMatchObject({ status: "completed" });
-    expect(await code(await turn(key, "alice", id, "different", body))).toBe(
-      "idempotency_conflict",
-    );
-
-    const running = frames(await turn(key, "alice", id, "hold again"));
-    const next = (await running.next()).value as Frame;
-    await running.next();
-    const cancelled = await CANCEL(
-      request(key, "alice", {}),
-      turnParams(id, next.data.turn_id as string),
-    );
-    expect(await cancelled.json()).toEqual({ cancel_requested: true });
-    let last: Frame | undefined;
-    for await (const frame of running) last = frame;
-    expect(last).toMatchObject({
-      event: "completed",
-      data: { status: "cancelled" },
+    const rest = await collect(resumed);
+    expect(finalResponse(rest, begun.length)).toMatchObject({
+      id,
+      status: "completed",
     });
+    expect(deltas([...begun, ...rest])).toBe("First half. Second half.");
+    // The SDK's own accumulator agrees with the numbering and item order.
+    const replayed = await client.responses
+      .stream({ response_id: id })
+      .finalResponse();
+    expect(replayed.output_text).toBe("First half. Second half.");
+
+    const running = await client.responses.create(
+      ask("alice", "hold again", { conversation, background: true }),
+    );
+    expect(running.status).toBe("in_progress");
+    await client.responses.cancel(running.id);
+    const cancelled = finalResponse(
+      await collect(
+        await client.responses.retrieve(running.id, { stream: true }),
+      ),
+    );
+    expect(cancelled.status).toBe("cancelled");
+  });
+
+  it("stops a foreground response when its client goes away", async () => {
+    const { key } = await app({ kind: "assistant", id: assistantId });
+    const client = sdk(key, "alice");
+    const stream = await client.responses.create({
+      ...ask("alice", "hold on"),
+      stream: true,
+    });
+    let id = "";
+    for await (const event of stream) {
+      if (event.type === "response.created") id = event.response.id;
+      if (event.type === "response.output_text.delta") break;
+    }
+    const events = await collect(
+      await client.responses.retrieve(id, { stream: true }),
+    );
+    expect(finalResponse(events).status).toBe("cancelled");
   });
 
   it("stops running turns when disabled and deletes conversations with the app", async () => {
@@ -627,51 +955,105 @@ describe.sequential("external apps", () => {
       kind: "assistant",
       id: assistantId,
     });
-    const id = await conversation(key, "alice");
-    const running = frames(await turn(key, "alice", id, "hold on"));
-    const { turn_id: turnId } = ((await running.next()).value as Frame).data;
-    await running.next();
+    const response = await sdk(key, "alice").responses.create(
+      ask("alice", "hold on", { background: true }),
+    );
+    const stored = await db.externalAppResponse.findUniqueOrThrow({
+      where: { id: response.id.slice("resp_".length) },
+      include: { conversation: true },
+    });
     const scope = await manageScope();
     await setExternalAppActive(scope, appId, false);
-    for await (const _frame of running);
-    expect(
-      await db.chatTurn.findUniqueOrThrow({
-        where: { id: turnId as string },
-        select: { status: true },
-      }),
-    ).toEqual({ status: "cancelled" });
-    const { chatThreadId } = await db.externalAppConversation.findUniqueOrThrow(
-      { where: { id } },
+    await vi.waitFor(async () =>
+      expect(
+        await db.chatTurn.findUniqueOrThrow({
+          where: { id: stored.turnId ?? "" },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "cancelled" }),
     );
     expect(await deleteExternalApp(scope, appId)).toBe(true);
     expect(
-      await db.chatThread.count({ where: { id: chatThreadId ?? "" } }),
+      await db.chatThread.count({
+        where: { id: stored.conversation.chatThreadId ?? "" },
+      }),
     ).toBe(0);
   });
 
-  it("runs an Agent turn for one end user with the same contract", async () => {
+  it("runs an Agent turn with files in and out through the same contract", async () => {
     const { id: appId, key } = await app({ kind: "agent", id: agentId });
-    const id = await conversation(key, "alice");
+    const client = sdk(key, "alice");
+    const { id: conversation } = await client.conversations.create();
     const { conversationId } =
-      await db.externalAppConversation.findUniqueOrThrow({ where: { id } });
+      await db.externalAppConversation.findUniqueOrThrow({
+        where: { id: bindingId(conversation) },
+      });
     if (!conversationId) throw new Error("Missing Agent conversation");
     expect(await getConversation(workspaceId, conversationId)).toBeNull();
     expect(
       (await listConversations(workspaceId, [agentId])).map((row) => row.id),
     ).not.toContain(conversationId);
 
-    const body = { idempotency_key: randomUUID() };
-    const stream = frames(await turn(key, "alice", id, "research", body));
-    const taskId = ((await stream.next()).value as Frame).data
-      .turn_id as string;
-    const task = await claimTask(taskId);
-    if (!task?.leaseToken) throw new Error("Missing task lease");
-    startTaskOutput(taskId, {});
-    publishTaskText(taskId, "Partial answer");
-    expect((await stream.next()).value).toEqual({
-      event: "text",
-      data: { offset: 0, text: "Partial answer" },
+    const stream = await client.responses.create({
+      ...ask(
+        "alice",
+        [
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "research" },
+              {
+                type: "input_file",
+                filename: "book.pdf",
+                file_data: Buffer.from("%PDF").toString("base64"),
+              },
+            ],
+          },
+        ],
+        { conversation, background: true },
+      ),
+      stream: true,
     });
+    const events: ResponseStreamEvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream) events.push(event);
+    })();
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+    const { turnId } = await db.externalAppResponse.findUniqueOrThrow({
+      where: { id: responseId(events[0]).slice("resp_".length) },
+    });
+    if (!turnId) throw new Error("Missing task");
+    const task = await claimTask(turnId);
+    if (!task?.leaseToken) throw new Error("Missing task lease");
+    // The Agent is told where its file is; the user sees only their own text.
+    expect(JSON.stringify(task.request)).toMatch(
+      /Attached file: book\.pdf at \/workspace\/[^"]*\/book\.pdf/,
+    );
+    expect(await collectItems(client, conversation)).toMatchObject([
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: "research" },
+          { type: "input_file", filename: "book.pdf" },
+        ],
+      },
+    ]);
+    startTaskOutput(turnId, {});
+    const call = { type: "tool", toolCallId: "call-1" } as const;
+    publishTaskActivity(turnId, {
+      ...call,
+      status: "running",
+      toolName: "mcp__s1_t1__whoami",
+      deploymentId: mcpId,
+    });
+    publishTaskActivity(turnId, {
+      ...call,
+      status: "completed",
+      deploymentId: mcpId,
+      originalToolName: "who-am-i",
+    });
+    publishTaskText(turnId, "Partial answer");
+    await vi.waitFor(() => expect(deltas(events)).toBe("Partial answer"));
 
     const deployment = await db.deployment.findUniqueOrThrow({
       where: { id: mcpId },
@@ -682,51 +1064,116 @@ describe.sequential("external apps", () => {
       agentRevisionId: "",
       conversationId,
     };
-    expect(await sessionEndUserAuthorization(session, deployment)).toBe(
-      "Bearer token-of-alice",
-    );
+    expect(await sessionEndUserHeaders(session, deployment)).toEqual({
+      authorization: "Bearer token-of-alice",
+    });
     await expect(
-      sessionEndUserAuthorization(session, {
+      sessionEndUserHeaders(session, {
         id: "local-tool",
         source: "npm",
         installCfg: {},
       }),
     ).rejects.toThrow("MCP_SESSION_FORBIDDEN");
-    expect(await code(await turn(key, "alice", id, "another"))).toBe(
-      "conversation_busy",
+    expect(
+      await code(
+        client.responses.create(ask("alice", "more", { conversation })),
+      ),
+    ).toBe("conversation_busy");
+
+    const report = new TextEncoder().encode("the report");
+    const storagePath = `objects/${randomUUID()}/report.txt`;
+    objects.set(storagePath, report);
+    const file = await db.a2ATaskFile.create({
+      data: {
+        taskId: turnId,
+        workspaceId,
+        sourceKey: "report",
+        filename: "report.txt",
+        mimeType: "text/plain",
+        status: "ready",
+        storagePath,
+        size: report.length,
+        sha256: createHash("sha256").update(report).digest("hex"),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const artifact = textArtifact("Partial answer, now complete");
+    artifact.parts[0].metadata = { toolplaneFileId: file.id };
+    await finishTask(
+      turnId,
+      task.leaseToken,
+      TaskState.TASK_STATE_COMPLETED,
+      undefined,
+      artifact,
+    );
+    finishTaskOutput(turnId, "completed");
+    await reading;
+    const done = finalResponse(events);
+    expect(deltas(events)).toBe("Partial answer, now complete");
+    const [toolCall, message] = done.output;
+    expect(toolCall).toMatchObject({
+      type: "mcp_call",
+      name: "who-am-i",
+      server_label: mcpId,
+      status: "completed",
+    });
+    if (message.type !== "message" || message.content[0].type !== "output_text")
+      throw new Error("Missing reply");
+    const [annotation] = message.content[0].annotations;
+    if (annotation.type !== "file_path") throw new Error("Missing file");
+    expect(await client.files.retrieve(annotation.file_id)).toMatchObject({
+      filename: "report.txt",
+      purpose: "assistants_output",
+    });
+    expect(await (await client.files.content(annotation.file_id)).text()).toBe(
+      "the report",
+    );
+    expect(await code(sdk(key, "bob").files.content(annotation.file_id))).toBe(
+      "file_not_found",
+    );
+    // The user's credentials are gone with the turn.
+    await expect(sessionEndUserHeaders(session, deployment)).rejects.toThrow(
+      "MCP_CREDENTIAL_REQUIRED",
     );
 
+    // A failure has a fixed code, and a queued task stops with its app.
+    const failing = await client.responses.create(
+      ask("alice", "fail", { conversation, background: true }),
+    );
+    const failingTask = await db.externalAppResponse.findUniqueOrThrow({
+      where: { id: failing.id.slice("resp_".length) },
+    });
+    const lease = await claimTask(failingTask.turnId ?? "");
     await finishTask(
-      taskId,
-      task.leaseToken,
+      failingTask.turnId ?? "",
+      lease?.leaseToken ?? "",
       TaskState.TASK_STATE_FAILED,
       "PI_SDK_MODEL_FAILED",
     );
-    finishTaskOutput(taskId, "failed");
-    let last: Frame | undefined;
-    for await (const frame of stream) last = frame;
-    expect(last).toMatchObject({
-      event: "completed",
-      data: { status: "failed", error: { code: "PI_SDK_MODEL_FAILED" } },
+    expect(await client.responses.retrieve(failing.id)).toMatchObject({
+      status: "failed",
+      error: { code: "PI_SDK_MODEL_FAILED" },
     });
-    // The user's token is gone with the turn.
-    await expect(
-      sessionEndUserAuthorization(session, deployment),
-    ).rejects.toThrow("MCP_CREDENTIAL_REQUIRED");
-    const replay = await collect(
-      await EVENTS(request(key, "alice"), turnParams(id, taskId)),
+    const queued = await client.responses.create(
+      ask("alice", "later", { conversation, background: true }),
     );
-    expect(replay.at(-1)?.data).toMatchObject({ status: "failed" });
-
-    // A task admitted for the app must not start once the app is disabled.
-    const queued = frames(await turn(key, "alice", id, "later"));
-    const queuedId = ((await queued.next()).value as Frame).data
-      .turn_id as string;
+    const queuedTask = await db.externalAppResponse.findUniqueOrThrow({
+      where: { id: queued.id.slice("resp_".length) },
+    });
     await db.externalApp.update({
       where: { id: appId },
       data: { status: "disabled" },
     });
-    await expect(claimTask(queuedId)).rejects.toThrow();
-    await queued.return(undefined);
+    await expect(claimTask(queuedTask.turnId ?? "")).rejects.toThrow();
   });
 });
+
+async function collectItems(client: OpenAI, conversation: string) {
+  const items = [];
+  for await (const item of client.conversations.items.list(conversation, {
+    order: "asc",
+    limit: 1,
+  }))
+    items.push(item);
+  return items;
+}

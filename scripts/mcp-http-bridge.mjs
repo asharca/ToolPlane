@@ -304,10 +304,10 @@ async function safeFetch(input, init) {
   });
 }
 
-function openTransport(sessionFetch = safeFetch, authorization) {
-  // An end user's token replaces every configured credential, never joins it.
+function openTransport(sessionFetch = safeFetch, credentials) {
+  // An end user's headers replace every configured credential, never join them.
   const requestInit = {
-    headers: authorization ? { authorization } : CONFIG.headers,
+    headers: credentials ?? CONFIG.headers,
     redirect: "error",
   };
   return CONFIG.transport === "sse"
@@ -340,7 +340,7 @@ function rpcResult(id, result) {
   return JSON.stringify({ jsonrpc: "2.0", id, result });
 }
 
-async function openRemoteSession({ onmessage, onclose, authorization }) {
+async function openRemoteSession({ onmessage, onclose, credentials }) {
   const lifetime = new AbortController();
   const remote = openTransport(
     (url, init) =>
@@ -351,11 +351,10 @@ async function openRemoteSession({ onmessage, onclose, authorization }) {
           ...(init?.signal ? [init.signal] : []),
         ]),
       }),
-    authorization,
+    credentials,
   );
   // The configured token's expiry says nothing about an end user's token.
-  const expiresAt =
-    CONFIG.oauth && !authorization ? CONFIG.expiresAt : undefined;
+  const expiresAt = CONFIG.oauth && !credentials ? CONFIG.expiresAt : undefined;
   const current = () => !shuttingDown && (!expiresAt || Date.now() < expiresAt);
   let expiry;
   const close = async () => {

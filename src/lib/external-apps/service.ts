@@ -15,12 +15,10 @@ import {
   generateExternalAppKey,
   type ExternalAppTarget,
 } from "./auth";
-import {
-  ACTIVE_TASKS,
-  externalAppMcp,
-  removeConversation,
-} from "./conversations";
+import { externalAppMcp } from "./connections";
+import { ACTIVE_TASKS, removeConversation } from "./conversations";
 import { ExternalAppError } from "./errors";
+import { removeAppFiles } from "./files";
 import type { McpIdentity } from "./mcp-identity";
 
 const MAX_KEYS = 10;
@@ -152,9 +150,11 @@ export async function getExternalApp(
     rpmLimit: app.rpmLimit,
     dailyTurnLimit: app.dailyTurnLimit,
     maxConcurrent: app.maxConcurrent,
-    mcp: mcp.map((entry) => ({
-      ...entry,
-      shared: app.sharedMcpIds.includes(entry.id),
+    mcp: mcp.map(({ id, name, identity }) => ({
+      id,
+      name,
+      identity,
+      shared: app.sharedMcpIds.includes(id),
     })),
     keys: app.keys,
   };
@@ -333,6 +333,7 @@ export async function deleteExternalApp(
       externalAppTarget(app).id,
       conversation,
     );
+  await removeAppFiles(id);
   return db.$transaction(async (tx) => {
     const removed = await tx.externalApp.deleteMany({
       where: { id, workspace: workspaceScopeWhere(scope) },

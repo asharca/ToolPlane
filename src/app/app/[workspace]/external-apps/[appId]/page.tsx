@@ -5,6 +5,7 @@ import { DashboardPage } from "@/components/dashboard/DashboardUI";
 import { ExternalAppDetailView } from "@/components/dashboard/external-apps/ExternalAppDetail";
 import { ExternalAppsNoAccess } from "@/components/dashboard/external-apps/ExternalAppsNoAccess";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { EXTERNAL_API_PATH } from "@/lib/external-apps/protocol";
 import { getExternalApp } from "@/lib/external-apps/service";
 import { originFromHeaders } from "@/lib/http/origin";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
@@ -30,7 +31,7 @@ export default async function ExternalAppPage({
     <DashboardPage>
       <ExternalAppDetailView
         slug={slug}
-        endpoint={`${originFromHeaders(requestHeaders)}/api/v1/external`}
+        endpoint={`${originFromHeaders(requestHeaders)}${EXTERNAL_API_PATH}`}
         app={{
           ...app,
           keys: app.keys.map(

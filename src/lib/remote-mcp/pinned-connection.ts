@@ -257,7 +257,7 @@ export async function callPinnedRemoteMcpTool(
           (await readPinnedRemoteToolCatalog(context, connection, {
             ...options,
             // The listing belongs to the connection, not to one end user.
-            upstreamAuthorization: undefined,
+            upstreamHeaders: undefined,
             callbackContext: context,
           }));
         if (!tools.some((tool) => tool.name === name))

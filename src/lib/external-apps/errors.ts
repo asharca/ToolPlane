@@ -6,20 +6,34 @@ const externalAppFailures = defineFailures({
   end_user_required:
     "Send the end user's stable ID in the X-ToolPlane-End-User header.",
   invalid_request: "The request is invalid.",
-  request_too_large: "The request body is too large.",
+  unsupported_parameter:
+    "This parameter is not supported. The Assistant or Agent sets its own prompt, tools and sampling.",
+  request_too_large: "The request is too large.",
+  model_not_found:
+    "The only model is `default`; the app key selects who answers.",
   conversation_not_found: "The conversation was not found.",
-  turn_not_found: "The turn was not found.",
+  response_not_found: "The response was not found.",
+  previous_response_not_latest:
+    "Only the latest response of a conversation can be continued.",
+  file_not_found: "The file was not found.",
+  file_in_use: "This file belongs to a conversation. Delete the conversation.",
+  unsupported_file_type:
+    "The Assistant reads images and UTF-8 text files only.",
+  storage_quota_exceeded: "The workspace's storage quota is used up.",
+  storage_unavailable: "File storage is unavailable.",
   conversation_busy:
-    "The conversation still has a running turn, or a tool call whose outcome is unknown.",
+    "The conversation still has a running response, or a tool call whose outcome is unknown.",
   idempotency_conflict:
-    "The idempotency key was already used with a different message.",
+    "The idempotency key was already used with a different request.",
+  mcp_server_not_found:
+    "`server_label` must be the ID of an MCP connection of this app, and `server_url`, if sent, its address.",
   mcp_token_required:
-    "Some MCP connections act as the end user and need a token for them.",
+    "Some MCP connections act as the end user and need credentials for them in `tools`.",
   target_unavailable:
     "The Assistant or Agent cannot run now. Check its model, tools and published version.",
   budget_exceeded: "The Agent's monthly budget is used up.",
   rate_limited: "The app's request limit was reached.",
-  concurrency_limited: "The app has too many running turns.",
+  concurrency_limited: "The app has too many running responses.",
   runtime_not_ready: "The service is starting or recovering.",
   internal_error: "The request failed.",
 });
@@ -30,11 +44,20 @@ const STATUS: Record<ExternalAppErrorCode, number> = {
   app_disabled: 403,
   end_user_required: 400,
   invalid_request: 400,
+  unsupported_parameter: 400,
   request_too_large: 413,
+  model_not_found: 404,
   conversation_not_found: 404,
-  turn_not_found: 404,
+  response_not_found: 404,
+  previous_response_not_latest: 400,
+  file_not_found: 404,
+  file_in_use: 400,
+  unsupported_file_type: 400,
+  storage_quota_exceeded: 413,
+  storage_unavailable: 502,
   conversation_busy: 409,
-  idempotency_conflict: 409,
+  idempotency_conflict: 422,
+  mcp_server_not_found: 400,
   mcp_token_required: 400,
   target_unavailable: 409,
   budget_exceeded: 402,
@@ -48,8 +71,11 @@ export class ExternalAppError extends Error {
   readonly status: number;
   constructor(
     readonly code: ExternalAppErrorCode,
-    /** Fixed identifiers only, such as the MCP connections that need a token. */
-    readonly details: Record<string, unknown> = {},
+    /** Fixed identifiers only: a parameter name, or connections that need credentials. */
+    readonly details: {
+      param?: string;
+      mcp?: Array<{ id: string; name: string }>;
+    } = {},
     readonly retryAfter?: number,
   ) {
     super(externalAppFailures.text(code));
@@ -58,9 +84,24 @@ export class ExternalAppError extends Error {
   }
 }
 
+function errorType(status: number): string {
+  if (status === 401) return "authentication_error";
+  if (status === 403) return "permission_error";
+  if (status === 429) return "rate_limit_error";
+  return status >= 500 ? "server_error" : "invalid_request_error";
+}
+
 export function externalAppErrorResponse(error: ExternalAppError): Response {
   return Response.json(
-    { error: { code: error.code, message: error.message, ...error.details } },
+    {
+      error: {
+        message: error.message,
+        type: errorType(error.status),
+        param: null,
+        code: error.code,
+        ...error.details,
+      },
+    },
     {
       status: error.status,
       headers: {

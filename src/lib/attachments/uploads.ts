@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { deleteWorkspaceAttachmentFile } from "@/lib/attachments/storage";
 import { db } from "@/lib/db";
 import { logSystemEvent } from "@/lib/observability/system";
+import { lockStorageWorkspace } from "@/lib/storage/user-quota";
 
 // Allow the storage helper and its cleanup to finish before reclaiming uploads.
 const STALE_UPLOAD_MS = 60 * 60_000;
@@ -46,6 +47,33 @@ export async function removeAttachmentPendingCleanup(upload: Upload) {
   await db.workspaceAttachment.deleteMany({
     where: { id: upload.id, status: "uploading", uploadStartedAt: null },
   });
+}
+
+/**
+ * Fences the whole batch first, so a failed physical deletion leaves the
+ * remaining objects to the upload sweeper.
+ */
+export async function discardAttachments(
+  workspaceId: string,
+  uploadedById: string,
+  ids: readonly string[],
+) {
+  if (!ids.length) return;
+  const pending = await db.$transaction(async (tx) => {
+    await lockStorageWorkspace(tx, workspaceId);
+    const staged: Upload[] = [];
+    for (const id of ids) {
+      const file = await stageAttachmentDeletion(
+        tx,
+        { id: workspaceId },
+        id,
+        uploadedById,
+      );
+      if (typeof file !== "string") staged.push(file);
+    }
+    return staged;
+  });
+  await Promise.all(pending.map(removeUpload));
 }
 
 async function removeUpload(upload: Upload) {

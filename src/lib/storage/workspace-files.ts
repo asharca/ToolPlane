@@ -198,12 +198,24 @@ export function listWorkspaceFiles(scope: WorkspaceScope, page: FilePage) {
                  a."conversationId", a."chatThreadId", NULL::text AS "taskId", a."uploaderOnly"
           FROM "WorkspaceAttachment" a
           WHERE a."workspaceId" = ${id} AND a.status = 'ready' AND ${page.kind !== "a2a"}
+            AND NOT EXISTS (
+              SELECT 1 FROM "ExternalAppFile" x WHERE x."attachmentId" = a.id
+            ) AND NOT EXISTS (
+              SELECT 1 FROM "ExternalAppConversation" x
+              WHERE x."conversationId" = a."conversationId" OR x."chatThreadId" = a."chatThreadId"
+            )
           UNION ALL
           SELECT a.id, 'a2a'::text, a.filename, a."mimeType", a.size,
                  a."createdAt", a."expiresAt", NULL, NULL, NULL, a."taskId", false
           FROM "A2ATaskFile" a
           WHERE a."workspaceId" = ${id} AND a.status = 'ready' AND ${page.kind !== "attachment"}
             AND a."storagePath" IS NOT NULL AND a.size IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM "A2ATask" child
+              JOIN "A2ATask" entry ON entry.id = COALESCE(child."rootTaskId", child.id)
+              WHERE child.id = a."taskId"
+                AND entry."grant" #>> '{entryPolicy,externalAppId}' IS NOT NULL
+            )
         ), page AS (
           SELECT f.* FROM files f
           ${after}

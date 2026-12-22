@@ -37,10 +37,40 @@ CREATE TABLE "ExternalAppConversation" (
     "subjectHash" TEXT NOT NULL,
     "chatThreadId" TEXT,
     "conversationId" TEXT,
+    "metadata" JSONB NOT NULL DEFAULT '{}',
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "ExternalAppConversation_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ExternalAppResponse" (
+    "id" TEXT NOT NULL,
+    "appId" TEXT NOT NULL,
+    "subjectHash" TEXT NOT NULL,
+    "conversationId" TEXT NOT NULL,
+    "idempotencyKey" TEXT,
+    "requestHash" TEXT NOT NULL,
+    "turnId" TEXT,
+    "background" BOOLEAN NOT NULL,
+    "previousResponseId" TEXT,
+    "metadata" JSONB NOT NULL DEFAULT '{}',
+    "toolCalls" JSONB NOT NULL DEFAULT '[]',
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ExternalAppResponse_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ExternalAppFile" (
+    "attachmentId" TEXT NOT NULL,
+    "appId" TEXT NOT NULL,
+    "subjectHash" TEXT NOT NULL,
+    "purpose" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ExternalAppFile_pkey" PRIMARY KEY ("attachmentId")
 );
 
 -- CreateIndex
@@ -70,6 +100,18 @@ CREATE UNIQUE INDEX "ExternalAppConversation_conversationId_key" ON "ExternalApp
 -- CreateIndex
 CREATE INDEX "ExternalAppConversation_appId_subjectHash_updatedAt_idx" ON "ExternalAppConversation"("appId", "subjectHash", "updatedAt");
 
+-- CreateIndex
+CREATE UNIQUE INDEX "ExternalAppResponse_turnId_key" ON "ExternalAppResponse"("turnId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ExternalAppResponse_appId_subjectHash_idempotencyKey_key" ON "ExternalAppResponse"("appId", "subjectHash", "idempotencyKey");
+
+-- CreateIndex
+CREATE INDEX "ExternalAppResponse_conversationId_createdAt_idx" ON "ExternalAppResponse"("conversationId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "ExternalAppFile_appId_subjectHash_createdAt_idx" ON "ExternalAppFile"("appId", "subjectHash", "createdAt");
+
 -- AddForeignKey
 ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -93,6 +135,15 @@ ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_ch
 
 -- AddForeignKey
 ALTER TABLE "ExternalAppConversation" ADD CONSTRAINT "ExternalAppConversation_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "Conversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppResponse" ADD CONSTRAINT "ExternalAppResponse_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "ExternalAppConversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppFile" ADD CONSTRAINT "ExternalAppFile_attachmentId_fkey" FOREIGN KEY ("attachmentId") REFERENCES "WorkspaceAttachment"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ExternalAppFile" ADD CONSTRAINT "ExternalAppFile_appId_fkey" FOREIGN KEY ("appId") REFERENCES "ExternalApp"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
 
 -- An app has exactly one target, and a conversation belongs to exactly one runtime.
 ALTER TABLE "ExternalApp" ADD CONSTRAINT "ExternalApp_one_target"

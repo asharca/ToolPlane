@@ -28,7 +28,7 @@ export async function callWithCallbacks(
   signal: AbortSignal,
   byteLimit: number,
   tooLarge: () => Error,
-  upstreamAuthorization?: string,
+  upstreamHeaders?: Readonly<Record<string, string>>,
 ) {
   const cap = new AbortController();
   const active = AbortSignal.any([signal, cap.signal]);
@@ -39,8 +39,12 @@ export async function callWithCallbacks(
       requestInit: {
         headers: {
           "x-toolplane-mcp-owner": randomUUID(),
-          ...(upstreamAuthorization
-            ? { "x-toolplane-upstream-authorization": upstreamAuthorization }
+          ...(upstreamHeaders
+            ? {
+                "x-toolplane-upstream-headers": Buffer.from(
+                  JSON.stringify(upstreamHeaders),
+                ).toString("base64url"),
+              }
             : {}),
         },
       },

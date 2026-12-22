@@ -24,6 +24,16 @@ const TEXT_MIME_TYPES = new Set([
   "application/markdown",
 ]);
 
+/** What a model without a file system can be given: images and UTF-8 text. */
+export function modelReadsAttachment(mimeType: string): boolean {
+  const type = mimeType.toLowerCase();
+  return (
+    IMAGE_MIME_TYPES.has(type) ||
+    TEXT_MIME_TYPES.has(type) ||
+    type.endsWith("+json")
+  );
+}
+
 type MessagePart = Record<string, unknown>;
 type MessageLike = { role: string; parts: MessagePart[] };
 type AttachmentScope = { chatThreadId: string } | { conversationId: string };
@@ -255,11 +265,7 @@ export async function hydrateWorkspaceAttachmentMessages(
         continue;
       }
       const mimeType = attachment.mimeType.toLowerCase();
-      if (
-        !IMAGE_MIME_TYPES.has(mimeType) &&
-        !TEXT_MIME_TYPES.has(mimeType) &&
-        !mimeType.endsWith("+json")
-      ) {
+      if (!modelReadsAttachment(mimeType)) {
         throw new AttachmentMessageError(
           415,
           `Attachment type "${attachment.mimeType}" is not supported by this runtime.`,

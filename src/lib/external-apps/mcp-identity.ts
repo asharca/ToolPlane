@@ -7,8 +7,10 @@ import {
 import { db } from "@/lib/db";
 import type { SessionMcpContext } from "@/lib/process/session-mcp-context";
 
-/** Bearer tokens of one end user, by MCP deployment ID. Never persisted or logged. */
-export type EndUserTokens = Readonly<Record<string, string>>;
+/** Request headers of one end user, by MCP deployment ID. Never persisted or logged. */
+export type EndUserCredentials = Readonly<
+  Record<string, Readonly<Record<string, string>>>
+>;
 
 type McpDeployment = { id: string; source: string | null; installCfg: unknown };
 
@@ -30,12 +32,12 @@ export function mcpIdentity(
   return authType === undefined || authType === "none" ? "anonymous" : "user";
 }
 
-/** The Authorization value for this end user, or undefined to use the connection as is. */
-export async function endUserAuthorization(
+/** The headers to act as this end user, or undefined to use the connection as is. */
+export async function endUserHeaders(
   appId: string,
   deployment: McpDeployment,
-  tokens: EndUserTokens | undefined,
-): Promise<string | undefined> {
+  credentials: EndUserCredentials | undefined,
+): Promise<Readonly<Record<string, string>> | undefined> {
   // Read live, so an owner's change applies to the next call of a running turn.
   const app = await db.externalApp.findUnique({
     where: { id: appId },
@@ -45,28 +47,28 @@ export async function endUserAuthorization(
   if (app?.status !== "active" || !identity || identity === "refused")
     throw new Error("MCP_SESSION_FORBIDDEN");
   if (identity !== "user") return undefined;
-  const token = tokens?.[deployment.id];
-  if (!token) throw new Error("MCP_CREDENTIAL_REQUIRED");
-  return `Bearer ${token}`;
+  const headers = credentials?.[deployment.id];
+  if (!headers) throw new Error("MCP_CREDENTIAL_REQUIRED");
+  return headers;
 }
 
-const tokenGlobal = globalThis as typeof globalThis & {
-  __externalAppTaskTokens?: Map<string, EndUserTokens>;
+const credentialGlobal = globalThis as typeof globalThis & {
+  __externalAppTaskCredentials?: Map<string, EndUserCredentials>;
 };
-tokenGlobal.__externalAppTaskTokens ??= new Map();
-const taskTokens = tokenGlobal.__externalAppTaskTokens;
+credentialGlobal.__externalAppTaskCredentials ??= new Map();
+const taskCredentials = credentialGlobal.__externalAppTaskCredentials;
 
-/** Holds the tokens in memory until the Agent task settles; a restart drops them. */
-export function holdTaskTokens(
+/** Holds the credentials in memory until the Agent task settles; a restart drops them. */
+export function holdTaskCredentials(
   taskId: string,
-  tokens: EndUserTokens,
+  credentials: EndUserCredentials,
   deadline: Date,
 ) {
-  taskTokens.set(taskId, tokens);
+  taskCredentials.set(taskId, credentials);
   const release = () => {
     clearTimeout(timer);
     unsubscribe();
-    taskTokens.delete(taskId);
+    taskCredentials.delete(taskId);
   };
   const unsubscribe = subscribeTaskOutput((id) => {
     if (id === taskId && taskOutput(taskId)?.done) release();
@@ -109,12 +111,12 @@ async function externalRoot(
 }
 
 /** Undefined outside external apps, where the workspace's own credential applies. */
-export async function sessionEndUserAuthorization(
+export async function sessionEndUserHeaders(
   context: SessionMcpContext,
   deployment: McpDeployment,
-): Promise<string | undefined> {
+): Promise<Readonly<Record<string, string>> | undefined> {
   const root = await externalRoot(context);
   return root
-    ? endUserAuthorization(root.appId, deployment, taskTokens.get(root.taskId))
+    ? endUserHeaders(root.appId, deployment, taskCredentials.get(root.taskId))
     : undefined;
 }

@@ -523,6 +523,15 @@ export function publishTaskActivity(
         (activity.toolName ?? previous?.toolName ?? "Tool").slice(0, 512),
         capture.secrets,
       ),
+      ...(activity.deploymentId ? { deploymentId: activity.deploymentId } : {}),
+      ...(activity.originalToolName
+        ? {
+            originalToolName: redactText(
+              activity.originalToolName.slice(0, 512),
+              capture.secrets,
+            ),
+          }
+        : {}),
       ...(source ? { source } : {}),
       startedAt,
       ...(completedAt === undefined ? {} : { completedAt }),

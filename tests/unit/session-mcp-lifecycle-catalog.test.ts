@@ -57,7 +57,7 @@ vi.mock("@/lib/db", () => {
   };
 });
 vi.mock("@/lib/external-apps/mcp-identity", () => ({
-  sessionEndUserAuthorization: async () => undefined,
+  sessionEndUserHeaders: async () => undefined,
 }));
 vi.mock("@/lib/runtime/ownership-state", () => ({
   assertRuntimeOwner: vi.fn(),

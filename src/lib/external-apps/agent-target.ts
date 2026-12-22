@@ -9,6 +9,8 @@ import { settled } from "@/lib/a2a/model";
 import type { LocalA2AGrant } from "@/lib/a2a/principal";
 import { A2AQuotaError } from "@/lib/a2a/quotas";
 import { requestCancellation } from "@/lib/a2a/store";
+import { attachedFileText } from "@/lib/attachments/attached-file-text";
+import { stageConversationAttachments } from "@/lib/attachments/work";
 import { persistSettledChatReply } from "@/lib/agents/execution/chat-reply";
 import { submitAgentEntry } from "@/lib/agents/execution/entries";
 import {
@@ -20,48 +22,83 @@ import {
   taskRuntimeFailure,
 } from "@/lib/agents/runtime-failure";
 import { AgentRevisionError } from "@/lib/agents/revisions";
+import {
+  parseRuntimeUsage,
+  RUNTIME_USAGE_PART,
+} from "@/lib/agents/runtime-commands";
+import { displayToolName } from "@/lib/conversation/content-blocks";
 import { db } from "@/lib/db";
 import type { ExternalUserPrincipal } from "./auth";
 import { ExternalAppError } from "./errors";
 import {
-  createTurnProjection,
+  BUILT_IN_TOOLS,
+  replyFiles,
   replyText,
   type ExternalTurnEvent,
   type ExternalTurnResult,
 } from "./events";
-import { holdTaskTokens, type EndUserTokens } from "./mcp-identity";
+import { holdTaskCredentials, type EndUserCredentials } from "./mcp-identity";
 
 /** Streams stay smooth without one event per token. */
 const COALESCE_MS = 50;
+/** The runtime's own tools arrive through this MCP connection. */
+const RUNTIME_MCP_ID = "toolplane-runtime";
 /** Finds a settlement whose in-process notification was missed. */
 const RECHECK_MS = 5_000;
+
+export type TargetTurnInput = {
+  text: string;
+  files: ReadonlyArray<{ id: string; name: string; mimeType: string }>;
+  /** Repeating it returns the same turn. */
+  key: string;
+  credentials: EndUserCredentials;
+};
 
 export async function startAgentTurn(
   principal: ExternalUserPrincipal,
   conversationId: string,
-  input: { text: string; idempotencyKey: string; tokens: EndUserTokens },
-  signal: AbortSignal,
+  input: TargetTurnInput,
 ) {
+  const workspaceId = principal.scope.id;
+  const agentId = principal.target.id;
+  const actorId = principal.scope.actorUserId;
+  const attachments = await stageConversationAttachments({
+    workspaceId,
+    agentId,
+    userId: actorId,
+    conversationId,
+    attachmentIds: input.files.map((file) => file.id),
+  });
   const { row } = await submitAgentEntry({
     kind: "chat",
     sourceId: conversationId,
     externalAppId: principal.appId,
-    workspaceId: principal.scope.id,
-    agentId: principal.target.id,
-    actorId: principal.scope.actorUserId,
-    messageId: input.idempotencyKey,
-    text: input.text,
+    workspaceId,
+    agentId,
+    actorId,
+    messageId: input.key,
+    text: [
+      input.text,
+      ...attachments.map((file) =>
+        attachedFileText(file.name, file.runtimePath),
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    chatTextParts: input.text ? [input.text] : [],
+    chatAttachments: attachments,
   }).catch((error: unknown) => {
     throw admissionError(error);
   });
-  if (!settled(row.state)) holdTaskTokens(row.id, input.tokens, row.deadlineAt);
-  return { turnId: row.id, events: agentTurnEvents(row.id, signal) };
+  if (!settled(row.state))
+    holdTaskCredentials(row.id, input.credentials, row.deadlineAt);
+  return { turnId: row.id, events: agentTurnEvents(row.id) };
 }
 
 function admissionError(error: unknown): unknown {
-  // Input was validated before admission, so only a reused key is malformed.
+  // Empty input was refused before, and the key is unique per response.
   if (error instanceof RequestMalformedError)
-    return new ExternalAppError("idempotency_conflict");
+    return new ExternalAppError("request_too_large", { param: "input" });
   if (error instanceof UnsupportedOperationError)
     return new ExternalAppError(
       error.message === "AGENT_BUDGET_EXCEEDED"
@@ -75,37 +112,66 @@ function admissionError(error: unknown): unknown {
   return error;
 }
 
-/** The task must be a top-level turn of this very conversation. */
-async function conversationTask(conversationId: string, taskId: string) {
-  const receipt = await db.a2AEntryReceipt.findFirst({
-    where: { taskId, binding: { kind: "chat", sourceId: conversationId } },
-    select: { task: { select: { id: true, grant: true, state: true } } },
+export async function cancelAgentTurn(taskId: string) {
+  const task = await db.a2ATask.findUnique({
+    where: { id: taskId },
+    select: { id: true, grant: true, state: true },
   });
-  if (!receipt) throw new ExternalAppError("turn_not_found");
-  return receipt.task;
+  if (task && !settled(task.state))
+    await requestCancellation(task.grant as unknown as LocalA2AGrant, task.id);
 }
 
-export async function resumeAgentTurn(
-  conversationId: string,
+/** Null while the task still runs. */
+export async function readAgentTurn(
   taskId: string,
-  signal: AbortSignal,
-) {
-  await conversationTask(conversationId, taskId);
-  return agentTurnEvents(taskId, signal);
+): Promise<ExternalTurnResult | null> {
+  const row = await db.a2ATask.findUnique({
+    where: { id: taskId },
+    select: { state: true, snapshot: true },
+  });
+  if (!row || !settled(row.state)) return null;
+  const parts = await persistSettledChatReply(taskId);
+  const usage = parseRuntimeUsage(
+    parts?.find((part) => part.type === RUNTIME_USAGE_PART)?.data,
+  );
+  const result = {
+    text: replyText(parts),
+    files: replyFiles(parts).map((file) => file.id),
+    ...(usage
+      ? {
+          usage: {
+            input:
+              usage.inputTokens +
+              usage.cacheReadTokens +
+              usage.cacheWriteTokens,
+            output: usage.outputTokens,
+            cached: usage.cacheReadTokens,
+            cacheWrite: usage.cacheWriteTokens,
+          },
+        }
+      : {}),
+  };
+  // A question to the user is a finished reply; the next message answers it.
+  if (
+    row.state === TaskState.TASK_STATE_COMPLETED ||
+    row.state === TaskState.TASK_STATE_INPUT_REQUIRED
+  )
+    return { status: "completed", ...result };
+  if (row.state === TaskState.TASK_STATE_CANCELED)
+    return { status: "cancelled", ...result };
+  const failure = taskRuntimeFailure(Task.fromJSON(row.snapshot)) ?? {
+    code: "PI_EXECUTION_FAILED",
+  };
+  return {
+    status: "failed",
+    ...result,
+    error: { code: failure.code, message: runtimeFailureText(failure) },
+  };
 }
 
-export async function cancelAgentTurn(conversationId: string, taskId: string) {
-  const task = await conversationTask(conversationId, taskId);
-  if (settled(task.state)) return false;
-  await requestCancellation(task.grant as unknown as LocalA2AGrant, task.id);
-  return true;
-}
-
-async function* agentTurnEvents(
+export async function* agentTurnEvents(
   taskId: string,
-  signal: AbortSignal,
 ): AsyncGenerator<ExternalTurnEvent> {
-  const projection = createTurnProjection();
   let wake = Promise.withResolvers<void>();
   let settling = true;
   const unsubscribe = subscribeTaskOutput((id, reason) => {
@@ -115,74 +181,61 @@ async function* agentTurnEvents(
   });
   let recheckAt = 0;
   try {
-    while (!signal.aborted) {
+    while (true) {
       wake = Promise.withResolvers<void>();
       const output = taskOutput(taskId);
       if (output) {
-        yield* projection.text(output.text);
         for (const activity of output.activities) {
           if (activity.type !== "tool" || activity.source) continue;
-          yield* projection.tool(
-            activity.toolCallId ?? activity.id,
-            activity.originalToolName ?? activity.toolName ?? "",
-            activity.status === "cancelled" ? "failed" : activity.status,
-          );
+          const { deploymentId, originalToolName, toolName = "" } = activity;
+          // The sandbox names an MCP tool just after it reports the call.
+          if (
+            deploymentId &&
+            !originalToolName &&
+            activity.status === "running"
+          )
+            continue;
+          // Text and calls are recorded apart; this is what preceded the call.
+          yield {
+            type: "text",
+            text: output.text.slice(0, activity.textOffset ?? 0),
+          };
+          yield {
+            type: "tool",
+            call: {
+              id: activity.toolCallId ?? activity.id,
+              name: originalToolName ?? displayToolName(toolName),
+              server:
+                deploymentId && deploymentId !== RUNTIME_MCP_ID
+                  ? deploymentId
+                  : BUILT_IN_TOOLS,
+              status:
+                activity.status === "cancelled" ? "failed" : activity.status,
+            },
+          };
         }
+        yield { type: "text", text: output.text };
       }
       if (settling || Date.now() >= recheckAt) {
         settling = false;
         recheckAt = Date.now() + RECHECK_MS;
-        const row = await db.a2ATask.findUnique({
-          where: { id: taskId },
-          select: { state: true, snapshot: true },
-        });
-        if (!row) return;
-        if (settled(row.state)) {
-          yield { type: "completed", ...(await agentTurnResult(taskId, row)) };
+        const result = await readAgentTurn(taskId);
+        if (result) {
+          yield { type: "completed", result };
           return;
         }
       }
-      await pause(wake.promise, RECHECK_MS, signal);
-      await pause(undefined, COALESCE_MS, signal);
+      await wokenWithin(wake.promise, RECHECK_MS);
+      await wokenWithin(undefined, COALESCE_MS);
     }
   } finally {
     unsubscribe();
   }
 }
 
-/** Resolves on the wake-up, the timeout, or the reader going away. */
-async function pause(
-  until: Promise<void> | undefined,
-  ms: number,
-  signal: AbortSignal,
-) {
+async function wokenWithin(wake: Promise<void> | undefined, ms: number) {
   const timeout = Promise.withResolvers<void>();
   const timer = setTimeout(timeout.resolve, ms);
-  const stop = () => timeout.resolve();
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  await Promise.race([timeout.promise, ...(until ? [until] : [])]);
+  await Promise.race([timeout.promise, ...(wake ? [wake] : [])]);
   clearTimeout(timer);
-  signal.removeEventListener("abort", stop);
-}
-
-async function agentTurnResult(
-  taskId: string,
-  row: { state: number; snapshot: unknown },
-): Promise<ExternalTurnResult> {
-  const text = replyText(await persistSettledChatReply(taskId));
-  if (row.state === TaskState.TASK_STATE_COMPLETED)
-    return { status: "completed", text };
-  if (row.state === TaskState.TASK_STATE_CANCELED)
-    return { status: "cancelled", text };
-  if (row.state === TaskState.TASK_STATE_INPUT_REQUIRED)
-    return { status: "input_required", text };
-  const failure = taskRuntimeFailure(Task.fromJSON(row.snapshot)) ?? {
-    code: "PI_EXECUTION_FAILED",
-  };
-  return {
-    status: "failed",
-    text,
-    error: { code: failure.code, message: runtimeFailureText(failure) },
-  };
 }

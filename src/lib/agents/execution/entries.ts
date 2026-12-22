@@ -90,6 +90,10 @@ import {
 } from "./live-output";
 import type { AgentMessageQueue } from "./message-queue";
 import { chatUserMessageId } from "./chat-reply";
+import {
+  attachmentParts,
+  type PreparedWorkAttachment,
+} from "@/lib/attachments/work";
 import { isSilentAgentReply } from "@/lib/agents/messaging";
 
 export type EntryMessage = { id?: string; role: string; parts: unknown };
@@ -100,6 +104,8 @@ export type AgentEntryInput = EntryIdentity & {
   messageId: string;
   text: string;
   chatTextParts?: string[];
+  /** Already staged for the conversation; `text` must name their runtime paths. */
+  chatAttachments?: PreparedWorkAttachment[];
   modelOverride?: AgentModelOverride;
 };
 const hash = (data: unknown) =>
@@ -355,10 +361,13 @@ export async function submitAgentEntry(
               (latest?.createdAt.getTime() ?? 0) + 2,
             ),
           ),
-          parts: (input.chatTextParts ?? [input.text]).map((text) => ({
-            type: "text",
-            text,
-          })),
+          parts: [
+            ...(input.chatTextParts ?? [input.text]).map((text) => ({
+              type: "text",
+              text,
+            })),
+            ...attachmentParts(input.chatAttachments ?? []),
+          ],
         },
       });
     }

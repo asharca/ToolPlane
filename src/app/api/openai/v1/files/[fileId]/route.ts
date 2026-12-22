@@ -1,26 +1,26 @@
 import { authenticateExternalUser } from "@/lib/external-apps/auth";
 import {
-  deleteExternalConversation,
-  readExternalConversation,
-} from "@/lib/external-apps/conversations";
+  deleteExternalFile,
+  readExternalFile,
+} from "@/lib/external-apps/files";
 import { externalJson, externalRoute } from "@/lib/external-apps/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const path = "/api/v1/external/conversations/[conversationId]";
-type Context = { params: Promise<{ conversationId: string }> };
+
+const path = "/files/[fileId]";
+type Context = { params: Promise<{ fileId: string }> };
 
 export const GET = externalRoute(path, async (request, context: Context) => {
   const principal = await authenticateExternalUser(request);
-  const { conversationId } = await context.params;
   return externalJson(
-    await readExternalConversation(principal, conversationId),
+    await readExternalFile(principal, (await context.params).fileId),
   );
 });
 
 export const DELETE = externalRoute(path, async (request, context: Context) => {
   const principal = await authenticateExternalUser(request);
-  const { conversationId } = await context.params;
-  await deleteExternalConversation(principal, conversationId);
-  return new Response(null, { status: 204 });
+  return externalJson(
+    await deleteExternalFile(principal, (await context.params).fileId),
+  );
 });

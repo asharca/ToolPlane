@@ -79,7 +79,7 @@ export type McpRpcOptions = {
    * An external app's end user, sent upstream instead of every credential the
    * remote connection is configured with. Requires `callbackContext`.
    */
-  upstreamAuthorization?: string;
+  upstreamHeaders?: Readonly<Record<string, string>>;
 };
 
 export type McpToolCatalogOptions = McpRpcOptions & {
@@ -271,7 +271,7 @@ async function mcpRpcAtPort(
         signal,
         options.maxResponseBytes ?? 16_777_216,
         () => new McpPayloadTooLargeError(),
-        options.upstreamAuthorization,
+        options.upstreamHeaders,
       );
       options.onResponseBytes?.(reply.bytes);
       json = { result: reply.result };
@@ -406,11 +406,11 @@ export async function mcpRpc(
     options.extraSandboxEnv !== undefined &&
     Object.keys(options.extraSandboxEnv).length > 0;
   // Only a private callback session can carry another account's credential.
-  if (options.upstreamAuthorization && !options.callbackContext) return null;
+  if (options.upstreamHeaders && !options.callbackContext) return null;
   const extraSecrets = [
     ...Object.values(options.extraSandboxEnv ?? {}).filter(Boolean),
-    ...(options.upstreamAuthorization
-      ? mcpHeaderSecrets({ authorization: options.upstreamAuthorization })
+    ...(options.upstreamHeaders
+      ? mcpHeaderSecrets(options.upstreamHeaders)
       : []),
   ];
   const internalToken = hasExtraEnv

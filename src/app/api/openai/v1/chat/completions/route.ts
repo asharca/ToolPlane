@@ -10,7 +10,7 @@ export const POST = withRequestLogging(
     errorResponse(
       new AgentApiError(
         "runtime_unavailable",
-        "The legacy Agent execution API has been retired. Create a newly authorized Pi Agent and use its session routes.",
+        "Chat Completions is not available. Create an external app and use the Responses API at /api/openai/v1/responses.",
         410,
       ),
       createAgentRequestId(),

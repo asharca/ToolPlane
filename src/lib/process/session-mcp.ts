@@ -42,7 +42,7 @@ import {
   runMcpDeploymentCall,
   type McpDeploymentLease,
 } from "@/lib/workspace/mcp-operation";
-import { sessionEndUserAuthorization } from "@/lib/external-apps/mcp-identity";
+import { sessionEndUserHeaders } from "@/lib/external-apps/mcp-identity";
 import type { SessionMcpContext } from "./session-mcp-context";
 
 export type { SessionMcpContext } from "./session-mcp-context";
@@ -597,7 +597,7 @@ export async function callSessionMcpTool(
         ));
       if (!tools.some((tool) => tool.name === name))
         throw new Error("MCP_TOOL_UNAVAILABLE");
-      const upstreamAuthorization = await sessionEndUserAuthorization(
+      const upstreamHeaders = await sessionEndUserHeaders(
         context,
         authorized.deployment,
       );
@@ -608,7 +608,7 @@ export async function callSessionMcpTool(
         name,
         runtime,
       );
-      return { ...fresh, upstreamAuthorization };
+      return { ...fresh, upstreamHeaders };
     },
     async (runtime) => {
       const result = await mcpRpc(
@@ -618,8 +618,8 @@ export async function callSessionMcpTool(
         runtime.toolDeadlineMs,
         {
           deploymentId,
-          ...(runtime.upstreamAuthorization
-            ? { upstreamAuthorization: runtime.upstreamAuthorization }
+          ...(runtime.upstreamHeaders
+            ? { upstreamHeaders: runtime.upstreamHeaders }
             : {}),
           signal: callbacks?.signal,
           callbackContext: {
@@ -662,7 +662,7 @@ export async function sessionMcpRequest(
         deploymentId,
         false,
       );
-      const upstreamAuthorization = await sessionEndUserAuthorization(
+      const upstreamHeaders = await sessionEndUserHeaders(
         context,
         authorized.deployment,
       );
@@ -674,7 +674,7 @@ export async function sessionMcpRequest(
         undefined,
         authorized,
       );
-      return { ...runtime, upstreamAuthorization };
+      return { ...runtime, upstreamHeaders };
     },
     async (runtime) => {
       const result = await mcpRpc(
@@ -684,8 +684,8 @@ export async function sessionMcpRequest(
         runtime.toolDeadlineMs,
         {
           deploymentId,
-          ...(runtime.upstreamAuthorization
-            ? { upstreamAuthorization: runtime.upstreamAuthorization }
+          ...(runtime.upstreamHeaders
+            ? { upstreamHeaders: runtime.upstreamHeaders }
             : {}),
           callbackContext: {
             deploymentId,

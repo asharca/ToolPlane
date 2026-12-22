@@ -18,7 +18,7 @@ import {
 } from "@/lib/chat/schemas";
 import type { ContextUsageSnapshot } from "@/lib/context-usage";
 import type { AgentUIMessage } from "@/lib/agents/message-segments";
-import type { EndUserTokens } from "@/lib/external-apps/mcp-identity";
+import type { EndUserCredentials } from "@/lib/external-apps/mcp-identity";
 import { ChatServiceError } from "@/lib/chat/shared";
 import {
   beginChatTurn,
@@ -45,8 +45,11 @@ import { chatRunFailures } from "@/lib/chat/run-failures";
 import type { ChatExecutionStage } from "@/lib/chat/execution-stage";
 import { assertRuntimeOwner } from "@/lib/runtime/ownership-state";
 
-/** The end user of an external app; their tokens live only as long as the run. */
-export type ExternalChatUser = { appId: string; tokens: EndUserTokens };
+/** The end user of an external app; their credentials live only as long as the run. */
+export type ExternalChatUser = {
+  appId: string;
+  credentials: EndUserCredentials;
+};
 
 function configurationError(error: unknown) {
   return error instanceof ChatServiceError

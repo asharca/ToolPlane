@@ -16,8 +16,8 @@ import { liveStatus } from "@/lib/process/supervisor";
 import { loadMcpToolPolicies } from "@/lib/workspace/mcp-tool-exposure";
 import { logRequest } from "@/lib/observability/log";
 import {
-  endUserAuthorization,
-  type EndUserTokens,
+  endUserHeaders,
+  type EndUserCredentials,
 } from "@/lib/external-apps/mcp-identity";
 import type { ChatAssistantRevisionConfig } from "./revision-types";
 import { chatRunFailures } from "./run-failures";
@@ -29,7 +29,7 @@ export async function buildChatToolSet(scope: {
   workspace: WorkspaceScope;
   config: ChatAssistantRevisionConfig;
   signal?: AbortSignal;
-  endUser?: { appId: string; tokens: EndUserTokens };
+  endUser?: { appId: string; credentials: EndUserCredentials };
 }): Promise<AgentToolSet> {
   const authorized = await db.chatAssistant.findFirst({
     where: {
@@ -131,7 +131,7 @@ export async function buildChatToolSet(scope: {
         const deployment = grants.find(
           (grant) => grant.deploymentId === deploymentId,
         )?.deployment;
-        let upstreamAuthorization: string | undefined;
+        let upstreamHeaders: Readonly<Record<string, string>> | undefined;
         if (scope.endUser) {
           if (!deployment)
             throw new ChatServiceError(
@@ -139,10 +139,10 @@ export async function buildChatToolSet(scope: {
               "Assistant MCP call was not approved",
             );
           try {
-            upstreamAuthorization = await endUserAuthorization(
+            upstreamHeaders = await endUserHeaders(
               scope.endUser.appId,
               deployment,
-              scope.endUser.tokens,
+              scope.endUser.credentials,
             );
           } catch (error) {
             throw new McpToolNotDispatchedError(error);
@@ -159,7 +159,7 @@ export async function buildChatToolSet(scope: {
           pinned.allowedToolNames,
           {
             signal: scope.signal,
-            ...(upstreamAuthorization ? { upstreamAuthorization } : {}),
+            ...(upstreamHeaders ? { upstreamHeaders } : {}),
           },
           async () => {
             const current = await db.chatAssistantMcpGrant.findFirst({
