@@ -20,6 +20,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "test": "vitest run",
+    "test:boundaries": "vitest run tests/unit/mcp-operation.test.ts tests/unit/remote-mcp-lifecycle.test.ts tests/unit/session-mcp-lifecycle.test.ts tests/integration/agent-public-api-auth.test.ts tests/integration/mcp-gateway-authority.test.ts tests/integration/remote-mcp-oauth.test.ts tests/integration/workspace-management.test.ts tests/integration/chat-background.test.ts tests/integration/agent-execution-entrances.test.ts tests/integration/agent-conversation-revisions.test.ts tests/integration/external-apps.test.ts",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "db:migrate": "prisma migrate dev",
