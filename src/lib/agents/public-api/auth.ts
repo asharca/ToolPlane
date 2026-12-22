@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { decodeJwt, SignJWT, jwtVerify } from "jose";
+import { SignJWT, jwtVerify } from "jose";
 import { db } from "@/lib/db";
 import { writeAudit } from "@/lib/observability/audit";
 import { runtimeEnv } from "@/lib/runtime-env";
@@ -783,74 +783,6 @@ export async function resolveAgentApiPrincipal(
     requirement,
     new Date(),
   );
-  if (!principal) await takeAgentApiAuthFailureLimit(request);
-  return principal;
-}
-
-/**
- * OpenAI's GET /models has no model/path parameter. Since every credential is
- * bound to exactly one Endpoint, infer only that public id and then run the
- * normal fully-scoped verifier. Unverified JWT claims are used solely as a
- * lookup hint; clientTokenPrincipal still verifies signature, issuer,
- * audience, expiry, origin, client state, and scopes.
- */
-export async function resolveAgentApiPrincipalForAnyEndpoint(
-  request: Pick<Request, "headers">,
-  requirement?: AgentApiScopeRequirement,
-): Promise<AgentApiPrincipal | null> {
-  await takeAgentApiAuthAttemptLimit(request);
-  const token = bearerToken(request.headers.get("authorization"));
-  if (!token) {
-    await takeAgentApiAuthFailureLimit(request);
-    return null;
-  }
-  const origin = request.headers.get("origin");
-  if (token.startsWith(AGENT_API_KEY_PREFIX)) {
-    if (origin || !isAgentApiKey(token)) {
-      await takeAgentApiAuthFailureLimit(request);
-      return null;
-    }
-    const key = await db.agentApiKey.findUnique({
-      where: { tokenHash: hashAgentApiKey(token) },
-      select: {
-        client: { select: { endpoint: { select: { publicId: true } } } },
-      },
-    });
-    const principal = key
-      ? await apiKeyPrincipal(
-          token,
-          key.client.endpoint.publicId,
-          requirement,
-          new Date(),
-        )
-      : null;
-    if (!principal) await takeAgentApiAuthFailureLimit(request);
-    return principal;
-  }
-  if (!token.startsWith(AGENT_CLIENT_TOKEN_PREFIX)) {
-    await takeAgentApiAuthFailureLimit(request);
-    return null;
-  }
-  let publicId: string | null = null;
-  try {
-    const payload = decodeJwt(token.slice(AGENT_CLIENT_TOKEN_PREFIX.length));
-    publicId =
-      typeof payload.endpoint_public_id === "string"
-        ? payload.endpoint_public_id
-        : null;
-  } catch {
-    await takeAgentApiAuthFailureLimit(request);
-    return null;
-  }
-  const principal = publicId
-    ? await clientTokenPrincipal(
-        token,
-        publicId,
-        requirement,
-        origin,
-        new Date(),
-      )
-    : null;
   if (!principal) await takeAgentApiAuthFailureLimit(request);
   return principal;
 }

@@ -86,10 +86,8 @@ export const POST = withRequestLogging(
         );
       }
       const candidateScopes: AgentApiScope[] = [
-        "responses:create",
         "responses:read",
         "conversations:read",
-        "conversations:delete",
       ];
       const scopes = candidateScopes.filter((scope) =>
         hasAgentApiScope(principal.scopes, scope),

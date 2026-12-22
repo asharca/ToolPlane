@@ -3,69 +3,8 @@ import { z } from "zod";
 export const AGENT_API_MAX_BODY_BYTES = 256 * 1024;
 export const AGENT_API_MAX_INPUT_CHARACTERS = 20_000;
 export const AGENT_API_MAX_OUTPUT_CHARACTERS = 200_000;
-export const AGENT_API_MAX_CONTEXT_CHARACTERS = 400_000;
-export const AGENT_API_MAX_CONTEXT_MESSAGES = 100;
 export const AGENT_API_MAX_TRANSCRIPT_CHARACTERS = 200_000;
-export const AGENT_API_MAX_METADATA_ENTRIES = 16;
 export const AGENT_API_BODY_READ_TIMEOUT_MS = 30_000;
-
-const MetadataValue = z.union([
-  z.string().max(1_000),
-  z.number().finite(),
-  z.boolean(),
-  z.null(),
-]);
-
-const Metadata = z
-  .record(z.string().trim().min(1).max(64), MetadataValue)
-  .refine(
-    (value) => Object.keys(value).length <= AGENT_API_MAX_METADATA_ENTRIES,
-    {
-      message: `metadata may contain at most ${AGENT_API_MAX_METADATA_ENTRIES} entries`,
-    },
-  );
-
-const AgentResponseBodySchema = z
-  .object({
-    input: z.string().trim().min(1).max(AGENT_API_MAX_INPUT_CHARACTERS),
-    conversation_id: z.string().trim().min(1).max(160).optional(),
-    end_user: z.string().trim().min(1).max(200),
-    stream: z.boolean().default(false),
-    metadata: Metadata.optional(),
-  })
-  .strict();
-
-const OpenAIMessageSchema = z
-  .object({
-    role: z.enum(["user", "assistant"]),
-    content: z.string().max(AGENT_API_MAX_INPUT_CHARACTERS),
-  })
-  .strict();
-
-const OpenAIChatBodySchema = z
-  .object({
-    model: z.string().trim().min(1).max(160),
-    messages: z.array(OpenAIMessageSchema).min(1).max(100),
-    stream: z.boolean().default(false),
-    user: z.string().trim().min(1).max(200),
-    conversation_id: z.string().trim().min(1).max(160).optional(),
-    metadata: Metadata.optional(),
-  })
-  .strict()
-  .refine(
-    (value) =>
-      value.messages.reduce(
-        (total, message) => total + message.content.length,
-        0,
-      ) <= AGENT_API_MAX_INPUT_CHARACTERS,
-    {
-      message: `messages may contain at most ${AGENT_API_MAX_INPUT_CHARACTERS} characters`,
-    },
-  )
-  .refine(
-    (value) => value.messages[value.messages.length - 1]?.role === "user",
-    { message: "the final message must have role user" },
-  );
 
 const ClientTokenBodySchema = z
   .object({
@@ -80,8 +19,6 @@ const ClientTokenBodySchema = z
   })
   .strict();
 
-export type AgentResponseBody = z.infer<typeof AgentResponseBodySchema>;
-export type OpenAIChatBody = z.infer<typeof OpenAIChatBodySchema>;
 export type AgentClientTokenBody = z.infer<typeof ClientTokenBodySchema>;
 
 export type ParsedPublicApiBody<T> =
@@ -178,23 +115,6 @@ export async function parseJson<T>(
   return { ok: true, value: parsed.data };
 }
 
-export function parseAgentResponseRequest(req: Request) {
-  return parseJson(req, AgentResponseBodySchema);
-}
-
-export function parseOpenAIChatRequest(req: Request) {
-  return parseJson(req, OpenAIChatBodySchema);
-}
-
 export function parseAgentClientTokenRequest(req: Request) {
   return parseJson(req, ClientTokenBodySchema, 16 * 1024);
-}
-
-export function openAIInput(body: OpenAIChatBody): string {
-  return body.messages
-    .map(
-      (message) =>
-        `${message.role === "assistant" ? "Assistant" : "User"}: ${message.content}`,
-    )
-    .join("\n\n");
 }

@@ -4,7 +4,6 @@ import {
   publicErrorMessage,
   type AgentApiErrorCode,
 } from "@/lib/agents/public-api/errors";
-import { abortAgentApiRun } from "@/lib/agents/public-api/run-control";
 import type { AgentApiResponseView } from "@/lib/agents/public-api/sse";
 
 const ACTIVE_RUN_STATUSES = ["provisioning", "running"] as const;
@@ -74,7 +73,6 @@ export async function requestAgentResponseCancellation(
       },
     });
     cancellationRequested = cancelled.count === 1;
-    if (cancellationRequested) abortAgentApiRun(run.publicId);
   }
   const latest = active
     ? await db.agentRun.findUnique({

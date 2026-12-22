@@ -48,19 +48,6 @@ export async function agentApiPreflight(
   }
 }
 
-export function mergeHeaders(
-  ...sources: Array<HeadersInit | null | undefined>
-): Headers {
-  const result = new Headers();
-  for (const source of sources) {
-    if (!source) continue;
-    new Headers(source).forEach((value, key) => {
-      result.set(key, value);
-    });
-  }
-  return result;
-}
-
 export function agentApiJson(
   body: unknown,
   init: { status?: number; headers?: HeadersInit } = {},
