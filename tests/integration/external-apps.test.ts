@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import {
   createServer,
   type IncomingMessage,
@@ -56,6 +57,7 @@ import { sealMcpEnvironment } from "@/lib/process/mcp-credentials";
 import { stopProcess } from "@/lib/process/supervisor";
 import { isPrivateRemoteMcpIp } from "../../scripts/remote-mcp-private-hosts.mjs";
 import { publishFixtureAgentRevision } from "./agent-revision-fixture";
+import { pdfWithPages } from "../fixtures/pdf";
 import { testWorkspaceScope } from "../helpers/workspace-scope";
 
 // Agent turns are settled by the test; the sandbox itself has its own suites.
@@ -808,6 +810,16 @@ describe.sequential("external apps", () => {
               filename: "inline.txt",
               file_data: `data:text/plain;base64,${Buffer.from("inline words").toString("base64")}`,
             },
+            {
+              type: "input_file" as const,
+              filename: "report.pdf",
+              file_data: `data:application/pdf;base64,${pdfWithPages(["portable words"]).toString("base64")}`,
+            },
+            {
+              type: "input_file" as const,
+              filename: "report.docx",
+              file_data: readFileSync("tests/fixtures/report.docx", "base64"),
+            },
           ],
         },
       ]);
@@ -815,6 +827,8 @@ describe.sequential("external apps", () => {
     expect(reply.status).toBe("completed");
     expect(prompts.at(-1)).toContain("uploaded words");
     expect(prompts.at(-1)).toContain("inline words");
+    expect(prompts.at(-1)).toContain("portable words");
+    expect(prompts.at(-1)).toContain("blue-heron");
     // Conversations keep their own copy of an upload.
     await client.files.delete(upload.id);
     const [question] = await collectItems(client, conversationOf(reply));
@@ -835,8 +849,8 @@ describe.sequential("external apps", () => {
               content: [
                 {
                   type: "input_file",
-                  filename: "book.pdf",
-                  file_data: `data:application/pdf;base64,${Buffer.from("%PDF").toString("base64")}`,
+                  filename: "archive.zip",
+                  file_data: `data:application/zip;base64,${Buffer.from("PK").toString("base64")}`,
                 },
               ],
             },

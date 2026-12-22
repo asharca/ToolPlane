@@ -1,11 +1,27 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { mimeTypeForFilename } from "@/lib/file-preview";
+import {
+  type DocumentText,
+  extractDocumentText,
+  isDocumentType,
+} from "./document-text";
 import { readWorkspaceAttachment } from "./storage";
 
 export const MAX_MESSAGE_ATTACHMENTS = 5;
 const MAX_HYDRATED_BYTES = 20 * 1024 * 1024;
 const MAX_HYDRATED_TEXT_CHARACTERS = 200_000;
+const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
+const DOCUMENT_PROBLEMS = {
+  encrypted: "it is password-protected",
+  empty: "it contains no text and may be a scan",
+  unreadable: "the file is damaged or not in the format its name says",
+  interrupted: "it took too much time or memory",
+} satisfies Record<
+  Extract<DocumentText, { problem: string }>["problem"],
+  string
+>;
 const INTERNAL_ATTACHMENT_URL =
   /^\/api\/v1\/attachments\/([A-Za-z0-9_-]{1,128})$/;
 const IMAGE_MIME_TYPES = new Set([
@@ -24,12 +40,21 @@ const TEXT_MIME_TYPES = new Set([
   "application/markdown",
 ]);
 
-/** What a model without a file system can be given: images and UTF-8 text. */
+/** Clients often send a generic type, so the name decides then. */
+export function attachmentMimeType(name: string, declared: string): string {
+  const type = declared.split(";", 1)[0].trim().toLowerCase();
+  return type && type !== "application/octet-stream"
+    ? type.slice(0, 120)
+    : mimeTypeForFilename(name);
+}
+
+/** What a model without a file system can be given: images, documents, text. */
 export function modelReadsAttachment(mimeType: string): boolean {
   const type = mimeType.toLowerCase();
   return (
     IMAGE_MIME_TYPES.has(type) ||
     TEXT_MIME_TYPES.has(type) ||
+    isDocumentType(type) ||
     type.endsWith("+json")
   );
 }
@@ -179,11 +204,45 @@ function validImageMagic(mimeType: string, bytes: Buffer): boolean {
   );
 }
 
-async function readAttachment(attachment: {
+type StoredAttachment = {
   workspaceId: string;
+  name: string;
   storagePath: string;
   size: number;
-}): Promise<Buffer> {
+};
+
+/** A document the model cannot read is explained to it, never a failed turn. */
+async function documentPart(
+  attachment: StoredAttachment,
+  mimeType: string,
+  available: number,
+): Promise<{ text: string; used: number }> {
+  const name = JSON.stringify(attachment.name);
+  const unavailable = (reason: string) => ({
+    text: `[Attachment ${name} could not be read: ${reason}.]`,
+    used: 0,
+  });
+  if (attachment.size > MAX_DOCUMENT_BYTES)
+    return unavailable("it is larger than 20 MB");
+  if (available <= 0)
+    return unavailable("the conversation's attachments are too long");
+  const document = await extractDocumentText({
+    key: `${attachment.workspaceId}/${attachment.storagePath}`,
+    mimeType,
+    limit: MAX_HYDRATED_TEXT_CHARACTERS,
+    read: () => readAttachment(attachment),
+  });
+  if ("problem" in document)
+    return unavailable(DOCUMENT_PROBLEMS[document.problem]);
+  const text = document.text.slice(0, available);
+  const cut = document.truncated || text.length < document.text.length;
+  return {
+    text: `[Begin attachment ${name}: extracted text, without images]\n${text}\n[End attachment ${name}${cut ? ": truncated, the rest was not read" : ""}]`,
+    used: text.length,
+  };
+}
+
+async function readAttachment(attachment: StoredAttachment): Promise<Buffer> {
   if (!Number.isSafeInteger(attachment.size) || attachment.size <= 0) {
     throw new AttachmentMessageError(500, "Attachment metadata is invalid.");
   }
@@ -247,6 +306,11 @@ export async function hydrateWorkspaceAttachmentMessages(
   const reads = new Map<string, Promise<Buffer>>();
   let hydratedBytes = 0;
   let hydratedTextCharacters = 0;
+  const documents: Array<{
+    part: { type: "text"; text: string };
+    attachment: StoredAttachment;
+    mimeType: string;
+  }> = [];
 
   const hydrated: MessageLike[] = [];
   for (const message of messages) {
@@ -264,12 +328,18 @@ export async function hydrateWorkspaceAttachmentMessages(
         parts.push({ type: "text", text: "[Attachment unavailable]" });
         continue;
       }
-      const mimeType = attachment.mimeType.toLowerCase();
+      const mimeType = attachmentMimeType(attachment.name, attachment.mimeType);
       if (!modelReadsAttachment(mimeType)) {
         throw new AttachmentMessageError(
           415,
           `Attachment type "${attachment.mimeType}" is not supported by this runtime.`,
         );
+      }
+      if (isDocumentType(mimeType)) {
+        const pending = { type: "text" as const, text: "" };
+        documents.push({ part: pending, attachment, mimeType });
+        parts.push(pending);
+        continue;
       }
       hydratedBytes += attachment.size;
       if (hydratedBytes > MAX_HYDRATED_BYTES) {
@@ -324,6 +394,13 @@ export async function hydrateWorkspaceAttachmentMessages(
       });
     }
     hydrated.push({ ...message, parts });
+  }
+  // Documents share what text files left over, the latest ones first.
+  let available = MAX_HYDRATED_TEXT_CHARACTERS - hydratedTextCharacters;
+  for (const { part, attachment, mimeType } of documents.reverse()) {
+    const { text, used } = await documentPart(attachment, mimeType, available);
+    part.text = text;
+    available -= used;
   }
   return hydrated;
 }

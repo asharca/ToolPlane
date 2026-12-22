@@ -18,7 +18,7 @@ const externalAppFailures = defineFailures({
   file_not_found: "The file was not found.",
   file_in_use: "This file belongs to a conversation. Delete the conversation.",
   unsupported_file_type:
-    "The Assistant reads images and UTF-8 text files only.",
+    "The Assistant reads images, PDF, Word and UTF-8 text files only.",
   storage_quota_exceeded: "The workspace's storage quota is used up.",
   storage_unavailable: "File storage is unavailable.",
   conversation_busy:

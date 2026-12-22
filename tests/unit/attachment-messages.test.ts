@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pdfWithPages } from "../fixtures/pdf";
 
 const mocks = vi.hoisted(() => ({
   attachmentFindMany: vi.fn(),
@@ -466,11 +468,88 @@ describe("workspace attachment messages", () => {
     ).rejects.toMatchObject({ status: 415 });
   });
 
-  it("rejects PDF instead of silently dropping it", async () => {
-    mocks.attachmentFindMany.mockResolvedValue([
-      stored({
+  /** Hydrates one message per document and returns what the model reads. */
+  async function documentTexts(
+    files: Array<{ name: string; mimeType?: string; bytes: Buffer }>,
+  ) {
+    const run = crypto.randomUUID();
+    mocks.attachmentFindMany.mockResolvedValue(
+      files.map(({ name, mimeType, bytes }, index) =>
+        stored({
+          id: `document-${index}`,
+          name,
+          mimeType: mimeType ?? "application/octet-stream",
+          size: bytes.length,
+          storagePath: `${run}/${index}`,
+        }),
+      ),
+    );
+    mocks.readAttachment.mockImplementation((_workspace, path: string) =>
+      stream(files[Number(path.split("/")[1])].bytes),
+    );
+    const messages = await hydrateWorkspaceAttachmentMessages(
+      files.map((_, index) => ({
+        role: "user",
+        parts: [{ type: "file", url: `/api/v1/attachments/document-${index}` }],
+      })),
+      hydrationInput,
+    );
+    return messages.map((message) => String(message.parts[0].text));
+  }
+
+  it("gives the model the text of PDF and Word files", async () => {
+    const [pdf, docx, doc] = await documentTexts([
+      {
         name: "report.pdf",
         mimeType: "application/pdf",
+        bytes: pdfWithPages(["first page", "last page"]),
+      },
+      {
+        name: "report.docx",
+        bytes: readFileSync("tests/fixtures/report.docx"),
+      },
+      { name: "report.doc", bytes: readFileSync("tests/fixtures/report.doc") },
+    ]);
+    expect(pdf).toContain("[Page 1]\nfirst page\n\n[Page 2]\nlast page");
+    for (const word of [docx, doc]) {
+      expect(word).toContain("营收增长 37%，暗号 blue-heron。");
+      expect(word).toContain("华东\t1200");
+      expect(word).toContain("final-page");
+    }
+  });
+
+  it("explains an unreadable document instead of failing every later turn", async () => {
+    const [damaged, scan] = await documentTexts([
+      { name: "bad.docx", bytes: Buffer.from("not a zip") },
+      { name: "scan.pdf", bytes: pdfWithPages([""]) },
+    ]);
+    expect(damaged).toContain("could not be read: the file is damaged");
+    expect(scan).toContain("could not be read: it contains no text");
+  });
+
+  it("truncates long documents and favours the latest one", async () => {
+    const [older, latest] = await documentTexts([
+      { name: "old.pdf", bytes: pdfWithPages(["old words"]) },
+      {
+        name: "new.pdf",
+        bytes: pdfWithPages(
+          Array.from({ length: 60 }, () =>
+            Array.from({ length: 50 }, () => "x".repeat(80)).join("\n"),
+          ),
+        ),
+      },
+    ]);
+    expect(latest).toMatch(/truncated, the rest was not read\]$/);
+    expect(latest.length).toBeLessThan(200_200);
+    expect(older).toContain("attachments are too long");
+  });
+
+  it("rejects unsupported types instead of silently dropping them", async () => {
+    mocks.attachmentFindMany.mockResolvedValue([
+      stored({
+        name: "sheet.xlsx",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       }),
     ]);
 

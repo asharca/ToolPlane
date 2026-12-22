@@ -39,7 +39,7 @@ const endUser = {
 const createResponse = {
   input: {
     description:
-      "Text, or messages with `input_text`, `input_file` and `input_image` parts. Files are a `file_id` or inline base64, at most 5; URLs are not fetched. An Agent finds them in its workspace; an Assistant reads images and UTF-8 text. For a new conversation, earlier messages are passed on as context.",
+      "Text, or messages with `input_text`, `input_file` and `input_image` parts. Files are a `file_id` or inline base64, at most 5; URLs are not fetched. An Agent finds them in its workspace; an Assistant reads images, UTF-8 text and the text of PDF and Word files. For a new conversation, earlier messages are passed on as context.",
     oneOf: [string, { type: "array", items: { type: "object" } }],
   },
   conversation: {

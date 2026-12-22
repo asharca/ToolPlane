@@ -12,10 +12,12 @@ import {
   AttachmentWriteError,
   storeWorkspaceAttachment,
 } from "@/lib/attachments/store";
-import { modelReadsAttachment } from "@/lib/attachments/messages";
+import {
+  attachmentMimeType,
+  modelReadsAttachment,
+} from "@/lib/attachments/messages";
 import { discardAttachments } from "@/lib/attachments/uploads";
 import { db } from "@/lib/db";
-import { mimeTypeForFilename } from "@/lib/file-preview";
 import { StorageQuotaExceededError } from "@/lib/storage/user-quota";
 import type { ExternalUserPrincipal } from "./auth";
 import { ExternalAppError } from "./errors";
@@ -92,14 +94,6 @@ function storageError(error: unknown): unknown {
   return error;
 }
 
-/** Clients often send a generic type, so the name decides then. */
-function fileType(name: string, declared: string): string {
-  const type = declared.split(";", 1)[0].trim().toLowerCase();
-  return type && type !== "application/octet-stream"
-    ? type.slice(0, 120)
-    : mimeTypeForFilename(name);
-}
-
 async function uploadLimit() {
   return Math.min(MAX_UPLOAD_BYTES, await maxAgentAttachmentBytes());
 }
@@ -125,7 +119,7 @@ export async function uploadExternalFile(
     accessUserId: principal.scope.actorUserId,
     uploaderOnly: true,
     filename: file.name,
-    mimeType: fileType(file.name, file.type),
+    mimeType: attachmentMimeType(file.name, file.type),
     body: file.stream(),
     announcedSize: file.size,
     maxBytes,
@@ -261,7 +255,7 @@ export async function storeTurnFiles(
         `file-${index + 1}.${file.mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin"}`;
       sources.push({
         name,
-        mimeType: fileType(name, file.mimeType),
+        mimeType: attachmentMimeType(name, file.mimeType),
         size: file.bytes.length,
         open: () => new Blob([new Uint8Array(file.bytes)]).stream(),
       });
