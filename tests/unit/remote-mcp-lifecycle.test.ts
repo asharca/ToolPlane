@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   rpc: vi.fn(),
   operation: vi.fn(),
+  catalogs: new Map<string, unknown>(),
 }));
 vi.mock("@/lib/db", () => ({
   db: {
@@ -20,8 +21,25 @@ vi.mock("@/lib/process/supervisor", () => ({
 }));
 vi.mock("@/lib/process/mcp-client", () => ({ mcpRpc: mocks.rpc }));
 vi.mock("@/lib/workspace/mcp-operation", () => ({
-  runMcpDeploymentOperation: mocks.operation,
+  runMcpDeploymentCall: mocks.operation,
 }));
+vi.mock("@/lib/process/session-mcp-tool-catalog", () => ({
+  readSessionToolCatalog: async (identity: unknown) =>
+    mocks.catalogs.get(JSON.stringify(identity)),
+  storeSessionToolCatalog: (identity: unknown, tools: unknown) => {
+    mocks.catalogs.set(JSON.stringify(identity), tools);
+  },
+}));
+beforeEach(() => mocks.catalogs.clear());
+const runCall = async (
+  _workspaceId: string,
+  _deploymentId: string,
+  prepare: (lease: { drainCalls: () => Promise<void> }) => Promise<unknown>,
+  call: (prepared: unknown) => Promise<unknown>,
+) => ({
+  accepted: true,
+  value: await call(await prepare({ drainCalls: async () => undefined })),
+});
 import {
   resolveMcpEnvironment,
   sealMcpEnvironment,
@@ -438,12 +456,7 @@ describe("pinned remote credential access", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.deployment.mockResolvedValue(fixture());
-    mocks.operation.mockImplementation(
-      async (_workspaceId, _deploymentId, operation) => ({
-        accepted: true,
-        value: await operation(),
-      }),
-    );
+    mocks.operation.mockImplementation(runCall);
     mocks.start.mockImplementation(async (_id, spec) => {
       mocks.snapshot.mockReturnValue({
         remoteConnectionIdentity: remoteMcpConnectionIdentity(spec),
@@ -580,10 +593,11 @@ describe("pinned remote credential access", () => {
     ).resolves.toMatchObject({
       content: [{ type: "text", text: "ok" }],
     });
-    expect(mocks.rpc).toHaveBeenCalledTimes(5);
+    // The call reuses the listing the turn already read.
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
     expect(
       mocks.rpc.mock.calls.filter((call) => call[2].cursor === "next"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(mocks.rpc).toHaveBeenLastCalledWith(
       "remote",
       "tools/call",
@@ -787,12 +801,7 @@ it("dispatches an approved pinned tool and returns its result unchanged", async 
     ),
   };
   mocks.deployment.mockResolvedValue(deployment);
-  mocks.operation.mockImplementation(
-    async (_workspaceId, _deploymentId, operation) => ({
-      accepted: true,
-      value: await operation(),
-    }),
-  );
+  mocks.operation.mockImplementation(runCall);
   mocks.snapshot.mockReturnValue(undefined);
   mocks.start.mockImplementation(async (_id, spec) => {
     mocks.snapshot.mockReturnValue({

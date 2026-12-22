@@ -370,6 +370,18 @@ export async function claimWorkAttachments(
   }
 }
 
+export function attachmentParts(
+  attachments: readonly PreparedWorkAttachment[],
+) {
+  return attachments.map((attachment) => ({
+    type: "file",
+    mediaType: attachment.mimeType,
+    filename: attachment.name,
+    url: `/api/v1/attachments/${attachment.id}`,
+    providerMetadata: { toolplane: { runtimePath: attachment.runtimePath } },
+  }));
+}
+
 export function workMessageParts(
   text: string,
   attachments: PreparedWorkAttachment[],
@@ -382,12 +394,6 @@ export function workMessageParts(
       text,
       reference,
     })),
-    ...attachments.map((attachment) => ({
-      type: "file",
-      mediaType: attachment.mimeType,
-      filename: attachment.name,
-      url: `/api/v1/attachments/${attachment.id}`,
-      providerMetadata: { toolplane: { runtimePath: attachment.runtimePath } },
-    })),
+    ...attachmentParts(attachments),
   ];
 }

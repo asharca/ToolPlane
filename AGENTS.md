@@ -53,7 +53,8 @@ or "temporary" shortcut: fix the cause or add a check. Agents copy them.
 
 ## Lessons learned
 
-Before changing code, read [LESSONS.md](LESSONS.md) and apply the relevant lessons.
+Before changing code, scan the index in [LESSONS.md](LESSONS.md), open only the
+domain files that match the change, and apply the relevant lessons.
 When a user correction, rework, regression, or verification gap reveals a reusable
 lesson, update that notebook in the same change with evidence, the check that would
 have caught it, and the enforcement layer above. Merge duplicate causes; do not
@@ -92,6 +93,12 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   legacy execution or reuse its credentials when creating a new Pi draft.
   Public API infrastructure remains, but no runtime supports public Endpoint execution.
   Hermes Agent records and their history are removed by the runtime-removal migration.
+- External apps (`src/lib/external-apps/`) act for one end user per request. Reach
+  their data only through `ownedConversation`, `ownedResponse` and `ownedAttachment`;
+  console, export, search and file queries exclude external conversations and files.
+  An authenticated MCP connection runs with that end user's headers unless the app
+  lists it in `sharedMcpIds`; never fall back to the workspace credential, and never
+  persist or log those headers.
 - Return plaintext API tokens only at creation; persist only their hashes.
   Keep credentials out of logs, test artifacts, and committed files.
 - VM computers use isolated libvirt ports, filtered egress and encrypted SSH credentials. Mount the host-privileged libvirt socket only with the opt-in KVM Compose override.
@@ -181,14 +188,15 @@ sandboxes, and agents. Route groups do not appear in URLs:
 | Toolkit retirement and client registration | `src/lib/toolkits/cutover.ts`; [runtime operations](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS); `src/lib/plugins/installs.ts`. Legacy execution/tokens are retired; conversion does not grant new authority. |
 | GitHub Plugin Center | `src/lib/plugins/github.ts`, `indexer.ts`, `sources.ts`; [GitHub plugin center](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#user-content-github-插件中心). Catalog contents only come from indexed fixed GitHub commits; preserve immutable pins and workspace-private authoring/uploads. No manual catalog publish/ZIP/npm intake paths. |
 | Agent revisions and turns | `src/lib/agents/revisions.ts`, `src/lib/agents/execution/pi-executor.ts`, `conversation-sandbox.ts`; Pi (`pi-sdk`) is the only executable kernel. OMP and other retired runtimes retain read-only history. Each session pins its applied revision and owns a separate gVisor sandbox (stopped after 15 idle minutes, reclaimed after 7 idle days with Pi state preserved); package pins remain conversation/context-scoped. |
-| Assistant chat and tools | `src/lib/chat/assistants.ts`, `threads.ts`, `admission.ts`, `run-control.ts`, `tools.ts`; independent Assistant revisions and durable Runs, remote MCP only, no Agent/Skill/package/stdio/A2A execution. |
+| Assistant chat and tools | `src/lib/chat/assistants.ts`, `threads.ts`, `admission.ts`, `run-control.ts`, `tools.ts`; independent Assistant revisions and durable Runs, remote MCP only, no Agent/Skill/package/stdio/A2A execution. Attached PDF and Word files are parsed in-house only by `scripts/document-text.mjs`, a process without network, write access or environment. Scans, Excel and PowerPoint go to the ModalPlane server in the platform preset of the official `modalplane-cli` plugin (`src/lib/attachments/document-service.ts`); delete its copies after every parse. |
 | Agent chat and tools | `src/app/api/v1/agents/[agentId]/chat/route.ts`; `src/lib/agents/resolve.ts`, `tools.ts`, `mutations.ts` |
 | Console JSON requests | `src/lib/client/api.ts`; use `apiRequest` and a translated fallback. Native `fetch` is reserved for stream, upload, and binary paths listed in `scripts/check-invariants.mjs`. |
 | Sandboxes and PTY | [Sandboxes](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/SANDBOXES); conversation-scoped routes under `src/app/api/v1/agents/[agentId]/conversations/[conversationId]/` |
 | Work lifecycle and conversation display | `src/lib/work/lifecycle.ts`, `state-machine.ts`; `src/lib/conversation/content-projection.ts` is shared by live, saved, and exported output. |
 | Messaging channels | [Messaging platforms](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_MESSAGING_PLATFORMS); `src/lib/agents/channel-*.ts` |
 | Public agent API | [Agent public API](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_PUBLIC_API); `src/lib/agents/public-api/` |
-| Workspace control MCP | [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); `src/lib/agents/control-mcp.ts`, `control-service.ts`; creation accepts `pi-sdk` and produces an unauthorized draft requiring explicit revision review/application. |
+|External apps|`src/lib/external-apps/` (`auth.ts`, `responses.ts`, `conversations.ts`, `files.ts`, `assistant-target.ts`, `agent-target.ts`, `mcp-identity.ts`); `src/app/api/openai/v1/`. A server key selects one Assistant or Agent. The API is OpenAI's Responses, Conversations and Files contract: type wire objects with the `openai` package, refuse parameters it cannot honor, and test through the official SDK instead of adding endpoints or event shapes. Assistant execution is shared with the console through `src/lib/chat/turn.ts`.|
+|Workspace control MCP| [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); `src/lib/agents/control-mcp.ts`, `control-service.ts`; creation accepts `pi-sdk` and produces an unauthorized draft requiring explicit revision review/application. |
 | Agents in plugin packages | `src/lib/plugins/agent-sync.ts`, `src/lib/pi-packages/manifest.ts`; immutable releases use allowlisted manifests without secrets. The former Agent market was removed. |
 
 MCP deployments run real processes/containers. Reconcile persisted deployment

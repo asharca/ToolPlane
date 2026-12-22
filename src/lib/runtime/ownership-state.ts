@@ -131,6 +131,14 @@ export function trackRuntimeOperation<T>(
 ) {
   return fixture() ? operation() : ownership.run(operation, stop);
 }
+function runsOnOwner(route: string): boolean {
+  return (
+    /\/(?:agents|agent-runtimes?|agent-endpoints|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
+      route,
+    ) || route.startsWith("/api/openai/v1/")
+  );
+}
+
 export function runtimeRequestUnavailable(
   route: string,
   method: string,
@@ -142,10 +150,7 @@ export function runtimeRequestUnavailable(
     /\/api\/v1\/agent-runtimes?\//.test(route)
   )
     return false;
-  const execution =
-    /\/(?:agents|agent-runtimes?|agent-endpoints|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
-      route,
-    ) || route.includes("/api/openai/v1/chat");
+  const execution = runsOnOwner(route);
   return (
     execution &&
     (method !== "GET" ||
@@ -163,11 +168,7 @@ export function runtimeRequest<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   if (fixture() || runtimeRequestUnavailable(route, method)) return operation();
-  const execution =
-    /\/(?:agents|agent-runtimes?|agent-endpoints|mcp|work-sessions|connectors|sandboxes|attachments)(?:\/|$)/.test(
-      route,
-    ) || route.includes("/api/openai/v1/chat");
-  if (!execution) return operation();
+  if (!runsOnOwner(route)) return operation();
   // The callback handler still authenticates its signed runtime grant before
   // any downstream work. This only allows its owner's startup callbacks.
   if (

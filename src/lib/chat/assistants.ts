@@ -151,6 +151,7 @@ export async function listChatAssistantsForWorkspace(scope: WorkspaceScope) {
         select: { version: true, config: true },
       },
       threads: {
+        where: { externalConversation: { is: null } },
         orderBy: { updatedAt: "desc" },
         take: 50,
         select: {
@@ -185,6 +186,7 @@ export async function getChatAssistantForUser(
       modelProvider: providerForClient,
       mcpGrants: grantForClient,
       threads: {
+        where: { externalConversation: { is: null } },
         orderBy: { updatedAt: "desc" },
         take: 50,
         include: { messages: { orderBy: { createdAt: "desc" }, take: 1 } },

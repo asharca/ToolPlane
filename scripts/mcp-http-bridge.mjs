@@ -304,8 +304,12 @@ async function safeFetch(input, init) {
   });
 }
 
-const requestInit = { headers: CONFIG.headers, redirect: "error" };
-function openTransport(sessionFetch = safeFetch) {
+function openTransport(sessionFetch = safeFetch, credentials) {
+  // An end user's headers replace every configured credential, never join them.
+  const requestInit = {
+    headers: credentials ?? CONFIG.headers,
+    redirect: "error",
+  };
   return CONFIG.transport === "sse"
     ? new SSEClientTransport(CONFIG.url, {
         requestInit,
@@ -336,20 +340,22 @@ function rpcResult(id, result) {
   return JSON.stringify({ jsonrpc: "2.0", id, result });
 }
 
-async function openRemoteSession({ onmessage, onclose }) {
+async function openRemoteSession({ onmessage, onclose, credentials }) {
   const lifetime = new AbortController();
-  const remote = openTransport((url, init) =>
-    safeFetch(url, {
-      ...init,
-      signal: AbortSignal.any([
-        lifetime.signal,
-        ...(init?.signal ? [init.signal] : []),
-      ]),
-    }),
+  const remote = openTransport(
+    (url, init) =>
+      safeFetch(url, {
+        ...init,
+        signal: AbortSignal.any([
+          lifetime.signal,
+          ...(init?.signal ? [init.signal] : []),
+        ]),
+      }),
+    credentials,
   );
-  const current = () =>
-    !shuttingDown &&
-    (!CONFIG.oauth || !CONFIG.expiresAt || Date.now() < CONFIG.expiresAt);
+  // The configured token's expiry says nothing about an end user's token.
+  const expiresAt = CONFIG.oauth && !credentials ? CONFIG.expiresAt : undefined;
+  const current = () => !shuttingDown && (!expiresAt || Date.now() < expiresAt);
   let expiry;
   const close = async () => {
     clearTimeout(expiry);
@@ -390,10 +396,10 @@ async function openRemoteSession({ onmessage, onclose }) {
   } finally {
     clearTimeout(startup);
   }
-  if (CONFIG.oauth && CONFIG.expiresAt)
+  if (expiresAt)
     expiry = setTimeout(
       onclose,
-      Math.min(2_147_483_647, Math.max(0, CONFIG.expiresAt - Date.now())),
+      Math.min(2_147_483_647, Math.max(0, expiresAt - Date.now())),
     ).unref();
   return {
     close,

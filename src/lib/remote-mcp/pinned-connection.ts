@@ -1,7 +1,10 @@
 import "server-only";
 import type { Deployment } from "@prisma/client";
 import { db } from "@/lib/db";
-import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
+import {
+  runMcpDeploymentCall,
+  type McpDeploymentLease,
+} from "@/lib/workspace/mcp-operation";
 import { mcpDefinitionChecksum } from "@/lib/process/mcp-definition";
 import { liveMcpRuntimeSnapshot, startProcess } from "@/lib/process/supervisor";
 import { mcpRpc } from "@/lib/process/mcp-client";
@@ -14,6 +17,12 @@ import {
   remoteMcpConnectionIdentity,
 } from "./classification";
 import { resolveMcpConnectionSpawnSpec } from "@/lib/process/mcp-credentials";
+import {
+  readSessionToolCatalog,
+  storeSessionToolCatalog,
+  type SessionToolCatalogIdentity,
+} from "@/lib/process/session-mcp-tool-catalog";
+import type { SpawnSpec } from "@/lib/process/spawn-spec";
 
 export type PinnedRemoteMcpContext = {
   workspaceId: string;
@@ -34,56 +43,103 @@ export class McpToolNotDispatchedError extends Error {
   }
 }
 
-async function withPinnedRemoteConnection<T>(
+type RemoteSpec = Extract<SpawnSpec, { kind: "remote" }>;
+type PinnedConnection = {
+  deployment: Deployment;
+  spec: RemoteSpec;
+  secrets: string[];
+};
+
+async function resolvePinnedSpec(
   context: PinnedRemoteMcpContext,
-  operation: (connection: {
-    deployment: Deployment;
-    secrets: string[];
-  }) => Promise<T>,
+): Promise<RemoteSpec> {
+  const { spec } = await resolveMcpConnectionSpawnSpec({
+    ...context,
+    expectedDefinitionChecksum: context.definitionChecksum,
+  });
+  if (spec.kind !== "remote") throw new Error("ASSISTANT_REMOTE_MCP_REQUIRED");
+  return spec;
+}
+
+async function startPinnedConnection(
+  lease: McpDeploymentLease,
+  context: PinnedRemoteMcpContext,
+  spec: RemoteSpec,
+) {
+  const live = liveMcpRuntimeSnapshot(context.deploymentId);
+  // A rotated OAuth token replaces the bridge that calls may still be using.
+  if (
+    live &&
+    live.remoteConnectionIdentity !== remoteMcpConnectionIdentity(spec)
+  )
+    await lease.drainCalls();
+  await startProcess(context.deploymentId, spec, {
+    workspaceId: context.workspaceId,
+  });
+}
+
+async function connectPinnedRemote(
+  lease: McpDeploymentLease,
+  context: PinnedRemoteMcpContext,
+): Promise<PinnedConnection> {
+  const deployment = await db.deployment.findFirst({
+    where: { id: context.deploymentId, workspaceId: context.workspaceId },
+  });
+  if (
+    !deployment ||
+    mcpDefinitionChecksum(deployment) !== context.definitionChecksum
+  )
+    throw new Error("MCP_DEFINITION_CHANGED");
+  assertAssistantRemoteDeployment(deployment);
+  const spec = await resolvePinnedSpec(context);
+  const identity = remoteMcpConnectionIdentity(spec);
+  const before = liveMcpRuntimeSnapshot(deployment.id);
+  if (!spec.oauth && before && before.remoteConnectionIdentity !== identity)
+    throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
+  await startPinnedConnection(lease, context, spec);
+  if (
+    liveMcpRuntimeSnapshot(deployment.id)?.remoteConnectionIdentity !== identity
+  )
+    throw new Error("MCP_CONNECTION_UNAVAILABLE");
+  return { deployment, spec, secrets: mcpHeaderSecrets(spec.headers) };
+}
+
+async function runPinnedRemoteCall<P, T>(
+  context: PinnedRemoteMcpContext,
+  prepare: (lease: McpDeploymentLease) => Promise<P>,
+  call: (prepared: P) => Promise<T>,
 ): Promise<T> {
-  const result = await runMcpDeploymentOperation(
+  const result = await runMcpDeploymentCall(
     context.workspaceId,
     context.deploymentId,
-    async () => {
-      const deployment = await db.deployment.findFirst({
-        where: { id: context.deploymentId, workspaceId: context.workspaceId },
-      });
-      if (
-        !deployment ||
-        mcpDefinitionChecksum(deployment) !== context.definitionChecksum
-      )
-        throw new Error("MCP_DEFINITION_CHANGED");
-      assertAssistantRemoteDeployment(deployment);
-      const { spec } = await resolveMcpConnectionSpawnSpec({
-        ...context,
-        expectedDefinitionChecksum: context.definitionChecksum,
-      });
-      if (spec.kind !== "remote")
-        throw new Error("ASSISTANT_REMOTE_MCP_REQUIRED");
-      const identity = remoteMcpConnectionIdentity(spec);
-      const before = liveMcpRuntimeSnapshot(deployment.id);
-      if (!spec.oauth && before && before.remoteConnectionIdentity !== identity)
-        throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
-      await startProcess(deployment.id, spec, {
-        workspaceId: context.workspaceId,
-      });
-      if (
-        liveMcpRuntimeSnapshot(deployment.id)?.remoteConnectionIdentity !==
-        identity
-      )
-        throw new Error("MCP_CONNECTION_UNAVAILABLE");
-      return operation({ deployment, secrets: mcpHeaderSecrets(spec.headers) });
-    },
+    prepare,
+    call,
   );
   if (!result.accepted) throw new Error("MCP_CONNECTION_UNAVAILABLE");
   return result.value;
 }
 
+/** Listings are per endpoint and credential, so rotation never reuses one. */
+function pinnedCatalogIdentity(
+  context: PinnedRemoteMcpContext,
+  spec: RemoteSpec,
+): SessionToolCatalogIdentity {
+  return {
+    deploymentId: context.deploymentId,
+    definitionChecksum: context.definitionChecksum,
+    runtimeImageDigest: null,
+    runtimeFilesChecksum: null,
+    spec,
+    inAgentSandbox: false,
+  };
+}
+
 async function readPinnedRemoteToolCatalog(
-  deploymentId: string,
-  secrets: string[],
+  context: PinnedRemoteMcpContext,
+  { spec, secrets }: PinnedConnection,
   options: McpRpcOptions,
 ): Promise<McpToolDefinition[]> {
+  const { deploymentId } = context;
   const tools: unknown[] = [];
   const seenCursors = new Set<string>();
   const runtime = liveMcpRuntimeSnapshot(deploymentId);
@@ -132,6 +188,10 @@ async function readPinnedRemoteToolCatalog(
     if (result.nextCursor === undefined) {
       const catalog = redactMcpToolCatalogResult(tools, secrets);
       if (!catalog.ok) throw new Error("MCP_CATALOG_INVALID");
+      storeSessionToolCatalog(
+        pinnedCatalogIdentity(context, spec),
+        catalog.tools,
+      );
       return catalog.tools;
     }
     const nextCursor = result.nextCursor;
@@ -156,11 +216,14 @@ export async function listPinnedRemoteMcpTools(
   context: PinnedRemoteMcpContext,
   options: McpRpcOptions = {},
 ) {
-  return withPinnedRemoteConnection(context, ({ secrets }) =>
-    readPinnedRemoteToolCatalog(context.deploymentId, secrets, {
-      ...options,
-      callbackContext: context,
-    }),
+  return runPinnedRemoteCall(
+    context,
+    (lease) => connectPinnedRemote(lease, context),
+    (connection) =>
+      readPinnedRemoteToolCatalog(context, connection, {
+        ...options,
+        callbackContext: context,
+      }),
   );
 }
 
@@ -175,20 +238,28 @@ export async function callPinnedRemoteMcpTool(
 ): Promise<Record<string, unknown> | null> {
   let dispatched = false;
   try {
-    return await withPinnedRemoteConnection(
+    return await runPinnedRemoteCall(
       context,
-      async ({ deployment, secrets }) => {
+      async (lease) => {
+        const connection = await connectPinnedRemote(lease, context);
+        const { deployment } = connection;
         if (
           !approvedToolNames.includes(name) ||
           (deployment.mcpToolExposure === "allowlist" &&
             !deployment.mcpAllowedTools.includes(name))
         )
           throw new Error("MCP_TOOL_FORBIDDEN");
-        const tools = await readPinnedRemoteToolCatalog(
-          context.deploymentId,
-          secrets,
-          { ...options, callbackContext: context },
-        );
+        // The turn listed this connection's tools before the model saw them.
+        const tools =
+          (await readSessionToolCatalog(
+            pinnedCatalogIdentity(context, connection.spec),
+          )) ??
+          (await readPinnedRemoteToolCatalog(context, connection, {
+            ...options,
+            // The listing belongs to the connection, not to one end user.
+            upstreamHeaders: undefined,
+            callbackContext: context,
+          }));
         if (!tools.some((tool) => tool.name === name))
           throw new Error("MCP_TOOL_UNAVAILABLE");
         const live = await db.deployment.findFirst({
@@ -201,16 +272,8 @@ export async function callPinnedRemoteMcpTool(
             !live.mcpAllowedTools.includes(name))
         )
           throw new Error("MCP_GRANT_REVOKED");
-        const { spec } = await resolveMcpConnectionSpawnSpec({
-          ...context,
-          expectedDefinitionChecksum: context.definitionChecksum,
-        });
-        if (spec.kind !== "remote")
-          throw new Error("ASSISTANT_REMOTE_MCP_REQUIRED");
-        if (spec.oauth)
-          await startProcess(live.id, spec, {
-            workspaceId: context.workspaceId,
-          });
+        const spec = await resolvePinnedSpec(context);
+        if (spec.oauth) await startPinnedConnection(lease, context, spec);
         if (
           liveMcpRuntimeSnapshot(live.id)?.remoteConnectionIdentity !==
           remoteMcpConnectionIdentity(spec)
@@ -218,16 +281,19 @@ export async function callPinnedRemoteMcpTool(
           throw new Error("MCP_CONNECTION_RESTART_REQUIRED");
         await beforeCall?.();
         options.signal?.throwIfAborted();
+        return { deploymentId: live.id, timeoutMs: spec.timeoutMs };
+      },
+      ({ deploymentId, timeoutMs }) => {
         dispatched = true;
-        return await mcpRpc(
-          live.id,
+        return mcpRpc(
+          deploymentId,
           "tools/call",
           { name, arguments: args },
-          spec.timeoutMs,
+          timeoutMs,
           {
             ...options,
             callbackContext: {
-              deploymentId: live.id,
+              deploymentId,
               workspaceId: context.workspaceId,
             },
           },

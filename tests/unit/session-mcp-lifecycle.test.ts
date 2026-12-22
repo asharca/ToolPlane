@@ -33,6 +33,9 @@ vi.mock("@/lib/db", () => ({
     deploymentConfigFile: { findMany: mocks.files },
   },
 }));
+vi.mock("@/lib/external-apps/mcp-identity", () => ({
+  sessionEndUserHeaders: async () => undefined,
+}));
 vi.mock("@/lib/runtime/ownership-state", () => ({
   assertRuntimeOwner: mocks.owner,
   beginRuntimeOperation: () => () => undefined,

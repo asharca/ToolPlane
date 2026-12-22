@@ -69,7 +69,110 @@ model Server {
   updatedAt     DateTime       @updatedAt
 }
 
+/// An outside product that talks to one Assistant or Agent with its own key.
+model ExternalApp {
+  id             String                    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String
+  status         String                    @default("active")
+  // Exactly one target; the migration adds the CHECK constraint.
+  assistantId    String?
+  assistant      ChatAssistant?            @relation(fields: [assistantId], references: [id], onDelete: Cascade)
+  agentId        String?
+  agent          Agent?                    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  // Turns run with this member's live authority; the app stops when it is lost.
+  actorId        String?
+  actor          User?                     @relation("ExternalAppActor", fields: [actorId], references: [id], onDelete: SetNull)
+  // MCP connections end users may use with the workspace's own credential.
+  // Every other authenticated connection needs a token for that end user.
+  sharedMcpIds   String[]                  @default([])
+  rpmLimit       Int                       @default(60)
+  dailyTurnLimit Int                       @default(1000)
+  maxConcurrent  Int                       @default(5)
+  keys           ExternalAppKey[]
+  conversations  ExternalAppConversation[]
+  files          ExternalAppFile[]
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([assistantId])
+  @@index([agentId])
+  @@index([actorId])
+}
+
+model ExternalAppKey {
+  id         String      @id @default(cuid())
+  appId      String
+  app        ExternalApp @relation(fields: [appId], references: [id], onDelete: Cascade)
+  name       String
+  prefix     String
+  tokenHash  String      @unique
+  lastUsedAt DateTime?
+  createdAt  DateTime    @default(now())
+
+  @@index([appId])
+}
+
+/// Binds one Assistant thread or Agent conversation to one end user of an app.
+model ExternalAppConversation {
+  id             String        @id @default(cuid())
+  appId          String
+  // The app is removed only after its conversations, so a thread never loses
+  // this binding and turns into an ordinary workspace conversation.
+  app            ExternalApp   @relation(fields: [appId], references: [id], onDelete: NoAction)
+  subjectHash    String
+  chatThreadId   String?       @unique
+  chatThread     ChatThread?   @relation(fields: [chatThreadId], references: [id], onDelete: Cascade)
+  conversationId String?       @unique
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  metadata       Json          @default("{}")
+  responses      ExternalAppResponse[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([appId, subjectHash, updatedAt])
+}
+
+/// One turn as the app sees it: its idempotency key and the run behind it.
+model ExternalAppResponse {
+  id                 String                  @id @default(cuid())
+  appId              String
+  subjectHash        String
+  conversationId     String
+  conversation       ExternalAppConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  idempotencyKey     String?
+  requestHash        String
+  // ChatTurn.id or A2ATask.id; null until the turn is admitted.
+  turnId             String?                 @unique
+  background         Boolean
+  previousResponseId String?
+  metadata           Json                    @default("{}")
+  // Names and outcomes of the tools the turn called, never their data.
+  toolCalls          Json                    @default("[]")
+  createdAt          DateTime                @default(now())
+
+  @@unique([appId, subjectHash, idempotencyKey])
+  @@index([conversationId, createdAt])
+}
+
+/// A file an app uploaded for one end user. Conversations work on copies.
+model ExternalAppFile {
+  attachmentId String              @id
+  attachment   WorkspaceAttachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  appId        String
+  // Removed with the app only after its stored objects.
+  app          ExternalApp         @relation(fields: [appId], references: [id], onDelete: NoAction)
+  subjectHash  String
+  purpose      String
+  createdAt    DateTime            @default(now())
+
+  @@index([appId, subjectHash, createdAt])
+}
+
 model User {
+  externalApps ExternalApp[] @relation("ExternalAppActor")
   chatRunActors ChatTurn[] @relation("ChatRunActor")
   chatToolApprovals ChatToolConfirmation[] @relation("ChatToolApprover")
   nativeWorkSessions WorkSession[] @relation("NativeWorkActor")
@@ -234,6 +337,7 @@ model DailySnapshot {
 }
 
 model Workspace {
+  externalApps ExternalApp[]
   mcpOAuthCredentials McpOAuthCredential[]
   agentMemories AgentMemory[]
   agentEnvironmentCredentials AgentEnvironmentCredential[]
@@ -798,6 +902,7 @@ model ProviderModel {
 }
 
 model Agent {
+  externalApps ExternalApp[]
   memories AgentMemory[]
   evolutionRecords AgentEvolutionRecord[]
   evolutionSettings AgentEvolutionSettings?
@@ -1207,6 +1312,7 @@ model WorkspaceAttachment {
   origin         WorkspaceAttachmentOrigin @default(upload)
   uploaderOnly   Boolean       @default(false)
   sourceTaskFileId String?     @unique
+  externalFile   ExternalAppFile?
   uploadStartedAt DateTime?
   createdAt      DateTime      @default(now())
 
@@ -1490,6 +1596,7 @@ model AgentKnowledgeBase {
 }
 
 model Conversation {
+  externalConversation ExternalAppConversation?
   agentRevisionId String?
   agentRevision AgentRevision? @relation(fields: [agentId, agentRevisionId], references: [agentId, id], onDelete: Restrict, onUpdate: Restrict)
   legacyRevisionUnresolved Boolean @default(true)
@@ -1566,6 +1673,7 @@ model Message {
 // a prompt, and direct MCP deployments; there are no Skill, Sandbox, Toolkit,
 // sub-agent, or Runtime relations in this bounded context.
 model ChatAssistant {
+  externalApps ExternalApp[]
   currentRevisionVersion Int @default(0)
   revisions ChatAssistantRevision[]
   id                      String                  @id @default(cuid())
@@ -1604,6 +1712,7 @@ model ChatAssistantMcpGrant {
 }
 
 model ChatThread {
+  externalConversation ExternalAppConversation?
   assistantRevisionId String?
   assistantRevision ChatAssistantRevision? @relation(fields: [assistantId, assistantRevisionId], references: [assistantId, id], onDelete: Restrict, onUpdate: Restrict)
   legacyRevisionUnresolved Boolean @default(true)

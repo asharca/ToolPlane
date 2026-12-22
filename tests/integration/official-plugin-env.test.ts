@@ -20,6 +20,7 @@ import { getPlugin, listPluginCards, listPlugins } from "@/lib/plugins/catalog";
 import {
   clearOfficialPluginEnvPreset,
   decryptMarketInstallCustomEnvValues,
+  readOfficialPluginPreset,
   saveOfficialPluginEnvPreset,
   updatePluginEnvConfig,
 } from "@/lib/plugins/env-store";
@@ -357,7 +358,7 @@ beforeAll(async () => {
   });
   const officialListing = await db.marketListing.create({
     data: {
-      namespace: "asharca",
+      namespace: "official",
       slug: `ocr-${suffix}`,
       kind: "pi-package",
       name: "ocrplane-cli",
@@ -554,6 +555,13 @@ it("enforces official preset rules, workspace isolation, strict no-fallback prox
     },
   );
   expect(savedPreset.presetComplete).toBe(true);
+  const { slug } = await db.marketListing.findUniqueOrThrow({
+    where: { id: officialListingId },
+  });
+  expect(await readOfficialPluginPreset(slug)).toEqual({
+    OCRPLANE_BASE_URL: expect.stringContaining(platformOrigin),
+    OCRPLANE_API_KEY: PLATFORM_SECRET,
+  });
   const presetAudit = await db.auditEvent.findFirstOrThrow({
     where: { targetId: officialListingId, action: "plugin.preset.updated" },
     orderBy: { createdAt: "desc" },

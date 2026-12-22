@@ -57,6 +57,7 @@ export type WorkOutputActivity = {
   text?: string;
   toolCallId?: string;
   toolName?: string;
+  deploymentId?: string;
   deploymentName?: string;
   originalToolName?: string;
   durationMs?: number;

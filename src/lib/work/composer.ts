@@ -175,6 +175,7 @@ async function sessionScope(
   return {
     agent: { workspaceId: agent.workspaceId, ...ORDINARY_AGENT_FILTER },
     publicApiConversation: { is: null },
+    externalConversation: { is: null },
     OR: [
       {
         agentId: agent.id,

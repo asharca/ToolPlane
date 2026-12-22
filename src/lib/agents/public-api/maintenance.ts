@@ -2,7 +2,6 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { deleteAgent } from "@/lib/agents/mutations";
-import { abortAgentApiRun } from "@/lib/agents/public-api/run-control";
 
 const STALE_RUNTIME_OPERATION_MS = 15 * 60_000;
 const STALE_RUNTIME_PROVISIONING_MS = 30 * 60_000;
@@ -147,7 +146,7 @@ export async function cleanupAgentEndpointRuntimesForSource(
       endpointId: endpoint.id,
       status: { in: ["provisioning", "running"] },
     },
-    select: { id: true, publicId: true },
+    select: { id: true },
   });
   await db.agentRun.updateMany({
     where: { id: { in: activeRuns.map((run) => run.id) } },
@@ -158,7 +157,6 @@ export async function cleanupAgentEndpointRuntimesForSource(
       completedAt: new Date(),
     },
   });
-  for (const run of activeRuns) abortAgentApiRun(run.publicId);
 
   for (let pass = 0; pass < 5; pass += 1) {
     const runtimeIds = await db.agentEndpointRuntime.findMany({

@@ -23,7 +23,7 @@ import {
 } from "./native-ui";
 import type { z } from "zod";
 import { recordTaskToolActivity } from "@/lib/agents/evolution/tool-activity";
-import { publishTaskTodos } from "./live-output";
+import { notifyTaskOutput, publishTaskTodos } from "./live-output";
 import { publishWorkTodos } from "@/lib/work/run-control";
 
 async function live(tx: Prisma.TransactionClient, id: string, lease: string) {
@@ -117,6 +117,7 @@ export async function updateTaskUi(
     publishTaskTodos(taskId, committed.todos);
     if (committed.workId) publishWorkTodos(committed.workId, committed.todos);
   }
+  if (input.action === "request") notifyTaskOutput(taskId);
   return committed.result;
 }
 export async function readTaskUi(

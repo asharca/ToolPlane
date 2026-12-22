@@ -407,6 +407,7 @@ async function load(tx: Prisma.TransactionClient, input: Scope) {
       id: input.conversationId,
       agentId: input.agentId,
       agent: { workspaceId: input.workspaceId },
+      externalConversation: { is: null },
     },
     include: {
       workSession: true,

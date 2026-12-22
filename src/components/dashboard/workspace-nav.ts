@@ -1,4 +1,5 @@
 import {
+  Blocks,
   Bot,
   Boxes,
   Brain,
@@ -64,6 +65,7 @@ export const WORKSPACE_NAV_GROUPS: WorkspaceNavGroup[] = [
     items: [
       { labelKey: "modelProviders", segment: "providers", icon: Cpu },
       { labelKey: "sandboxes", segment: "sandboxes", icon: Boxes },
+      { labelKey: "externalApps", segment: "external-apps", icon: Blocks },
       { labelKey: "observability", segment: "observability", icon: ScrollText },
       { labelKey: "members", segment: "members", icon: Users },
       { labelKey: "files", segment: "files", icon: FolderOpen },

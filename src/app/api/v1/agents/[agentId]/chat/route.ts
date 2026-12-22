@@ -78,6 +78,7 @@ export const POST = withRequestLogging(
         id: body.conversationId,
         agentId,
         agent: { workspace: workspaceScopeWhere(scope) },
+        externalConversation: { is: null },
       },
       select: {
         id: true,

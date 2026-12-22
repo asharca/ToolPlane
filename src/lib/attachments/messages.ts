@@ -1,11 +1,29 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { mimeTypeForFilename } from "@/lib/file-preview";
+import {
+  type DocumentProblem,
+  type DocumentText,
+  documentText,
+} from "./document-text";
+import { isDocumentType, MAX_DOCUMENT_CHARACTERS } from "./document-types";
 import { readWorkspaceAttachment } from "./storage";
 
 export const MAX_MESSAGE_ATTACHMENTS = 5;
 const MAX_HYDRATED_BYTES = 20 * 1024 * 1024;
-const MAX_HYDRATED_TEXT_CHARACTERS = 200_000;
+const MAX_HYDRATED_TEXT_CHARACTERS = MAX_DOCUMENT_CHARACTERS;
+const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
+const DOCUMENT_WAIT_MS = 3 * 60_000;
+const DOCUMENT_PROBLEMS = {
+  encrypted: "it is password-protected",
+  empty: "it contains no text and may be a scan",
+  unreadable: "the file is damaged or not in the format its name says",
+  interrupted: "it took too much time or memory",
+  unsupported: "no document service is set up for this type",
+  pending: "it is still being processed; its text will be there in a while",
+  failed: "the document service could not process it",
+} satisfies Record<DocumentProblem, string>;
 const INTERNAL_ATTACHMENT_URL =
   /^\/api\/v1\/attachments\/([A-Za-z0-9_-]{1,128})$/;
 const IMAGE_MIME_TYPES = new Set([
@@ -23,6 +41,25 @@ const TEXT_MIME_TYPES = new Set([
   "application/json",
   "application/markdown",
 ]);
+
+/** Clients often send a generic type, so the name decides then. */
+export function attachmentMimeType(name: string, declared: string): string {
+  const type = declared.split(";", 1)[0].trim().toLowerCase();
+  return type && type !== "application/octet-stream"
+    ? type.slice(0, 120)
+    : mimeTypeForFilename(name);
+}
+
+/** What a model without a file system can be given: images, documents, text. */
+export function modelReadsAttachment(mimeType: string): boolean {
+  const type = mimeType.toLowerCase();
+  return (
+    IMAGE_MIME_TYPES.has(type) ||
+    TEXT_MIME_TYPES.has(type) ||
+    isDocumentType(type) ||
+    type.endsWith("+json")
+  );
+}
 
 type MessagePart = Record<string, unknown>;
 type MessageLike = { role: string; parts: MessagePart[] };
@@ -169,11 +206,40 @@ function validImageMagic(mimeType: string, bytes: Buffer): boolean {
   );
 }
 
-async function readAttachment(attachment: {
+type StoredAttachment = {
+  id: string;
   workspaceId: string;
+  name: string;
   storagePath: string;
   size: number;
-}): Promise<Buffer> {
+  extractedText: string | null;
+};
+
+/** A document the model cannot read is explained to it, never a failed turn. */
+function documentPart(
+  attachment: StoredAttachment,
+  document: DocumentText | null,
+  available: number,
+): { text: string; used: number } {
+  const name = JSON.stringify(attachment.name);
+  const unavailable = (reason: string) => ({
+    text: `[Attachment ${name} could not be read: ${reason}.]`,
+    used: 0,
+  });
+  if (!document) return unavailable("it is larger than 20 MB");
+  if (available <= 0)
+    return unavailable("the conversation's attachments are too long");
+  if ("problem" in document)
+    return unavailable(DOCUMENT_PROBLEMS[document.problem]);
+  const text = document.text.slice(0, available);
+  const cut = document.truncated || text.length < document.text.length;
+  return {
+    text: `[Begin attachment ${name}: extracted text, without images]\n${text}\n[End attachment ${name}${cut ? ": truncated, the rest was not read" : ""}]`,
+    used: text.length,
+  };
+}
+
+async function readAttachment(attachment: StoredAttachment): Promise<Buffer> {
   if (!Number.isSafeInteger(attachment.size) || attachment.size <= 0) {
     throw new AttachmentMessageError(500, "Attachment metadata is invalid.");
   }
@@ -202,7 +268,11 @@ async function readAttachment(attachment: {
 
 export async function hydrateWorkspaceAttachmentMessages(
   messages: readonly MessageLike[],
-  input: { workspaceId: string; scope: AttachmentScope },
+  input: {
+    workspaceId: string;
+    scope: AttachmentScope;
+    signal?: AbortSignal;
+  },
 ): Promise<MessageLike[]> {
   const ids = [
     ...new Set(
@@ -229,6 +299,7 @@ export async function hydrateWorkspaceAttachmentMessages(
       mimeType: true,
       size: true,
       storagePath: true,
+      extractedText: true,
     },
   });
   const byId = new Map(
@@ -237,6 +308,11 @@ export async function hydrateWorkspaceAttachmentMessages(
   const reads = new Map<string, Promise<Buffer>>();
   let hydratedBytes = 0;
   let hydratedTextCharacters = 0;
+  const documents: Array<{
+    part: { type: "text"; text: string };
+    attachment: StoredAttachment;
+    mimeType: string;
+  }> = [];
 
   const hydrated: MessageLike[] = [];
   for (const message of messages) {
@@ -254,16 +330,18 @@ export async function hydrateWorkspaceAttachmentMessages(
         parts.push({ type: "text", text: "[Attachment unavailable]" });
         continue;
       }
-      const mimeType = attachment.mimeType.toLowerCase();
-      if (
-        !IMAGE_MIME_TYPES.has(mimeType) &&
-        !TEXT_MIME_TYPES.has(mimeType) &&
-        !mimeType.endsWith("+json")
-      ) {
+      const mimeType = attachmentMimeType(attachment.name, attachment.mimeType);
+      if (!modelReadsAttachment(mimeType)) {
         throw new AttachmentMessageError(
           415,
           `Attachment type "${attachment.mimeType}" is not supported by this runtime.`,
         );
+      }
+      if (isDocumentType(mimeType)) {
+        const pending = { type: "text" as const, text: "" };
+        documents.push({ part: pending, attachment, mimeType });
+        parts.push(pending);
+        continue;
       }
       hydratedBytes += attachment.size;
       if (hydratedBytes > MAX_HYDRATED_BYTES) {
@@ -318,6 +396,31 @@ export async function hydrateWorkspaceAttachmentMessages(
       });
     }
     hydrated.push({ ...message, parts });
+  }
+  // Documents share what text files left over, the latest ones first.
+  let available = MAX_HYDRATED_TEXT_CHARACTERS - hydratedTextCharacters;
+  const wait = AbortSignal.timeout(DOCUMENT_WAIT_MS);
+  const signal = input.signal ? AbortSignal.any([wait, input.signal]) : wait;
+  const read = await Promise.all(
+    documents.reverse().map(async ({ part, attachment, mimeType }) => ({
+      part,
+      attachment,
+      document:
+        attachment.size > MAX_DOCUMENT_BYTES
+          ? null
+          : await documentText({
+              attachment,
+              mimeType,
+              read: () => readAttachment(attachment),
+              signal,
+            }),
+    })),
+  );
+  input.signal?.throwIfAborted();
+  for (const { part, attachment, document } of read) {
+    const { text, used } = documentPart(attachment, document, available);
+    part.text = text;
+    available -= used;
   }
   return hydrated;
 }

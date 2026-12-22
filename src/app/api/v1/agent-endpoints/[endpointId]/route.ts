@@ -83,12 +83,13 @@ export const GET = withRequestLogging(
           revision: endpoint.currentRevision.version,
           isolation_mode: endpoint.isolationMode,
           capabilities: {
-            responses: true,
-            streaming: true,
+            // Execution is retired; retained history stays readable.
+            responses: false,
+            streaming: false,
             conversations: true,
             cancellation: true,
             client_tokens: principal.scopes.includes("client_tokens:create"),
-            openai_chat_completions: true,
+            openai_chat_completions: false,
             attachments: false,
           },
           limits: {

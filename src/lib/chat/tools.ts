@@ -15,6 +15,10 @@ import {
 import { liveStatus } from "@/lib/process/supervisor";
 import { loadMcpToolPolicies } from "@/lib/workspace/mcp-tool-exposure";
 import { logRequest } from "@/lib/observability/log";
+import {
+  endUserHeaders,
+  type EndUserCredentials,
+} from "@/lib/external-apps/mcp-identity";
 import type { ChatAssistantRevisionConfig } from "./revision-types";
 import { chatRunFailures } from "./run-failures";
 import { ChatServiceError, requireChatRemoteDeployment } from "./shared";
@@ -25,6 +29,7 @@ export async function buildChatToolSet(scope: {
   workspace: WorkspaceScope;
   config: ChatAssistantRevisionConfig;
   signal?: AbortSignal;
+  endUser?: { appId: string; credentials: EndUserCredentials };
 }): Promise<AgentToolSet> {
   const authorized = await db.chatAssistant.findFirst({
     where: {
@@ -123,6 +128,26 @@ export async function buildChatToolSet(scope: {
             403,
             "Assistant MCP call was not approved",
           );
+        const deployment = grants.find(
+          (grant) => grant.deploymentId === deploymentId,
+        )?.deployment;
+        let upstreamHeaders: Readonly<Record<string, string>> | undefined;
+        if (scope.endUser) {
+          if (!deployment)
+            throw new ChatServiceError(
+              403,
+              "Assistant MCP call was not approved",
+            );
+          try {
+            upstreamHeaders = await endUserHeaders(
+              scope.endUser.appId,
+              deployment,
+              scope.endUser.credentials,
+            );
+          } catch (error) {
+            throw new McpToolNotDispatchedError(error);
+          }
+        }
         const result = await callPinnedRemoteMcpTool(
           {
             workspaceId: scope.workspace.id,
@@ -132,7 +157,10 @@ export async function buildChatToolSet(scope: {
           toolName,
           params?.arguments as Record<string, unknown>,
           pinned.allowedToolNames,
-          { signal: scope.signal },
+          {
+            signal: scope.signal,
+            ...(upstreamHeaders ? { upstreamHeaders } : {}),
+          },
           async () => {
             const current = await db.chatAssistantMcpGrant.findFirst({
               where: {

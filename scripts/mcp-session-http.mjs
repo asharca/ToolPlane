@@ -111,6 +111,14 @@ function deliver(s, m) {
       })
       .catch(() => close(s));
 }
+/** Headers of an external app's end user, encoded by the ToolPlane client. */
+function upstreamCredentials(req) {
+  const encoded = req.headers["x-toolplane-upstream-headers"];
+  return encoded
+    ? JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"))
+    : undefined;
+}
+
 export async function sessionHttp(req, res, open) {
   let created;
   try {
@@ -187,6 +195,7 @@ export async function sessionHttp(req, res, open) {
       s.upstream = await open({
         onmessage: (m) => deliver(s, m),
         onclose: () => void close(s),
+        credentials: upstreamCredentials(req),
       });
       if (!sessions.has(s.id) || res.destroyed) {
         await s.upstream.close();

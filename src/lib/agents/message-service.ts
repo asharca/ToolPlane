@@ -15,15 +15,8 @@ import {
   AttachmentWorkspaceUnavailableError,
 } from "@/lib/attachments/store";
 import { AttachmentTooLargeError } from "@/lib/attachments/storage";
-import {
-  stageAttachmentDeletion,
-  removeAttachmentPendingCleanup,
-} from "@/lib/attachments/uploads";
-import {
-  lockStorageWorkspace,
-  StorageQuotaExceededError,
-} from "@/lib/storage/user-quota";
-import { logSystemEvent } from "@/lib/observability/system";
+import { discardAttachments } from "@/lib/attachments/uploads";
+import { StorageQuotaExceededError } from "@/lib/storage/user-quota";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { Prisma } from "@prisma/client";
@@ -868,6 +861,7 @@ async function runLoadedAgentMessage(params: {
           id: body.conversationId,
           agentId: agent.id,
           agent: { workspaceId: agent.workspaceId },
+          externalConversation: { is: null },
         },
       }))
     )
@@ -888,6 +882,7 @@ async function runLoadedAgentMessage(params: {
       where: {
         agentId: agent.id,
         agent: { workspaceId: agent.workspaceId },
+        externalConversation: { is: null },
         ...(params.connectionId
           ? {
               id: body.conversationId ?? selectedIds[0] ?? "",
@@ -1338,45 +1333,9 @@ async function saveInboundUserMessage(input: {
       },
     });
   } catch (error) {
-    if (ids.length) await discardChannelFiles(workspaceId, actorId, ids);
+    await discardAttachments(workspaceId, actorId, ids);
     throw error;
   }
-}
-
-// Fence the entire failed batch first so a physical deletion failure leaves
-// the remaining objects eligible for the normal upload sweeper.
-async function discardChannelFiles(
-  workspaceId: string,
-  actorId: string,
-  ids: string[],
-) {
-  const pending = await db.$transaction(async (tx) => {
-    await lockStorageWorkspace(tx, workspaceId);
-    const staged = [];
-    for (const id of ids) {
-      const file = await stageAttachmentDeletion(
-        tx,
-        { id: workspaceId },
-        id,
-        actorId,
-      );
-      if (typeof file !== "string") staged.push(file);
-    }
-    return staged;
-  });
-  await Promise.all(
-    pending.map((file) =>
-      removeAttachmentPendingCleanup(file).catch((error) => {
-        logSystemEvent("attachments.storage.cleanup_failed", {
-          error,
-          level: "warn",
-          workspaceId,
-          actorId,
-          attributes: { attachmentId: file.id },
-        });
-      }),
-    ),
-  );
 }
 
 const pendingConfirmations = new Map<

@@ -1,0 +1,406 @@
+import "server-only";
+import { z } from "zod";
+import { requestCancellation } from "@/lib/a2a/store";
+import type { LocalA2AGrant } from "@/lib/a2a/principal";
+import { cancelChatRun } from "@/lib/chat/run-control";
+import { db } from "@/lib/db";
+import { writeAudit } from "@/lib/observability/audit";
+import {
+  resolveWorkspaceScope,
+  workspaceScopeWhere,
+} from "@/lib/workspace/scope";
+import type { WorkspaceScope } from "@/lib/workspace/scope";
+import {
+  externalAppTarget,
+  generateExternalAppKey,
+  type ExternalAppTarget,
+} from "./auth";
+import { externalAppMcp } from "./connections";
+import { ACTIVE_TASKS, removeConversation } from "./conversations";
+import { ExternalAppError } from "./errors";
+import { removeAppFiles } from "./files";
+import type { McpIdentity } from "./mcp-identity";
+
+const MAX_KEYS = 10;
+type ManageScope = WorkspaceScope<"agents">;
+
+export const ExternalAppInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  target: z.object({
+    kind: z.enum(["assistant", "agent"]),
+    id: z.string().min(1).max(100),
+  }),
+});
+
+export const ExternalAppSettings = z.object({
+  name: z.string().trim().min(1).max(80),
+  sharedMcpIds: z.array(z.string().min(1).max(100)).max(200),
+  rpmLimit: z.number().int().min(1).max(10_000),
+  dailyTurnLimit: z.number().int().min(1).max(1_000_000),
+  maxConcurrent: z.number().int().min(1).max(100),
+});
+
+export type ExternalAppListItem = {
+  id: string;
+  name: string;
+  active: boolean;
+  target: { kind: ExternalAppTarget["kind"]; name: string };
+};
+
+export type ExternalAppDetail = ExternalAppListItem & {
+  /** False once the member it runs as lost access; saving takes it over. */
+  authorized: boolean;
+  rpmLimit: number;
+  dailyTurnLimit: number;
+  maxConcurrent: number;
+  mcp: Array<{
+    id: string;
+    name: string;
+    identity: McpIdentity;
+    shared: boolean;
+  }>;
+  keys: Array<{
+    id: string;
+    name: string;
+    prefix: string;
+    createdAt: Date;
+    lastUsedAt: Date | null;
+  }>;
+};
+
+const targetNames = {
+  assistant: { select: { name: true } },
+  agent: { select: { name: true } },
+} as const;
+
+const targetView = (app: {
+  assistantId: string | null;
+  agentId: string | null;
+  assistant: { name: string } | null;
+  agent: { name: string } | null;
+}) => ({
+  kind: externalAppTarget(app).kind,
+  name: app.assistant?.name ?? app.agent?.name ?? "",
+});
+
+export async function listExternalApps(
+  scope: ManageScope,
+): Promise<ExternalAppListItem[]> {
+  const apps = await db.externalApp.findMany({
+    where: { workspace: workspaceScopeWhere(scope) },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    include: targetNames,
+  });
+  return apps.map((app) => ({
+    id: app.id,
+    name: app.name,
+    active: app.status === "active",
+    target: targetView(app),
+  }));
+}
+
+/** Everything in the workspace an app can be pointed at. */
+export async function listExternalAppTargets(scope: ManageScope) {
+  const [assistants, agents] = await Promise.all([
+    db.chatAssistant.findMany({
+      where: { workspace: workspaceScopeWhere(scope) },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+    db.agent.findMany({
+      where: { workspace: workspaceScopeWhere(scope), runtimeKind: "pi-sdk" },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+  ]);
+  return { assistants, agents };
+}
+
+export async function getExternalApp(
+  scope: ManageScope,
+  id: string,
+): Promise<ExternalAppDetail | null> {
+  const app = await db.externalApp.findFirst({
+    where: { id, workspace: workspaceScopeWhere(scope) },
+    include: {
+      ...targetNames,
+      keys: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          name: true,
+          prefix: true,
+          createdAt: true,
+          lastUsedAt: true,
+        },
+      },
+    },
+  });
+  if (!app) return null;
+  const mcp = await externalAppMcp({
+    target: externalAppTarget(app),
+    sharedMcpIds: [],
+  });
+  return {
+    id: app.id,
+    name: app.name,
+    active: app.status === "active",
+    target: targetView(app),
+    authorized: Boolean(await liveActor(app)),
+    rpmLimit: app.rpmLimit,
+    dailyTurnLimit: app.dailyTurnLimit,
+    maxConcurrent: app.maxConcurrent,
+    mcp: mcp.map(({ id, name, identity }) => ({
+      id,
+      name,
+      identity,
+      shared: app.sharedMcpIds.includes(id),
+    })),
+    keys: app.keys,
+  };
+}
+
+function liveActor(app: { workspaceId: string; actorId: string | null }) {
+  return app.actorId
+    ? resolveWorkspaceScope({ id: app.workspaceId }, app.actorId)
+    : null;
+}
+
+export async function createExternalApp(
+  scope: ManageScope,
+  input: z.infer<typeof ExternalAppInput>,
+): Promise<string> {
+  const { kind, id } = input.target;
+  return db.$transaction(async (tx) => {
+    const target =
+      kind === "assistant"
+        ? await tx.chatAssistant.findFirst({
+            where: { id, workspace: workspaceScopeWhere(scope) },
+            select: { id: true },
+          })
+        : await tx.agent.findFirst({
+            where: {
+              id,
+              workspace: workspaceScopeWhere(scope),
+              runtimeKind: "pi-sdk",
+            },
+            select: { id: true },
+          });
+    if (!target) throw new ExternalAppError("target_unavailable");
+    const app = await tx.externalApp.create({
+      data: {
+        workspaceId: scope.id,
+        name: input.name,
+        actorId: scope.actorUserId,
+        ...(kind === "assistant" ? { assistantId: id } : { agentId: id }),
+      },
+      select: { id: true },
+    });
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.create",
+      targetType: "external-app",
+      targetId: app.id,
+      changes: { target: kind, targetId: id },
+    });
+    return app.id;
+  });
+}
+
+export async function updateExternalApp(
+  scope: ManageScope,
+  id: string,
+  input: z.infer<typeof ExternalAppSettings>,
+): Promise<boolean> {
+  const app = await db.externalApp.findFirst({
+    where: { id, workspace: workspaceScopeWhere(scope) },
+  });
+  if (!app) return false;
+  const linked = new Set(
+    (
+      await externalAppMcp({ target: externalAppTarget(app), sharedMcpIds: [] })
+    ).map((mcp) => mcp.id),
+  );
+  const sharedMcpIds = input.sharedMcpIds.filter((mcpId) => linked.has(mcpId));
+  const takeOver = !(await liveActor(app));
+  return db.$transaction(async (tx) => {
+    const updated = await tx.externalApp.updateMany({
+      where: { id, workspace: workspaceScopeWhere(scope) },
+      data: {
+        ...input,
+        sharedMcpIds,
+        ...(takeOver ? { actorId: scope.actorUserId } : {}),
+      },
+    });
+    if (!updated.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.update",
+      targetType: "external-app",
+      targetId: id,
+      changes: { ...input, sharedMcpIds, takeOver },
+    });
+    return true;
+  });
+}
+
+export async function setExternalAppActive(
+  scope: ManageScope,
+  id: string,
+  active: boolean,
+): Promise<boolean> {
+  const updated = await db.$transaction(async (tx) => {
+    const result = await tx.externalApp.updateMany({
+      where: { id, workspace: workspaceScopeWhere(scope) },
+      data: { status: active ? "active" : "disabled" },
+    });
+    if (!result.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: active ? "external_app.enable" : "external_app.disable",
+      targetType: "external-app",
+      targetId: id,
+    });
+    return true;
+  });
+  if (updated && !active) await stopRunningTurns(scope, id);
+  return updated;
+}
+
+/** New turns are already refused, so this covers everything still running. */
+async function stopRunningTurns(scope: ManageScope, appId: string) {
+  const conversations = await db.externalAppConversation.findMany({
+    where: { appId, app: { workspace: workspaceScopeWhere(scope) } },
+    select: { chatThreadId: true, conversationId: true },
+  });
+  const [turns, tasks] = await Promise.all([
+    db.chatTurn.findMany({
+      where: {
+        status: "pending",
+        threadId: {
+          in: conversations.flatMap((row) => row.chatThreadId ?? []),
+        },
+      },
+      select: { id: true, threadId: true },
+    }),
+    db.a2ATask.findMany({
+      where: {
+        state: { in: ACTIVE_TASKS },
+        entryReceipts: {
+          some: {
+            binding: {
+              kind: "chat",
+              sourceId: {
+                in: conversations.flatMap((row) => row.conversationId ?? []),
+              },
+            },
+          },
+        },
+      },
+      select: { id: true, grant: true },
+    }),
+  ]);
+  await Promise.allSettled([
+    ...turns.map((turn) => cancelChatRun(scope, turn.threadId, turn.id)),
+    ...tasks.map((task) =>
+      requestCancellation(task.grant as unknown as LocalA2AGrant, task.id),
+    ),
+  ]);
+}
+
+/**
+ * Removes the app only after its conversations, so none of them survives as an
+ * ordinary workspace conversation. A conversation still stopping interrupts it;
+ * the app stays disabled and deleting again continues.
+ */
+export async function deleteExternalApp(
+  scope: ManageScope,
+  id: string,
+): Promise<boolean> {
+  if (!(await setExternalAppActive(scope, id, false))) return false;
+  const app = await db.externalApp.findFirst({
+    where: { id, workspace: workspaceScopeWhere(scope) },
+    include: { conversations: true },
+  });
+  if (!app) return false;
+  for (const conversation of app.conversations)
+    await removeConversation(
+      scope.id,
+      scope.actorUserId,
+      externalAppTarget(app).id,
+      conversation,
+    );
+  await removeAppFiles(id);
+  return db.$transaction(async (tx) => {
+    const removed = await tx.externalApp.deleteMany({
+      where: { id, workspace: workspaceScopeWhere(scope) },
+    });
+    if (!removed.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.delete",
+      targetType: "external-app",
+      targetId: id,
+    });
+    return true;
+  });
+}
+
+/** The only place a plaintext key exists; the database keeps its hash. */
+export async function createExternalAppKey(
+  scope: ManageScope,
+  appId: string,
+  name: string,
+): Promise<string | null> {
+  const { token, tokenHash, prefix } = generateExternalAppKey();
+  return db.$transaction(async (tx) => {
+    const app = await tx.externalApp.findFirst({
+      where: { id: appId, workspace: workspaceScopeWhere(scope) },
+      select: { _count: { select: { keys: true } } },
+    });
+    if (!app || app._count.keys >= MAX_KEYS) return null;
+    const key = await tx.externalAppKey.create({
+      data: { appId, name, tokenHash, prefix },
+      select: { id: true },
+    });
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.key.create",
+      targetType: "external-app",
+      targetId: appId,
+      changes: { keyId: key.id, prefix },
+    });
+    return token;
+  });
+}
+
+export async function revokeExternalAppKey(
+  scope: ManageScope,
+  appId: string,
+  keyId: string,
+): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const removed = await tx.externalAppKey.deleteMany({
+      where: {
+        id: keyId,
+        appId,
+        app: { workspace: workspaceScopeWhere(scope) },
+      },
+    });
+    if (!removed.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.key.revoke",
+      targetType: "external-app",
+      targetId: appId,
+      changes: { keyId },
+    });
+    return true;
+  });
+}

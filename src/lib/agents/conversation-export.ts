@@ -328,6 +328,7 @@ export async function handleConversationExport(
         id: conversationId,
         agentId,
         publicApiConversation: null,
+        externalConversation: { is: null },
         agent: {
           workspace: workspaceAccessWhere(user.id),
         },
@@ -413,6 +414,7 @@ export async function handleConversationExport(
         id: conversationId,
         agentId,
         publicApiConversation: null,
+        externalConversation: { is: null },
         agent: {
           workspace: {
             id: conversation.agent.workspaceId,

@@ -21,6 +21,11 @@ async function authorizedAttachment(req: Request, attachmentId: string) {
       id: attachmentId,
       status: "ready",
       workspace: workspaceAccessWhere(user.id),
+      externalFile: { is: null },
+      NOT: [
+        { conversation: { externalConversation: { isNot: null } } },
+        { chatThread: { externalConversation: { isNot: null } } },
+      ],
     },
     select: {
       id: true,

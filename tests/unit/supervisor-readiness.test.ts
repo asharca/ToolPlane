@@ -50,6 +50,9 @@ vi.mock("@/lib/observability/events", () => ({
   recordEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("@/lib/runtime/instance", () => ({
+  runtimeInstanceId: async () => "fixture-instance",
+}));
 vi.mock("@/lib/sandboxes/connector-broker", () => ({
   ensureConnectorBroker: mocks.ensureConnectorBroker,
 }));

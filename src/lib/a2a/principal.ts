@@ -37,6 +37,8 @@ export type LocalA2AGrant = {
     sourceId: string;
     conversationId?: string;
     sourceAgentId: string;
+    /** Set when an external app's end user owns this conversation. */
+    externalAppId?: string;
     channelId?: string;
     channelSource?: {
       platform: string;

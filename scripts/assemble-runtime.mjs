@@ -437,6 +437,9 @@ await copyRuntimePackage("undici");
 // Copy the complete locked package and its production dependencies, not just
 // the files Next happened to trace for a particular route.
 await copyRuntimePackage("@a2a-js/sdk");
+// scripts/document-text.mjs reads attached documents with these.
+await copyRuntimePackage("unpdf");
+await copyRuntimePackage("word-extractor");
 const streamdownNodeModules = enclosingNodeModules(
   await realpath(path.join(root, "node_modules", "@streamdown", "code")),
 );
@@ -546,6 +549,7 @@ for (const [entry, description] of [
   ],
   ["scripts/mcp-server.mjs", "built-in MCP runtime"],
   ["scripts/mcp-http-bridge.mjs", "remote MCP runtime"],
+  ["scripts/document-text.mjs", "attached document reader"],
   ["scripts/sandbox-mcp-server.mjs", "sandbox MCP runtime"],
   ["scripts/sandbox-environment.sh", "sandbox package list replay"],
   ["scripts/ssh-sandbox-adapter.mjs", "SSH sandbox OpenSSH adapter"],

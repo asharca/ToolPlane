@@ -92,6 +92,7 @@ export async function handleConversationToolApprovals(
             id: conversationId,
             agentId,
             agent: { workspaceId: agent.workspaceId },
+            externalConversation: { is: null },
           },
         }))
       )

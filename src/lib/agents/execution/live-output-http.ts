@@ -72,6 +72,7 @@ async function conversationObservation(
       agentId,
       agent: { workspaceId: agent.workspaceId },
       workSession: null,
+      externalConversation: { is: null },
     },
     select: { id: true },
   });

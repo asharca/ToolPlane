@@ -412,27 +412,6 @@ export async function getAgentForRun(agentId: string, workspaceId: string) {
   });
 }
 
-// Explicit internal loader for the public execution path. Unlike
-// getAgentForRun, this requires the hidden Agent to be linked to the exact
-// ready allocation, so it cannot become a general sub-agent escape hatch.
-export async function getAgentEndpointRuntimeForExecution(
-  workspaceId: string,
-  agentId: string,
-  allocationId: string,
-) {
-  return db.agent.findFirst({
-    where: {
-      id: agentId,
-      workspaceId,
-      workspace: { status: "active" },
-      publicRuntimeAllocation: {
-        is: { id: allocationId, status: "ready" },
-      },
-    },
-    include: { provider: true, ...TOOL_INCLUDE },
-  });
-}
-
 export async function listConversations(
   workspaceId: string,
   agentIds: string[],
@@ -443,6 +422,7 @@ export async function listConversations(
       agent: { workspaceId },
       workSession: null,
       prewarmedById: null,
+      externalConversation: { is: null },
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 200,
@@ -468,7 +448,11 @@ export async function getConversation(
   workspaceId: string,
 ) {
   const conversation = await db.conversation.findFirst({
-    where: { id: conversationId, agent: { workspaceId } },
+    where: {
+      id: conversationId,
+      agent: { workspaceId },
+      externalConversation: { is: null },
+    },
     include: {
       messages: {
         where: { supersededAt: null },

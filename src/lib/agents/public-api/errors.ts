@@ -46,18 +46,6 @@ export function publicErrorMessage(code: AgentApiErrorCode): string {
   return agentApiFailures.text(code);
 }
 
-/** Restore only stable, public error codes persisted on a durable AgentRun. */
-export function agentApiErrorFromStoredCode(
-  code: string | null | undefined,
-): AgentApiError {
-  const resolved = agentApiFailures.is(code) ? code : "upstream_error";
-  return new AgentApiError(
-    resolved,
-    publicErrorMessage(resolved),
-    statusForCode(resolved),
-  );
-}
-
 export function errorResponse(
   error: AgentApiError | AgentApiErrorCode,
   requestId?: string,

@@ -59,7 +59,7 @@ export const agentPublicApiOpenApi = {
     "/api/openai/v1/chat/completions": {
       post: {
         deprecated: true,
-        summary: "Retired legacy OpenAI-compatible execution",
+        summary: "Retired; external apps use /api/openai/v1/responses",
         responses: { "410": { $ref: "#/components/responses/retired" } },
       },
     },

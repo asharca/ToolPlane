@@ -489,6 +489,9 @@ function dockerCreateArgs() {
     CONTAINER,
     "--label",
     `toolplane.sandbox=${SANDBOX_ID}`,
+    ...(process.env.SANDBOX_INSTANCE_ID
+      ? ["--label", `toolplane.instance=${process.env.SANDBOX_INSTANCE_ID}`]
+      : []),
     "--label",
     `toolplane.user-env-keys=${USER_ENV_KEYS_LABEL}`,
     "--workdir",

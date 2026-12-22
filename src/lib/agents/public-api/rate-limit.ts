@@ -58,6 +58,18 @@ async function takeCounter(
   };
 }
 
+/** Takes one unit of every window together, or none when any is used up. */
+export async function takeUsageCounters(
+  counters: ReadonlyArray<{ key: string; limit: number; seconds: number }>,
+): Promise<void> {
+  const nowMs = Date.now();
+  await db.$transaction(async (tx) => {
+    for (const { key, limit, seconds } of counters)
+      if (!(await takeCounter(tx, key, limit, seconds, nowMs)))
+        throw rateLimitError(nowMs, seconds);
+  });
+}
+
 /**
  * Uses atomic Postgres counters, so limits remain valid across app workers.
  * All four counters share one transaction. A stricter client bucket can reject

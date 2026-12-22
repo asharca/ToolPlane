@@ -65,6 +65,7 @@ export async function executeRuntimeCommand(input: {
         id: input.conversationId,
         agentId: input.agentId,
         agent: { workspaceId: input.workspaceId },
+        externalConversation: { is: null },
       },
       include: {
         workSession: true,
