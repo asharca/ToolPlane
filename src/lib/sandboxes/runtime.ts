@@ -980,6 +980,24 @@ export async function removeDockerVolumeStrict(
   );
 }
 
+/** Sandbox IDs of every container this instance created, running or stopped. */
+export async function listInstanceSandboxContainers(
+  instanceId: string,
+): Promise<Array<{ sandboxId: string; running: boolean }>> {
+  const output = await runDocker([
+    "ps",
+    "-a",
+    "--filter",
+    `label=toolplane.instance=${instanceId}`,
+    "--format",
+    `{{.Label "toolplane.sandbox"}}\t{{.State}}`,
+  ]);
+  return output.split(/\r?\n/).flatMap((line) => {
+    const [sandboxId, state] = line.trim().split("\t");
+    return sandboxId ? [{ sandboxId, running: state === "running" }] : [];
+  });
+}
+
 const SESSION_MCP_CONTAINER_PATTERN =
   /^toolplane-mcp-(session-mcp-[a-f0-9]{64})$/;
 

@@ -9,6 +9,7 @@ import {
   reconcileVms,
   stopIdleVms,
 } from "@/lib/sandboxes/vm/maintenance";
+import { listOrphanedSandboxContainers } from "@/lib/sandboxes/orphans";
 import { reapPrewarmedConversations } from "@/lib/work/sessions";
 import { startVmProxy, stopVmProxy } from "@/lib/sandboxes/vm/egress-proxy";
 import { runPendingGithubResourceSyncJobs } from "@/lib/plugins/indexer";
@@ -141,6 +142,29 @@ async function registerNodeOwned() {
     }
   }
 
+  // Report only: a container without a record may still hold a user's files.
+  async function reportOrphanedSandboxContainers(): Promise<void> {
+    try {
+      const orphans = await listOrphanedSandboxContainers();
+      if (orphans.length)
+        logSystemEvent("runtime.sandbox.orphan_containers", {
+          domain: "runtime",
+          level: "warn",
+          attributes: {
+            count: orphans.length,
+            running: orphans.filter((orphan) => orphan.running).length,
+            sandboxIds: orphans.slice(0, 50).map((orphan) => orphan.sandboxId),
+          },
+        });
+    } catch (error) {
+      logSystemEvent("runtime.sandbox.orphan_scan_failed", {
+        domain: "runtime",
+        level: "warn",
+        error,
+      });
+    }
+  }
+
   async function reconcileSandboxCopies(attempt = 1): Promise<void> {
     try {
       const { reconcileSandboxVolumeCopies } = await import(
@@ -202,6 +226,7 @@ async function registerNodeOwned() {
     await ensureSandboxNetwork();
     await reconcileDeploymentConfigHelpers();
     await reconcileSandboxCopies();
+    await reportOrphanedSandboxContainers();
     await reconcileVms();
     await reapOrphanedProcesses();
     const { reconcileDeployments } = await import("@/lib/process/reconcile");

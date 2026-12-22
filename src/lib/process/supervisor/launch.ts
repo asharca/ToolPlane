@@ -13,6 +13,7 @@ import {
 import { db } from "@/lib/db";
 import { recordEvent } from "@/lib/observability/events";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
+import { runtimeInstanceId } from "@/lib/runtime/instance";
 import { ensureConnectorBroker } from "@/lib/sandboxes/connector-broker";
 import {
   dockerRuntimeRegistered,
@@ -528,6 +529,7 @@ export async function launchProcess(
               MCP_PORT: "0",
               MCP_NAME: managedSpec.name,
               SANDBOX_ID: managedSpec.sandboxId,
+              SANDBOX_INSTANCE_ID: await runtimeInstanceId(),
               SANDBOX_KIND: managedSpec.sandboxKind,
               SANDBOX_SSH_CONFIG: sshRuntime
                 ? JSON.stringify(sshRuntime.config)
