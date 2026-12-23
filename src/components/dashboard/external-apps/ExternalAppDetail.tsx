@@ -28,6 +28,7 @@ import {
   updateExternalAppAction,
 } from "@/lib/external-apps/actions";
 import type { ExternalAppDetail } from "@/lib/external-apps/service";
+import { ExternalAppMcpPolicyFields } from "./ExternalAppMcpPolicyFields";
 import { ExternalAppWidgetSection } from "./ExternalAppWidgetSection";
 import { useExternalAppAction } from "./useExternalAppAction";
 
@@ -236,12 +237,6 @@ function Keys({ slug, app }: SectionProps) {
 }
 
 const LIMITS = ["rpmLimit", "dailyTurnLimit", "maxConcurrent"] as const;
-const IDENTITY_LABEL = {
-  shared: "identityShared",
-  user: "identityUser",
-  anonymous: "identityAnonymous",
-  refused: "identityRefused",
-} as const;
 
 function Settings({ slug, app }: SectionProps) {
   const t = useTranslations("console.externalApps");
@@ -256,6 +251,9 @@ function Settings({ slug, app }: SectionProps) {
   const [shared, setShared] = useState(
     () => new Set(app.mcp.flatMap((mcp) => (mcp.shared ? [mcp.id] : []))),
   );
+  const [requireUserMcpTokens, setRequireUserMcpTokens] = useState(
+    app.requireUserMcpTokens,
+  );
   return (
     <DashboardPanel title={t("settings")}>
       <form
@@ -267,6 +265,7 @@ function Settings({ slug, app }: SectionProps) {
               updateExternalAppAction(slug, app.id, {
                 name,
                 sharedMcpIds: [...shared],
+                requireUserMcpTokens,
                 rpmLimit: Number(limits.rpmLimit),
                 dailyTurnLimit: Number(limits.dailyTurnLimit),
                 maxConcurrent: Number(limits.maxConcurrent),
@@ -311,49 +310,22 @@ function Settings({ slug, app }: SectionProps) {
           ))}
         </div>
         {app.mcp.length ? (
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">{t("mcp")}</legend>
-            <p className="text-xs text-muted-foreground">
-              {t("mcpDescription")}
-            </p>
-            <ul className="divide-y divide-border rounded-xl border border-border">
-              {app.mcp.map((mcp) => (
-                <li
-                  key={mcp.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{mcp.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {t(
-                        IDENTITY_LABEL[
-                          shared.has(mcp.id) ? "shared" : mcp.identity
-                        ],
-                      )}
-                      {mcp.identity === "user" && !shared.has(mcp.id) ? (
-                        <span className="font-mono"> · {mcp.id}</span>
-                      ) : null}
-                    </p>
-                  </div>
-                  {mcp.identity === "anonymous" ? null : (
-                    <Switch
-                      checked={shared.has(mcp.id)}
-                      disabled={pending}
-                      ariaLabel={t("shareFor", { name: mcp.name })}
-                      onCheckedChange={(checked) =>
-                        setShared((current) => {
-                          const next = new Set(current);
-                          if (checked) next.add(mcp.id);
-                          else next.delete(mcp.id);
-                          return next;
-                        })
-                      }
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-          </fieldset>
+          <ExternalAppMcpPolicyFields
+            mcp={app.mcp}
+            shared={shared}
+            onToggleShared={(mcpId, checked) =>
+              setShared((current) => {
+                const next = new Set(current);
+                if (checked) next.add(mcpId);
+                else next.delete(mcpId);
+                return next;
+              })
+            }
+            requireUserMcpTokens={requireUserMcpTokens}
+            onRequireUserMcpTokensChange={setRequireUserMcpTokens}
+            disabled={pending}
+            showConnectionRef
+          />
         ) : null}
         <Button
           type="submit"

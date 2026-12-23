@@ -32,6 +32,50 @@ export function mcpIdentity(
   return authType === undefined || authType === "none" ? "anonymous" : "user";
 }
 
+/**
+ * Whether an MCP connection may be exposed during one external turn.
+ * "user" connections are included only when this turn supplies their credentials;
+ * "refused" connections stay hidden unless explicitly shared.
+ */
+export function isMcpAvailableForExternalTurn(
+  deployment: McpDeployment,
+  sharedMcpIds: readonly string[],
+  credentials: EndUserCredentials | undefined,
+): boolean {
+  const identity = mcpIdentity(deployment, sharedMcpIds);
+  if (identity === "shared" || identity === "anonymous") return true;
+  if (identity === "user") return Boolean(credentials?.[deployment.id]);
+  return false;
+}
+
+async function liveExternalAppPolicy(appId: string) {
+  const app = await db.externalApp.findUnique({
+    where: { id: appId },
+    select: { status: true, sharedMcpIds: true },
+  });
+  if (app?.status !== "active") throw new Error("MCP_SESSION_FORBIDDEN");
+  return app;
+}
+
+export async function allowedExternalDeploymentIds(
+  appId: string,
+  deployments: readonly McpDeployment[],
+  credentials: EndUserCredentials | undefined,
+): Promise<Set<string>> {
+  const app = await liveExternalAppPolicy(appId);
+  return new Set(
+    deployments
+      .filter((deployment) =>
+        isMcpAvailableForExternalTurn(
+          deployment,
+          app.sharedMcpIds,
+          credentials,
+        ),
+      )
+      .map((deployment) => deployment.id),
+  );
+}
+
 /** The headers to act as this end user, or undefined to use the connection as is. */
 export async function endUserHeaders(
   appId: string,
@@ -54,9 +98,13 @@ export async function endUserHeaders(
 
 const credentialGlobal = globalThis as typeof globalThis & {
   __externalAppTaskCredentials?: Map<string, EndUserCredentials>;
+  __externalAppTaskCredentialReleases?: Map<string, () => void>;
 };
 credentialGlobal.__externalAppTaskCredentials ??= new Map();
+credentialGlobal.__externalAppTaskCredentialReleases ??= new Map();
 const taskCredentials = credentialGlobal.__externalAppTaskCredentials;
+const taskCredentialReleases =
+  credentialGlobal.__externalAppTaskCredentialReleases;
 
 /** Holds the credentials in memory until the Agent task settles; a restart drops them. */
 export function holdTaskCredentials(
@@ -64,11 +112,15 @@ export function holdTaskCredentials(
   credentials: EndUserCredentials,
   deadline: Date,
 ) {
+  taskCredentialReleases.get(taskId)?.();
   taskCredentials.set(taskId, credentials);
   const release = () => {
     clearTimeout(timer);
     unsubscribe();
-    taskCredentials.delete(taskId);
+    if (taskCredentialReleases.get(taskId) === release) {
+      taskCredentialReleases.delete(taskId);
+      taskCredentials.delete(taskId);
+    }
   };
   const unsubscribe = subscribeTaskOutput((id) => {
     if (id === taskId && taskOutput(taskId)?.done) release();
@@ -78,9 +130,72 @@ export function holdTaskCredentials(
     Math.max(0, deadline.getTime() - Date.now()),
   );
   timer.unref?.();
+  taskCredentialReleases.set(taskId, release);
 }
 
 type RootEntry = { taskId: string; appId: string };
+
+async function filterExternalDeployments(
+  root: RootEntry,
+  deploymentIds: readonly string[],
+): Promise<string[]> {
+  const app = await liveExternalAppPolicy(root.appId);
+  if (deploymentIds.length === 0) return [];
+  const deployments = await db.deployment.findMany({
+    where: { id: { in: [...deploymentIds] } },
+    select: { id: true, source: true, installCfg: true },
+  });
+  const credentials = taskCredentials.get(root.taskId);
+  const allowed = new Set(
+    deployments
+      .filter((deployment) =>
+        isMcpAvailableForExternalTurn(
+          deployment,
+          app.sharedMcpIds,
+          credentials,
+        ),
+      )
+      .map((deployment) => deployment.id),
+  );
+  return deploymentIds.filter((id) => allowed.has(id));
+}
+
+/**
+ * Returns the deployment IDs allowed for an external-app Agent task, or null
+ * when the task does not belong to an external app.
+ */
+export async function externalTaskAllowedDeploymentIds(
+  task: { id: string; rootTaskId?: string | null; grant?: LocalA2AGrant },
+  deploymentIds: readonly string[],
+): Promise<string[] | null> {
+  let root: RootEntry | null = null;
+  if (!task.rootTaskId && task.grant) {
+    const appId = task.grant.entryPolicy?.externalAppId;
+    root = appId ? { taskId: task.id, appId } : null;
+  } else {
+    const taskId = task.rootTaskId ?? task.id;
+    const row = await db.a2ATask.findUnique({
+      where: { id: taskId },
+      select: { grant: true },
+    });
+    const appId = (row?.grant as unknown as LocalA2AGrant | undefined)
+      ?.entryPolicy?.externalAppId;
+    root = appId ? { taskId, appId } : null;
+  }
+  return root ? filterExternalDeployments(root, deploymentIds) : null;
+}
+
+/**
+ * Returns the deployment IDs allowed for an external-app Agent session, or null
+ * outside external apps.
+ */
+export async function sessionExternalAllowedDeploymentIds(
+  context: SessionMcpContext,
+  deploymentIds: readonly string[],
+): Promise<string[] | null> {
+  const root = await externalRoot(context);
+  return root ? filterExternalDeployments(root, deploymentIds) : null;
+}
 
 /** The external turn an Agent session belongs to, including delegated children. */
 async function externalRoot(

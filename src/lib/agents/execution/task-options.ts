@@ -48,6 +48,7 @@ import { resolveSessionExternalSandboxes } from "@/lib/agents/external-sandboxes
 import { prewarmAgentComputer } from "@/lib/agents/computer";
 import { sessionMcpServers as pinnedSessionMcpServers } from "@/lib/agents/session-mcp-servers";
 import { hasNativeConversationHistory } from "@/lib/agents/conversation-context";
+import { externalTaskAllowedDeploymentIds } from "@/lib/external-apps/mcp-identity";
 import { workTurnContext } from "./work-turn-context";
 import { parseRuntimeCommand } from "@/lib/agents/runtime-commands";
 import type { SandboxRuntimeMessage } from "@/lib/agents/sandbox-runtime";
@@ -227,7 +228,11 @@ export async function localTaskOptions(
         "id" in skill && typeof skill.id === "string" ? skill.id : "",
       ),
     );
-  const deploymentIds = resolved.deploymentIds;
+  const externalDeploymentIds = await externalTaskAllowedDeploymentIds(
+    { id: row.id, rootTaskId: row.rootTaskId, grant },
+    resolved.deploymentIds,
+  );
+  const deploymentIds = externalDeploymentIds ?? resolved.deploymentIds;
   const {
     attached: externalSandboxes,
     computer,

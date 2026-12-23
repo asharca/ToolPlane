@@ -28,7 +28,7 @@ import { useExternalAppAction } from "./useExternalAppAction";
 
 type WidgetApp = Pick<
   ExternalAppDetail,
-  "id" | "name" | "target" | "mcp" | "widget"
+  "id" | "name" | "target" | "mcp" | "requireUserMcpTokens" | "widget"
 >;
 
 const TEXTAREA_CLASS =
@@ -93,6 +93,10 @@ export function ExternalAppWidgetSection({
     (mcp) =>
       !mcp.shared && (mcp.identity === "user" || mcp.identity === "refused"),
   );
+  const hasUnsharedUserMcp = app.mcp.some(
+    (mcp) => !mcp.shared && mcp.identity === "user",
+  );
+  const blockedByStrictMcp = app.requireUserMcpTokens && hasUnsharedUserMcp;
   const parsedOrigins = splitLines(originsText);
   const needsAgentConfirm = isAgent && enabled && !app.widget.enabled;
   const snippetAttrs = app.widget.publicId
@@ -176,7 +180,14 @@ export function ExternalAppWidgetSection({
           </Alert>
         ) : null}
 
-        {hasRestrictedMcp ? (
+        {blockedByStrictMcp ? (
+          <Alert variant="warning">
+            <AlertIcon />
+            <AlertContent>
+              <AlertDescription>{t("mcpStrictWarning")}</AlertDescription>
+            </AlertContent>
+          </Alert>
+        ) : hasRestrictedMcp ? (
           <Alert variant="warning">
             <AlertIcon />
             <AlertContent>
