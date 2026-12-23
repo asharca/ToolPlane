@@ -234,7 +234,7 @@ describe("skill upload parsing", () => {
         {},
         form({ repo: "https://attacker.example/skill" }),
       ),
-    ).toEqual({ error: "invalidUpload" });
+    ).toEqual({ error: "githubInvalidUrl" });
   });
   it("binds ZIP root selection to previewed archive bytes and rejects empty explicit selection", async () => {
     const files = [
