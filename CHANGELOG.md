@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.49.0](https://github.com/asharca/ToolPlane/compare/v0.48.1...v0.49.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **channels:** 频道统一归属 Agent 并支持 Discord 文件投递 ([#358](https://github.com/asharca/ToolPlane/issues/358))
+
+### Features
+
+* **a2a:** 远程 Agent 的后续任务沿用同一远端会话 ([#384](https://github.com/asharca/ToolPlane/issues/384)) ([5e13a91](https://github.com/asharca/ToolPlane/commit/5e13a918d0fa584a429a954753011803f050a517))
+* **admin:** 增强管理后台态势分析与排障下钻体验 ([#392](https://github.com/asharca/ToolPlane/issues/392)) ([5aab8ec](https://github.com/asharca/ToolPlane/commit/5aab8ec178388fbf0677ef13ae4c8eb6f2368061))
+* **agents:** 优化会话启动与并发删除，支持环境变量注入专属电脑 ([#353](https://github.com/asharca/ToolPlane/issues/353)) ([dc535ea](https://github.com/asharca/ToolPlane/commit/dc535ea4b5581a6dd16454ee3c9216aff299d9c6))
+* **agents:** 支持批量清理会话、大文件流式传输、自定义模型上限与运行时镜像自拉取 ([#386](https://github.com/asharca/ToolPlane/issues/386)) ([b7e6114](https://github.com/asharca/ToolPlane/commit/b7e6114e011cf216187b3b763cd0ff286da3929e))
+* **channels:** 频道统一归属 Agent 并支持 Discord 文件投递 ([#358](https://github.com/asharca/ToolPlane/issues/358)) ([3f756fe](https://github.com/asharca/ToolPlane/commit/3f756fef23747829397f7df01834af7d26251863))
+* **composer:** 将推理强度并入模型选择器 ([#376](https://github.com/asharca/ToolPlane/issues/376)) ([cd5b12c](https://github.com/asharca/ToolPlane/commit/cd5b12c38237f82b4a253245ef776ee602ec0442))
+* **control:** 新增工作区控制面 API、原生内置工具与 tp CLI ([#393](https://github.com/asharca/ToolPlane/issues/393)) ([1fb67e5](https://github.com/asharca/ToolPlane/commit/1fb67e5a733c48099349090811a660d7e7094d13))
+* **conversation:** 按段折叠过程步骤并平滑输出流式文字 ([#360](https://github.com/asharca/ToolPlane/issues/360)) ([203030a](https://github.com/asharca/ToolPlane/commit/203030a767960cdd9590eb10e361c93c25859da4))
+* **external-apps:** 支持外部应用通过 OpenAI Responses API 调用助手或智能体 ([#394](https://github.com/asharca/ToolPlane/issues/394)) ([22d7501](https://github.com/asharca/ToolPlane/commit/22d7501467aea2419b62421dedcaaece528d9a59))
+* **feedback:** 改用原地抽屉与原生截帧并补齐对话失败重试 ([#390](https://github.com/asharca/ToolPlane/issues/390)) ([780e296](https://github.com/asharca/ToolPlane/commit/780e2967362ec1d16f81a316e5cc8f257bbe6d18))
+* **mcp:** 移除页面外层滚动条并优化各 MCP 页面布局与交互 ([#357](https://github.com/asharca/ToolPlane/issues/357)) ([39fea8a](https://github.com/asharca/ToolPlane/commit/39fea8a2464640beb850512d1fdd0bbbd8752fee))
+* **plugins:** 支持直接同步只含 SKILL.md 的 Agent Skills 仓库 ([#388](https://github.com/asharca/ToolPlane/issues/388)) ([128cf0f](https://github.com/asharca/ToolPlane/commit/128cf0f27617d33636ef13bf2321ed70e863a331))
+* **work:** 发送第一条消息前浏览器面板显示预热沙箱的画面 ([#382](https://github.com/asharca/ToolPlane/issues/382)) ([7f8e460](https://github.com/asharca/ToolPlane/commit/7f8e460b8dfb7a465982e1af31bdcd0aa66f2aaf))
+
+
+### Bug Fixes
+
+* **a2a:** 回合自动附带 outputs 产物时按内容摘要去重 ([#389](https://github.com/asharca/ToolPlane/issues/389)) ([e6cb84f](https://github.com/asharca/ToolPlane/commit/e6cb84f9458e04e6c2b24f0fcbf1255aa8413a15))
+* **agents:** 记录专属电脑不可用原因并拒绝缓存空 Pi SDK 归档 ([#337](https://github.com/asharca/ToolPlane/issues/337)) ([a7ca1d8](https://github.com/asharca/ToolPlane/commit/a7ca1d835a10bfae47a84a4ee83b0d207e85de74))
+* **chat:** 助手 MCP 连接不可用时给出明确的失败原因 ([#374](https://github.com/asharca/ToolPlane/issues/374)) ([add07cc](https://github.com/asharca/ToolPlane/commit/add07cc8a25caacc4d7cc53ef38fc95d15dcf4a3))
+* **console:** 修正旧插件源和 Token 设置地址的重定向 ([#365](https://github.com/asharca/ToolPlane/issues/365)) ([ec574dc](https://github.com/asharca/ToolPlane/commit/ec574dcc97f6ed4bc3c02d3a5ad6a3cc2693bdb3))
+* **conversation:** 去掉对话过程中重复显示的标题、待办和状态 ([#361](https://github.com/asharca/ToolPlane/issues/361)) ([4f69d05](https://github.com/asharca/ToolPlane/commit/4f69d05827376027c89b5338d6840bf8d88fdabb))
+* **conversation:** 去掉过程中的重复行并以文本显示工具输出 ([#362](https://github.com/asharca/ToolPlane/issues/362)) ([5c03ba8](https://github.com/asharca/ToolPlane/commit/5c03ba8d7e1abecf7d789d3e9ab81fe1fe195e79))
+* **observability:** 修复日志预览按钮遮挡首列文字 ([#359](https://github.com/asharca/ToolPlane/issues/359)) ([6ed7eff](https://github.com/asharca/ToolPlane/commit/6ed7eff54a83d0ce9ca90451762aa18c1b55848b))
+* **observability:** 失败的 MCP 调用显示错误码而不是事件名 ([#372](https://github.com/asharca/ToolPlane/issues/372)) ([0c33f7b](https://github.com/asharca/ToolPlane/commit/0c33f7be1f3b6f9516ce9429fc07ca3ea7e689fc))
+* **sandboxes:** 修复专属电脑恢复超时与错误态死锁并拆分 VM 休眠配置 ([#355](https://github.com/asharca/ToolPlane/issues/355)) ([7f80ff2](https://github.com/asharca/ToolPlane/commit/7f80ff2b4e0673aaad02cd81e033988ac4b4aae0))
+* **sandboxes:** 开启专属电脑时保留会话浏览器，并防止电脑里的 Firefox 被换成 snap ([#383](https://github.com/asharca/ToolPlane/issues/383)) ([8414f10](https://github.com/asharca/ToolPlane/commit/8414f10b00604162010d3403673a23cdea9dcca6))
+* **security:** 升级 undici 与 @modelcontextprotocol/sdk 修复多项高危漏洞 ([#381](https://github.com/asharca/ToolPlane/issues/381)) ([0a81ea6](https://github.com/asharca/ToolPlane/commit/0a81ea6a537807282e7b85b076b735cf7f47affb))
+* **skills:** 技能页标题使用首字母大写的文案 ([#366](https://github.com/asharca/ToolPlane/issues/366)) ([564161d](https://github.com/asharca/ToolPlane/commit/564161d6ad7f98d0aeecb19803c9b2cabfbe33bf))
+* **tokens:** 去掉令牌列表中重复的分隔符 ([#373](https://github.com/asharca/ToolPlane/issues/373)) ([0ed8aec](https://github.com/asharca/ToolPlane/commit/0ed8aec77ac5b1cf91fcb0f5cf9709d87de5b82d))
+* **work:** 修复侧栏预览随后台刷新闪烁、打开面板时对话回滚 ([#387](https://github.com/asharca/ToolPlane/issues/387)) ([b6ae299](https://github.com/asharca/ToolPlane/commit/b6ae299f35ccd176dc509e3f7e8b05a1565e31a3))
+* **work:** 创建会话期间不再重复预热 ([#378](https://github.com/asharca/ToolPlane/issues/378)) ([4b79e12](https://github.com/asharca/ToolPlane/commit/4b79e12a3693a89da98d209d7fa99db49851072b))
+* **work:** 应用新修订后仍能读取工作会话的执行状态 ([#371](https://github.com/asharca/ToolPlane/issues/371)) ([01d9e7f](https://github.com/asharca/ToolPlane/commit/01d9e7f9e9fea1c1ddcbd2201c6512defda3fd52))
+* 修复提供商浏览器登录、助手失败原因与 Work 选中等线上问题 ([#375](https://github.com/asharca/ToolPlane/issues/375)) ([856c030](https://github.com/asharca/ToolPlane/commit/856c03009f4472ca5879fbdd7a07002b646ab8f1))
+
+
+### Performance Improvements
+
+* **agents:** Work 预热时预先导入 Pi SDK ([#354](https://github.com/asharca/ToolPlane/issues/354)) ([9d1362e](https://github.com/asharca/ToolPlane/commit/9d1362e10f596b6fa1348220dfa641742efffa88))
+* **agents:** 会话 MCP 工具发现不再阻塞 Work 准备 ([#377](https://github.com/asharca/ToolPlane/issues/377)) ([f725df1](https://github.com/asharca/ToolPlane/commit/f725df1269d62fd01fc973098babd169fdaa6a7a))
+* **agents:** 缩短智能体首轮在工具发现与 SDK 导入上的等待 ([#356](https://github.com/asharca/ToolPlane/issues/356)) ([ed139e1](https://github.com/asharca/ToolPlane/commit/ed139e1d8e5ed14df101482ccb60f9222502309e))
+* **agents:** 远端 MCP 工具发现改用缓存清单，过期预热在回到输入框时续期 ([#380](https://github.com/asharca/ToolPlane/issues/380)) ([41191f6](https://github.com/asharca/ToolPlane/commit/41191f6fa5026f7c5b477d2c7ee6d4569599d95d))
+
 ## [0.48.1](https://github.com/asharca/ToolPlane/compare/v0.48.0...v0.48.1) (2026-12-02)
 
 
