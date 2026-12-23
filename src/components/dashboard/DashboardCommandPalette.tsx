@@ -27,6 +27,7 @@ import {
 import { useThemeToggle } from "@/components/motion/theme-toggle";
 import { apiRequest } from "@/lib/client/api";
 import { SITE } from "@/lib/site";
+import { deploymentStatusLabelKey } from "@/lib/workspace/deployment-status";
 import { workspaceSwitchHref } from "@/lib/workspace/navigation";
 import { FEEDBACK_NAV_ITEM, WORKSPACE_NAV_GROUPS } from "./workspace-nav";
 
@@ -153,6 +154,7 @@ export function DashboardCommandPalette({
 }) {
   const t = useTranslations("console.header");
   const sidebarT = useTranslations("console.sidebar");
+  const sandboxT = useTranslations("console.sandboxes");
   const router = useRouter();
   const pathname = usePathname() ?? "";
   const { isDark, toggle: toggleTheme } = useThemeToggle();
@@ -352,7 +354,8 @@ export function DashboardCommandPalette({
           group: resourcesGroup,
           icon: Plug,
           badge: renderEntityMetaBadge(
-            server.sandboxName ?? server.status,
+            server.sandboxName ??
+              sandboxT(deploymentStatusLabelKey(server.status)),
             mcpKind,
           ),
           keywords: [
@@ -478,6 +481,7 @@ export function DashboardCommandPalette({
     pluginUpdateCount,
     quickJump,
     router,
+    sandboxT,
     sidebarT,
     slug,
     t,

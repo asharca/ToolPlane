@@ -4492,6 +4492,7 @@
       "workspace": "Workspace",
       "emptyTitle": "What can I work on for you?",
       "emptyDescription": "Send a message to start a Work session in an isolated sandbox with tools, files, and skills.",
+      "noAgentsDescription": "Create an Agent first, then send it a message to start a work session.",
       "sandboxSubtitle": "Work sandbox",
       "sandboxWaking": "Starting the sandbox…",
       "sandboxWakeFailed": "The sandbox couldn't start. Reopen the panel later.",
