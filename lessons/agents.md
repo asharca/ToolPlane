@@ -310,3 +310,12 @@
 - **下次怎么验证**：用可控网关返回只有 `reasoning_content`、`finish_reason: stop` 的响应，确认有重试预算时重试且失败尝试不回放，无预算时以 `EMPTY_RESPONSE` 失败（原实现下返回成功）。
 - **约束层（结构）**：`emptyModelReply` 接入重试判定和回合失败判定，见 [`pi-sdk-session.mjs`](../scripts/pi-sdk-session.mjs)；原因码在 [`runtime-failure.ts`](../src/lib/agents/runtime-failure.ts) 和 [`native-runtime-session.mjs`](../scripts/native-runtime-session.mjs) 登记；回归见 [`pi-sdk-host.test.ts`](../tests/integration/pi-sdk-host.test.ts)。
 - **确认日期**：2026-11-25（用户反馈）。
+
+### TP-L083：回复正文要同时覆盖中断和重试，已显示的不能丢，被替换的不能留
+
+**规则**：停止或失败的轮次没有最终回复，已输出的流式正文就是全部内容，必须落库。自动重试会把失败尝试移出模型上下文，它的正文也要同时移出最终回复和所有实时输出。
+
+- **错误与原因（2026-12-23，体验走查）**：`traceParts()` 只在流式正文与最终回复一致时保留正文，停止和失败的轮次因此清空全部正文。宿主只在切换备用模型时移除失败尝试的正文，同模型重试成功后，残段与完整回复拼在一起落库并交给渠道和 A2A 调用方。
+- **下次怎么验证**：用可控网关分别模拟“输出一半后停止”“输出一半后断开、重试成功”“每次都断开直到重试耗尽”，检查实时画面和刷新后的正文。
+- **约束层（结构）**：宿主发出 `reply_start`／`reply_discarded`，见 [`pi-sdk-session.mjs`](../scripts/pi-sdk-session.mjs)；回归见 [`pi-sdk-host.test.ts`](../tests/integration/pi-sdk-host.test.ts) 和 [`work-agent-revisions.test.ts`](../tests/integration/work-agent-revisions.test.ts)。
+- **确认日期**：2026-12-23。
