@@ -4170,6 +4170,7 @@
         "CHAT_MODEL_NOT_AVAILABLE": "所选模型不在该供应商的可用模型列表中。",
         "CHAT_MODEL_CAPABILITY_UNSUPPORTED": "所选模型不支持本回合所需的文本、工具、推理或附件能力。"
       },
+      "emptyReply": "模型没有返回内容。请重新生成，或切换到其他模型。",
       "runFailures": {
         "CHAT_RUN_OUTCOME_UNKNOWN": "对话执行已中断，外部调用结果未知，请勿盲目重试。",
         "CHAT_RUN_CANCELLED": "本轮对话已停止。",
