@@ -227,7 +227,7 @@ function operation(path: string, method: Method) {
 export const externalAppsOpenApi = {
   tag: {
     name: "External apps",
-    description: `Lets another project talk to one Assistant or Agent through the OpenAI Responses, Conversations and Files APIs. Create the app and its key in the console, then point any OpenAI SDK at \`${EXTERNAL_API_PATH}\`. Call it from your server only.`,
+    description: `Lets another project talk to one Assistant or Agent through the OpenAI Responses, Conversations and Files APIs. Create the app and its key in the console, then point any OpenAI SDK at \`${EXTERNAL_API_PATH}\`. Call it from your server only. On the same app you can also enable an optional zero-backend website widget (\`/embed/widget.js\` + \`/embed/apps/<publicId>\`) guarded by a \`CSP frame-ancestors\` origin allowlist, HMAC-signed anonymous visitor tokens (\`/api/embed/apps/<publicId>/*\`), and per-visitor quotas.`,
   },
   securitySchemes: {
     externalAppKey: {

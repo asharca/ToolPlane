@@ -20,6 +20,16 @@ import { ACTIVE_TASKS, removeConversation } from "./conversations";
 import { ExternalAppError } from "./errors";
 import { removeAppFiles } from "./files";
 import type { McpIdentity } from "./mcp-identity";
+import {
+  ExternalAppWidgetConfigSchema,
+  generateWidgetPublicId,
+  normalizeWidgetOrigins,
+  parseWidgetConfig,
+  WIDGET_AGENT_MAX_CONCURRENT,
+  WIDGET_ASSISTANT_MAX_CONCURRENT,
+  WIDGET_MAX_ORIGINS,
+  type ExternalAppWidgetConfig,
+} from "./widget";
 
 const MAX_KEYS = 10;
 type ManageScope = WorkspaceScope<"agents">;
@@ -39,6 +49,28 @@ export const ExternalAppSettings = z.object({
   dailyTurnLimit: z.number().int().min(1).max(1_000_000),
   maxConcurrent: z.number().int().min(1).max(100),
 });
+
+export const ExternalAppWidgetSettings = z.object({
+  enabled: z.boolean(),
+  allowedOrigins: z
+    .array(z.string().trim().min(1).max(200))
+    .max(WIDGET_MAX_ORIGINS),
+  visitorRpm: z.number().int().min(1).max(120),
+  visitorDaily: z.number().int().min(1).max(5_000),
+  maxConcurrent: z.number().int().min(1).max(WIDGET_ASSISTANT_MAX_CONCURRENT),
+  config: ExternalAppWidgetConfigSchema,
+  confirmPublicAgent: z.boolean().optional(),
+});
+
+export type ExternalAppWidgetDetail = {
+  enabled: boolean;
+  publicId: string | null;
+  allowedOrigins: string[];
+  visitorRpm: number;
+  visitorDaily: number;
+  maxConcurrent: number;
+  config: ExternalAppWidgetConfig;
+};
 
 export type ExternalAppListItem = {
   id: string;
@@ -66,6 +98,7 @@ export type ExternalAppDetail = ExternalAppListItem & {
     createdAt: Date;
     lastUsedAt: Date | null;
   }>;
+  widget: ExternalAppWidgetDetail;
 };
 
 const targetNames = {
@@ -157,6 +190,15 @@ export async function getExternalApp(
       shared: app.sharedMcpIds.includes(id),
     })),
     keys: app.keys,
+    widget: {
+      enabled: app.widgetEnabled,
+      publicId: app.widgetPublicId,
+      allowedOrigins: app.widgetAllowedOrigins,
+      visitorRpm: app.widgetVisitorRpm,
+      visitorDaily: app.widgetVisitorDaily,
+      maxConcurrent: app.widgetMaxConcurrent,
+      config: parseWidgetConfig(app.widgetConfig),
+    },
   };
 }
 
@@ -270,10 +312,107 @@ export async function setExternalAppActive(
   return updated;
 }
 
+export async function updateExternalAppWidget(
+  scope: ManageScope,
+  id: string,
+  input: z.infer<typeof ExternalAppWidgetSettings>,
+): Promise<boolean> {
+  const app = await db.externalApp.findFirst({
+    where: { id, workspace: workspaceScopeWhere(scope) },
+  });
+  if (!app) return false;
+  const target = externalAppTarget(app);
+  const allowedOrigins = normalizeWidgetOrigins(input.allowedOrigins);
+  if (!allowedOrigins)
+    throw new ExternalAppError("invalid_request", { param: "allowedOrigins" });
+  if (input.enabled && allowedOrigins.length === 0)
+    throw new ExternalAppError("invalid_request", { param: "allowedOrigins" });
+  if (target.kind === "agent") {
+    if (input.maxConcurrent > WIDGET_AGENT_MAX_CONCURRENT)
+      throw new ExternalAppError("invalid_request", { param: "maxConcurrent" });
+    if (input.enabled && !app.widgetEnabled && !input.confirmPublicAgent)
+      throw new ExternalAppError("invalid_request", {
+        param: "confirmPublicAgent",
+      });
+  }
+  const widgetPublicId =
+    app.widgetPublicId ?? (input.enabled ? generateWidgetPublicId() : null);
+  const takeOver = !(await liveActor(app));
+  const turningOff = app.widgetEnabled && !input.enabled;
+  const updated = await db.$transaction(async (tx) => {
+    const result = await tx.externalApp.updateMany({
+      where: { id, workspace: workspaceScopeWhere(scope) },
+      data: {
+        widgetEnabled: input.enabled,
+        widgetPublicId,
+        widgetAllowedOrigins: allowedOrigins,
+        widgetVisitorRpm: input.visitorRpm,
+        widgetVisitorDaily: input.visitorDaily,
+        widgetMaxConcurrent: input.maxConcurrent,
+        widgetConfig: input.config,
+        ...(takeOver ? { actorId: scope.actorUserId } : {}),
+      },
+    });
+    if (!result.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.widget.update",
+      targetType: "external-app",
+      targetId: id,
+      changes: {
+        enabled: input.enabled,
+        allowedOrigins,
+        visitorRpm: input.visitorRpm,
+        visitorDaily: input.visitorDaily,
+        maxConcurrent: input.maxConcurrent,
+        takeOver,
+      },
+    });
+    return true;
+  });
+  if (updated && turningOff)
+    await stopRunningTurns(scope, id, { widgetOnly: true });
+  return updated;
+}
+
+export async function rotateExternalAppWidgetId(
+  scope: ManageScope,
+  id: string,
+): Promise<string | null> {
+  const widgetPublicId = generateWidgetPublicId();
+  const updated = await db.$transaction(async (tx) => {
+    const result = await tx.externalApp.updateMany({
+      where: { id, workspace: workspaceScopeWhere(scope) },
+      data: { widgetPublicId },
+    });
+    if (!result.count) return false;
+    await writeAudit(tx, {
+      actorId: scope.actorUserId,
+      workspaceId: scope.id,
+      action: "external_app.widget.rotate",
+      targetType: "external-app",
+      targetId: id,
+    });
+    return true;
+  });
+  if (!updated) return null;
+  await stopRunningTurns(scope, id, { widgetOnly: true });
+  return widgetPublicId;
+}
+
 /** New turns are already refused, so this covers everything still running. */
-async function stopRunningTurns(scope: ManageScope, appId: string) {
+async function stopRunningTurns(
+  scope: ManageScope,
+  appId: string,
+  options: { widgetOnly?: boolean } = {},
+) {
   const conversations = await db.externalAppConversation.findMany({
-    where: { appId, app: { workspace: workspaceScopeWhere(scope) } },
+    where: {
+      appId,
+      ...(options.widgetOnly ? { widgetPublicId: { not: null } } : {}),
+      app: { workspace: workspaceScopeWhere(scope) },
+    },
     select: { chatThreadId: true, conversationId: true },
   });
   const [turns, tasks] = await Promise.all([

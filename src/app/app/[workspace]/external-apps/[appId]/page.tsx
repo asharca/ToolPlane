@@ -27,11 +27,13 @@ export default async function ExternalAppPage({
   if (!app) notFound();
   const [locale, requestHeaders] = await Promise.all([getLocale(), headers()]);
   const timeZone = resolveUserTimeZone(user);
+  const appOrigin = originFromHeaders(requestHeaders);
   return (
     <DashboardPage>
       <ExternalAppDetailView
         slug={slug}
-        endpoint={`${originFromHeaders(requestHeaders)}${EXTERNAL_API_PATH}`}
+        endpoint={`${appOrigin}${EXTERNAL_API_PATH}`}
+        appOrigin={appOrigin}
         app={{
           ...app,
           keys: app.keys.map(

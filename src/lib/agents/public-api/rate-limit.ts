@@ -187,6 +187,12 @@ function addressBucket(request: Pick<Request, "headers">): string | null {
     .digest("base64url");
 }
 
+export function requestIpBucket(
+  request: Pick<Request, "headers">,
+): string | null {
+  return addressBucket(request);
+}
+
 /** Cheap, pre-verification admission bound for credential lookup traffic. */
 export async function takeAgentApiAuthAttemptLimit(
   request: Pick<Request, "headers">,

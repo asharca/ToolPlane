@@ -45,13 +45,20 @@ import { db } from "@/lib/db";
 import type * as AttachmentStorage from "@/lib/attachments/storage";
 import { sessionEndUserHeaders } from "@/lib/external-apps/mcp-identity";
 import { listWorkspaceFiles } from "@/lib/storage/workspace-files";
+import * as embedSessionRoute from "@/app/api/embed/apps/[publicId]/session/route";
+import * as embedResponsesRoute from "@/app/api/embed/apps/[publicId]/responses/route";
+import * as embedCancelRoute from "@/app/api/embed/apps/[publicId]/responses/[responseId]/cancel/route";
+import * as embedItemsRoute from "@/app/api/embed/apps/[publicId]/conversations/[conversationId]/items/route";
 import {
   createExternalApp,
   createExternalAppKey,
   deleteExternalApp,
+  getExternalApp,
   revokeExternalAppKey,
+  rotateExternalAppWidgetId,
   setExternalAppActive,
   updateExternalApp,
+  updateExternalAppWidget,
 } from "@/lib/external-apps/service";
 import { sealMcpEnvironment } from "@/lib/process/mcp-credentials";
 import { stopProcess } from "@/lib/process/supervisor";
@@ -1179,6 +1186,362 @@ describe.sequential("external apps", () => {
       data: { status: "disabled" },
     });
     await expect(claimTask(queuedTask.turnId ?? "")).rejects.toThrow();
+  });
+
+  it("serves anonymous website widgets with isolation, quotas, and kill switches", async () => {
+    const scope = await manageScope();
+    const base = "http://localhost:3007";
+    const embedReq = (
+      path: string,
+      init: {
+        method?: string;
+        token?: string;
+        body?: unknown;
+        headers?: Record<string, string>;
+      } = {},
+    ) => {
+      const method = init.method ?? "GET";
+      return new Request(`${base}${path}`, {
+        method,
+        headers: {
+          host: "localhost:3007",
+          ...(method !== "GET" ? { origin: base } : {}),
+          ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
+          ...(init.body !== undefined
+            ? { "content-type": "application/json" }
+            : {}),
+          ...init.headers,
+        },
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    };
+
+    const readSse = async (response: Response) => {
+      const text = await response.text();
+      return text.split("\n\n").flatMap((frame) =>
+        frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => {
+            const payload = line.slice(5).trim();
+            return payload ? JSON.parse(payload) : null;
+          })
+          .filter(Boolean),
+      ) as ResponseStreamEvent[];
+    };
+
+    // 1. Assistant widget with zero server keys and unshared user MCP.
+    const asstAppId = await createExternalApp(scope, {
+      name: "Public Help",
+      target: { kind: "assistant", id: assistantId },
+    });
+    await updateExternalAppWidget(scope, asstAppId, {
+      enabled: true,
+      allowedOrigins: ["https://docs.example.com"],
+      visitorRpm: 10,
+      visitorDaily: 1,
+      maxConcurrent: 2,
+      config: {
+        title: "Docs Helper",
+        welcomeMessage: "Ask anything",
+        placeholder: "",
+        starterPrompts: ["Hello"],
+        accentColor: "#2563eb",
+        position: "bottom-right",
+        theme: "auto",
+      },
+    });
+    const detail = await getExternalApp(scope, asstAppId);
+    const publicId = detail?.widget.publicId;
+    if (!publicId) throw new Error("Expected widget publicId");
+
+    // Cross-origin session minting is refused.
+    const crossOrigin = await embedSessionRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/session`, {
+        method: "POST",
+        headers: { origin: "https://evil.example.com" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(crossOrigin.status).toBe(403);
+
+    // Console cookies alone never authenticate widget endpoints.
+    const cookieOnly = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        headers: { cookie: "mcp_session=fake-console-cookie" },
+        body: { input: "hello" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(cookieOnly.status).toBe(401);
+
+    // Mint two isolated visitor sessions.
+    const sessionARes = await embedSessionRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/session`, { method: "POST" }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(sessionARes.status).toBe(200);
+    const { token: tokenA } = (await sessionARes.json()) as { token: string };
+
+    const sessionBRes = await embedSessionRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/session`, { method: "POST" }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(sessionBRes.status).toBe(200);
+    const { token: tokenB } = (await sessionBRes.json()) as { token: string };
+
+    // Unshared user MCP is rejected upfront.
+    const unsharedRes = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenA,
+        body: { input: "hi" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(unsharedRes.status).toBe(400);
+    expect(
+      ((await unsharedRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("mcp_token_required");
+
+    // Reject tools and files fields on widget endpoint.
+    const toolsRejected = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenA,
+        body: { input: "hi", tools: asUser("alice") },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(toolsRejected.status).toBe(400);
+
+    // Share the MCP so anonymous visitors can use it.
+    await updateExternalApp(scope, asstAppId, {
+      name: "Public Help",
+      sharedMcpIds: [mcpId],
+      rpmLimit: 100,
+      dailyTurnLimit: 10,
+      maxConcurrent: 5,
+    });
+    const serverKey = await createExternalAppKey(scope, asstAppId, "srv");
+    if (!serverKey) throw new Error("Missing server key");
+
+    // Visitor A streams a response and restores history.
+    seen = [];
+    const replyARes = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenA,
+        body: { input: "Hello widget" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(replyARes.status).toBe(200);
+    const eventsA = await readSse(replyARes);
+    const doneA = finalResponse(eventsA);
+    expect(doneA.status).toBe("completed");
+    const convIdA = doneA.conversation?.id;
+    if (!convIdA) throw new Error("Missing conversation id");
+
+    const itemsA = await embedItemsRoute.GET(
+      embedReq(`/api/embed/apps/${publicId}/conversations/${convIdA}/items`, {
+        token: tokenA,
+      }),
+      { params: Promise.resolve({ publicId, conversationId: convIdA }) },
+    );
+    expect(itemsA.status).toBe(200);
+    expect(
+      ((await itemsA.json()) as { items: unknown[] }).items.length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // Visitor B cannot read Visitor A's conversation.
+    const crossVisitor = await embedItemsRoute.GET(
+      embedReq(`/api/embed/apps/${publicId}/conversations/${convIdA}/items`, {
+        token: tokenB,
+      }),
+      { params: Promise.resolve({ publicId, conversationId: convIdA }) },
+    );
+    expect(crossVisitor.status).toBe(404);
+
+    // Visitor A hits their daily limit (1), while app daily turn count stays available for Visitor B.
+    const limitedA = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenA,
+        body: { input: "Second try", conversation: convIdA },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(limitedA.status).toBe(429);
+
+    const appTurnsBucket = await db.agentApiUsageBucket.findFirst({
+      where: { key: `external-app:${asstAppId}:turns` },
+    });
+    expect(appTurnsBucket?.count).toBe(1);
+
+    const replyBRes = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenB,
+        body: { input: "Hello from B" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(replyBRes.status).toBe(200);
+    expect(finalResponse(await readSse(replyBRes)).status).toBe("completed");
+
+    // Rotate widget ID invalidates old token; server key keeps working.
+    const nextPublicId = await rotateExternalAppWidgetId(scope, asstAppId);
+    expect(nextPublicId).toBeTruthy();
+    expect(nextPublicId).not.toBe(publicId);
+    const afterRotate = await embedItemsRoute.GET(
+      embedReq(`/api/embed/apps/${publicId}/conversations/${convIdA}/items`, {
+        token: tokenA,
+      }),
+      { params: Promise.resolve({ publicId, conversationId: convIdA }) },
+    );
+    expect(afterRotate.status).toBe(404);
+
+    // Disabling widget keeps server API alive.
+    await updateExternalAppWidget(scope, asstAppId, {
+      enabled: false,
+      allowedOrigins: ["https://docs.example.com"],
+      visitorRpm: 10,
+      visitorDaily: 1,
+      maxConcurrent: 2,
+      config: detail.widget.config,
+    });
+    const serverStillWorks = await sdk(serverKey, "bob").responses.create({
+      model: "default",
+      input: "Still works",
+    });
+    expect(serverStillWorks.status).toBe("completed");
+
+    // 2. Agent widget guardrails and mocked turn settlement.
+    const agentAppId = await createExternalApp(scope, {
+      name: "Public Agent",
+      target: { kind: "agent", id: agentId },
+    });
+    await updateExternalApp(scope, agentAppId, {
+      name: "Public Agent",
+      sharedMcpIds: [mcpId],
+      rpmLimit: 100,
+      dailyTurnLimit: 100,
+      maxConcurrent: 5,
+    });
+    await expect(
+      updateExternalAppWidget(scope, agentAppId, {
+        enabled: true,
+        allowedOrigins: ["https://agent.example.com"],
+        visitorRpm: 10,
+        visitorDaily: 10,
+        maxConcurrent: 2,
+        config: detail.widget.config,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(
+      updateExternalAppWidget(scope, agentAppId, {
+        enabled: true,
+        allowedOrigins: ["https://agent.example.com"],
+        visitorRpm: 10,
+        visitorDaily: 10,
+        maxConcurrent: 3,
+        config: detail.widget.config,
+        confirmPublicAgent: true,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
+    await updateExternalAppWidget(scope, agentAppId, {
+      enabled: true,
+      allowedOrigins: ["https://agent.example.com"],
+      visitorRpm: 10,
+      visitorDaily: 10,
+      maxConcurrent: 2,
+      config: detail.widget.config,
+      confirmPublicAgent: true,
+    });
+    const agentPublicId = (await getExternalApp(scope, agentAppId))?.widget
+      .publicId;
+    if (!agentPublicId) throw new Error("Missing agent widget publicId");
+
+    const agentSession = await embedSessionRoute.POST(
+      embedReq(`/api/embed/apps/${agentPublicId}/session`, { method: "POST" }),
+      { params: Promise.resolve({ publicId: agentPublicId }) },
+    );
+    const { token: agentToken } = (await agentSession.json()) as {
+      token: string;
+    };
+    const agentReply = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${agentPublicId}/responses`, {
+        method: "POST",
+        token: agentToken,
+        body: { input: "Run agent widget" },
+      }),
+      { params: Promise.resolve({ publicId: agentPublicId }) },
+    );
+    expect(agentReply.status).toBe(200);
+    const reader = agentReply.body?.getReader();
+    const decoder = new TextDecoder();
+    let streamed = "";
+    const agentTurn = await vi.waitFor(async () => {
+      const row = await db.externalAppResponse.findFirst({
+        where: { appId: agentAppId, turnId: { not: null } },
+      });
+      if (!row?.turnId) throw new Error("Waiting for agent turn");
+      return row;
+    });
+    const task = await claimTask(agentTurn.turnId ?? "");
+    if (!task?.leaseToken) throw new Error("Expected agent task");
+    startTaskOutput(agentTurn.turnId ?? "");
+    publishTaskText(agentTurn.turnId ?? "", "Agent widget answer");
+    await finishTask(
+      agentTurn.turnId ?? "",
+      task.leaseToken,
+      TaskState.TASK_STATE_COMPLETED,
+      undefined,
+      textArtifact("Agent widget answer"),
+    );
+    finishTaskOutput(agentTurn.turnId ?? "", "completed");
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        streamed += decoder.decode(value, { stream: true });
+      }
+    }
+    expect(streamed).toContain("Agent widget answer");
+    expect(streamed).toContain("response.completed");
+
+    // Cancel route smoke check (unknown response returns 404 while app is active).
+    expect(
+      (
+        await embedCancelRoute.POST(
+          embedReq(
+            `/api/embed/apps/${agentPublicId}/responses/resp_missing/cancel`,
+            {
+              method: "POST",
+              token: agentToken,
+            },
+          ),
+          {
+            params: Promise.resolve({
+              publicId: agentPublicId,
+              responseId: "resp_missing",
+            }),
+          },
+        )
+      ).status,
+    ).toBe(404);
+
+    // Deleting app cleans up widget conversations.
+    expect(
+      await db.externalAppConversation.count({ where: { appId: asstAppId } }),
+    ).toBeGreaterThan(0);
+    expect(await deleteExternalApp(scope, asstAppId)).toBe(true);
+    expect(
+      await db.externalAppConversation.count({ where: { appId: asstAppId } }),
+    ).toBe(0);
+    expect(await deleteExternalApp(scope, agentAppId)).toBe(true);
   });
 });
 

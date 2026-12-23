@@ -21,6 +21,7 @@ import { externalAppMcp } from "./connections";
 import {
   bindConversation,
   countActiveTurns,
+  countActiveWidgetTurns,
   hasActiveTurn,
   onTarget,
   ownedConversation,
@@ -225,6 +226,9 @@ export async function createResponse(
   idempotencyKey: string | null,
 ): Promise<StoredResponse & { turnId: string }> {
   assertModel(input.model);
+  const isWidget = principal.auth.kind === "widget";
+  if (isWidget && input.tools?.length)
+    throw new ExternalAppError("invalid_request", { param: "tools" });
   const hash = requestHash(input);
   if (idempotencyKey) {
     const repeated = await repeatedResponse(principal, idempotencyKey, hash);
@@ -245,6 +249,8 @@ export async function createResponse(
     await resolveReferences(principal, input.input),
     Boolean(continued),
   );
+  if (isWidget && turn.files.length > 0)
+    throw new ExternalAppError("invalid_request", { param: "input" });
   if (
     turn.text.length >
     (principal.target.kind === "agent"
@@ -254,6 +260,12 @@ export async function createResponse(
     throw new ExternalAppError("request_too_large", { param: "input" });
   if (continued && (await hasActiveTurn(continued.binding)))
     throw new ExternalAppError("conversation_busy", {}, 1);
+  if (
+    principal.auth.kind === "widget" &&
+    (await countActiveWidgetTurns(principal.appId)) >=
+      principal.auth.widgetMaxConcurrent
+  )
+    throw new ExternalAppError("concurrency_limited", {}, 5);
   if ((await countActiveTurns(principal.appId)) >= principal.maxConcurrent)
     throw new ExternalAppError("concurrency_limited", {}, 5);
   await takeDailyTurn(principal);
@@ -270,7 +282,7 @@ export async function createResponse(
         conversationId: binding.id,
         idempotencyKey,
         requestHash: hash,
-        background: input.background ?? false,
+        background: isWidget ? false : (input.background ?? false),
         previousResponseId: continued?.previousId ?? null,
         metadata: input.metadata ?? {},
       },

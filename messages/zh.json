@@ -296,6 +296,41 @@
         "notFound": "对象不存在、不可用或已达上限",
         "busy": "部分会话仍在停止，应用已停用，请稍后再次删除",
         "failed": "操作失败"
+      },
+      "widget": {
+        "title": "网页悬浮助手",
+        "enabled": "已启用",
+        "disabled": "已停用",
+        "enableToggle": "启用网页悬浮助手",
+        "agentWarning": "为智能体开启公开网页组件后，匿名访客将触发独立的沙箱会话。组件并发上限固定为 2。",
+        "agentConfirm": "我了解匿名访客可以公开调用此智能体。",
+        "mcpWarning": "需要用户令牌或未开启共用的 MCP 连接无法在匿名访客会话中使用。",
+        "allowedOrigins": "允许嵌入的域名",
+        "allowedOriginsHint": "每行一个源地址（如 https://example.com），不支持通配符或路径。",
+        "widgetTitle": "显示标题",
+        "welcomeMessage": "欢迎语",
+        "placeholder": "输入框提示",
+        "starterPrompts": "快捷提问",
+        "starterPromptsHint": "每行一条（最多 4 条）。",
+        "position": "悬浮位置",
+        "positionRight": "右下角",
+        "positionLeft": "左下角",
+        "theme": "主题",
+        "themeAuto": "跟随系统",
+        "themeLight": "浅色",
+        "themeDark": "深色",
+        "accentColor": "主色调",
+        "visitorRpm": "单访客每分钟请求数",
+        "visitorDaily": "单访客每日消息数",
+        "maxConcurrent": "组件同时运行数",
+        "save": "保存组件设置",
+        "saved": "组件设置已保存",
+        "snippet": "嵌入代码",
+        "copy": "复制",
+        "preview": "预览",
+        "rotate": "重置公开 ID",
+        "rotatePrompt": "重置公开 ID？现有嵌入代码与访客会话将立即失效。",
+        "rotated": "公开 ID 已重置"
       }
     },
     "messageQueue": {
@@ -6291,5 +6326,19 @@
       "loadError": "无法加载此图片。",
       "panHelp": "放大后可拖拽平移图片，或保持此按钮聚焦后使用方向键移动。"
     }
+  },
+  "embed": {
+    "unavailableTitle": "助手不可用",
+    "unavailableDescription": "当前网页助手未启用或未配置。",
+    "newConversation": "新对话",
+    "close": "关闭",
+    "inputPlaceholder": "输入问题…",
+    "send": "发送",
+    "stop": "停止",
+    "working": "处理中…",
+    "errorGeneric": "出错了，请稍后重试。",
+    "errorRateLimited": "消息过于频繁，请稍后再试。",
+    "errorDisabled": "当前助手暂不可用。",
+    "errorBusy": "请等待当前回复完成。"
   }
 }

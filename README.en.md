@@ -7,7 +7,7 @@
 ## Features
 
 - **Use the subscriptions you already pay for**: sign in to Claude Pro/Max, ChatGPT (Codex), or GitHub Copilot with OAuth; API keys and OpenAI/Anthropic-compatible endpoints work too.
-- **Send work from anywhere**: the browser Work console; Telegram, Feishu/Lark, QQ, WeChat, Discord, and Slack channels; MCP clients such as Claude Code or Codex through [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); agent-to-agent delegation over A2A.
+- **Send work from anywhere**: the browser Work console; Telegram, Feishu/Lark, QQ, WeChat, Discord, and Slack channels; [external apps](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/EXTERNAL_APPS) (OpenAI-compatible server API and an embeddable zero-backend `<script>` website widget); MCP clients such as Claude Code or Codex through [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); agent-to-agent delegation over A2A.
 - **Per-session isolation**: every session owns a gVisor sandbox and workspace volume and shares nothing writable with other sessions. Connect your own computer with the Connector, or bridge Android over ADB.
 - **Review before execution**: plugins are captured only from pinned GitHub commits and scanned for credentials. Adding one to a workspace grants nothing; an agent gains it only after its immutable revision is reviewed and applied. New MCP permissions or code changes require another review, and running sessions stay on the version they started with.
 - **Community skills as-is**: a plugin source can be a `registry.json` multi-plugin repo, a single Pi package, or an Agent Skills repo that only contains `SKILL.md` directories.
