@@ -25,6 +25,7 @@ import {
   runtimeModelProxyBase,
   sandboxRuntimeOrigin,
 } from "@/lib/agents/runtime-access";
+import { RUNTIME_TOOLS_SERVER_ID } from "@/lib/agents/runtime-failure";
 import { db } from "@/lib/db";
 import { assertLiveGrant, isLocalGrant } from "@/lib/a2a/principal";
 import type { TaskGrant } from "@/lib/a2a/principal";
@@ -491,7 +492,7 @@ export async function localTaskOptions(
       // Always attached: artifact publication does not depend on outbound communication.
       // Delegation waits for child results, so allow the adapter's maximum request time.
       {
-        deploymentId: "toolplane-runtime",
+        deploymentId: RUNTIME_TOOLS_SERVER_ID,
         url: `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/tasks/${row.id}/tools`,
         timeoutMs: 300_000,
       },

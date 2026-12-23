@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   describeRuntimeFailure,
   parseRuntimeFailure,
+  sessionToolServerFailure,
   taskRuntimeFailure,
   type RuntimeFailureTranslator,
 } from "@/lib/agents/runtime-failure";
@@ -37,6 +38,20 @@ describe("runtime failure boundaries", () => {
     ).toEqual({
       code: "PI_MCP_TOOLS_UNAVAILABLE",
     });
+  });
+
+  it("does not blame the Agent's MCP settings for servers ToolPlane attached", () => {
+    const codeFor = (server: { deploymentId: string; sandboxId?: string }) =>
+      parseRuntimeFailure(sessionToolServerFailure(server, "MCP_UNREACHABLE"))
+        ?.code;
+
+    expect(codeFor({ deploymentId: "toolplane-runtime" })).toBe(
+      "PI_RUNTIME_TOOLS_UNAVAILABLE",
+    );
+    expect(codeFor({ deploymentId: "dep-1", sandboxId: "sandbox-1" })).toBe(
+      "PI_SANDBOX_TOOLS_UNAVAILABLE",
+    );
+    expect(codeFor({ deploymentId: "dep-1" })).toBe("PI_MCP_TOOLS_UNAVAILABLE");
   });
 
   it("reads retired OMP ledger entries without admitting them as new failures", () => {
@@ -74,7 +89,7 @@ describe("runtime failure boundaries", () => {
       ),
     ).toEqual({
       code: "PI_MCP_TOOLS_UNAVAILABLE",
-      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"name":"MCP","reason":"mcpUnavailableReasons.MCP_AGENT_SANDBOX_UNSUPPORTED"}',
+      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"reason":"mcpUnavailableReasons.MCP_AGENT_SANDBOX_UNSUPPORTED"}',
     });
 
     expect(
@@ -84,7 +99,7 @@ describe("runtime failure boundaries", () => {
       ),
     ).toEqual({
       code: "PI_MCP_TOOLS_UNAVAILABLE",
-      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"name":"MCP","reason":"mcpUnavailableReasons.MCP_CREDENTIAL_REQUIRED"}',
+      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"reason":"mcpUnavailableReasons.MCP_CREDENTIAL_REQUIRED"}',
     });
 
     expect(
@@ -94,7 +109,7 @@ describe("runtime failure boundaries", () => {
       ),
     ).toEqual({
       code: "PI_MCP_TOOLS_UNAVAILABLE",
-      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"name":"MCP","reason":"mcpUnavailableReasons.MCP_UNREACHABLE"}',
+      text: 'PI_MCP_TOOLS_UNAVAILABLE:{"reason":"mcpUnavailableReasons.MCP_UNREACHABLE"}',
     });
   });
 

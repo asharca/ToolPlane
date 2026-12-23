@@ -53,7 +53,11 @@ const runtimeFailures = defineFailures({
   PI_LSP_ARTIFACT_UNAVAILABLE:
     "LSP dependencies are unavailable. Ask an administrator to pull or build the configured LSP tools image on the application's Docker daemon, then try again.",
   PI_MCP_TOOLS_UNAVAILABLE:
-    "MCP server “{name}” is unavailable: {reason}. This turn did not run; check the Agent's MCP settings and try again.",
+    "One of the Agent's MCP servers is unavailable. This turn did not run; check the Agent's MCP settings and try again.",
+  PI_RUNTIME_TOOLS_UNAVAILABLE:
+    "The Agent sandbox could not get ToolPlane's built-in tools. This turn did not run. This is unrelated to the Agent's MCP settings; try again later, and if it persists ask an administrator to check the sandbox's network access to ToolPlane.",
+  PI_SANDBOX_TOOLS_UNAVAILABLE:
+    "An attached external sandbox or computer is unavailable. This turn did not run; check that it is running, or detach it in the Agent settings, and try again.",
   PI_OUTPUT_TRUNCATED: "The model stopped at its output limit.",
   PI_PACKAGE_CHECKSUM_MISMATCH:
     "The package snapshot was modified. Execution was blocked; ask an administrator to restore the reviewed snapshot.",
@@ -174,6 +178,23 @@ const historicalRuntimeFailures = defineFailures({
 type ActiveCode =
   | FailureCodeOf<typeof runtimeFailures>
   | FailureCodeOf<typeof mcpFailures>;
+/** ToolPlane's own task tools, attached to every Agent session next to the configured servers. */
+export const RUNTIME_TOOLS_SERVER_ID = "toolplane-runtime";
+
+/**
+ * The failure for a session tool server that could not list its tools. Only a
+ * configured MCP may send the reader to the Agent's MCP settings.
+ */
+export function sessionToolServerFailure(
+  server: { deploymentId: string; sandboxId?: string },
+  reason: string,
+) {
+  if (server.deploymentId === RUNTIME_TOOLS_SERVER_ID)
+    return "PI_RUNTIME_TOOLS_UNAVAILABLE";
+  if (server.sandboxId) return "PI_SANDBOX_TOOLS_UNAVAILABLE";
+  return `PI_MCP_TOOLS_UNAVAILABLE: ${reason}`;
+}
+
 export type RuntimeFailure = { code: ActiveCode; reason?: string };
 type StoredRuntimeFailure = {
   code: ActiveCode | FailureCodeOf<typeof historicalRuntimeFailures>;
@@ -294,7 +315,6 @@ export function describeRuntimeFailure(
     return {
       code,
       text: t("PI_MCP_TOOLS_UNAVAILABLE", {
-        name: "MCP",
         reason: t(
           t.has(`mcpUnavailableReasons.${reason}`)
             ? `mcpUnavailableReasons.${reason}`

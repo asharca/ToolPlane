@@ -2,7 +2,11 @@ import "server-only";
 import { StreamRuleTriggerSchema } from "../stream-rules";
 import { serializeSandboxStep } from "../sandbox-execution-gate";
 import { hasNativeConversationHistory } from "../conversation-context";
-import { parseRuntimeFailure, runtimeFailureText } from "../runtime-failure";
+import {
+  parseRuntimeFailure,
+  runtimeFailureText,
+  sessionToolServerFailure,
+} from "../runtime-failure";
 import { ContextMaintenanceSchema } from "../context-maintenance";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -542,7 +546,9 @@ export async function runPiSdk(
     streamed = "",
     error = "",
     terminal = false,
-    mcpUnavailable: { deploymentId: string; reason: string } | undefined;
+    mcpUnavailable:
+      | { server: SandboxRuntimeMcpServer; reason: string }
+      | undefined;
   const observeStage = options.onExecutionStage
     ? observeAgentExecutionStage(options.onExecutionStage)
     : undefined;
@@ -588,7 +594,7 @@ export async function runPiSdk(
       );
       if (server)
         mcpUnavailable = {
-          deploymentId: server.deploymentId,
+          server,
           reason: /^[A-Z][A-Z0-9_]{0,63}$/.test(String(event.reason))
             ? String(event.reason)
             : "MCP_UNREACHABLE",
@@ -765,19 +771,10 @@ export async function runPiSdk(
   );
   if (pendingLine.trim()) await consume(pendingLine.trim());
   if (!terminal) throw new Error("PI_SDK_PROTOCOL_ERROR");
-  if (error && mcpUnavailable) {
-    const deployment = await db.deployment.findFirst({
-      where: {
-        id: mcpUnavailable.deploymentId,
-        workspaceId: options.workspaceId,
-      },
-      select: { name: true },
-    });
-    // `CODE: REASON name` lets the console explain which server failed and why.
+  if (error && mcpUnavailable)
     throw new Error(
-      `PI_MCP_TOOLS_UNAVAILABLE: ${mcpUnavailable.reason} ${deployment?.name || mcpUnavailable.deploymentId}`,
+      sessionToolServerFailure(mcpUnavailable.server, mcpUnavailable.reason),
     );
-  }
   if (error) throw new Error(error);
   if (text.startsWith(streamed) && text.length > streamed.length)
     await options.onTextDelta?.(text.slice(streamed.length));
