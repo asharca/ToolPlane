@@ -4690,7 +4690,6 @@
         "attributes": "属性"
       },
       "runtimeWorking": "{runtime} 正在沙箱中工作",
-      "runtimeCancelled": "{runtime} 已停止",
       "usingTool": "正在使用 {tool}",
       "toolRunning": "执行中",
       "toolAwaiting": "等待确认",

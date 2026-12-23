@@ -76,28 +76,8 @@ function dataStepContent(
       return parsed.success ? <HookActivity value={parsed.data} /> : null;
     }
     case "data-work-runtime": {
-      const data = step.data as {
-        runtimeKind?: string;
-        status?: string;
-        text?: string;
-      };
-      const runtime =
-        data.runtimeKind === "pi-sdk" || data.runtimeKind === "pi"
-          ? "Pi"
-          : data.runtimeKind === "omp"
-            ? "OMP"
-            : data.runtimeKind === "claude-code"
-              ? "Claude Code"
-              : data.runtimeKind === "dsh"
-                ? "DeepSeek Harness"
-                : "—";
-      if (data.status === "cancelled") {
-        return (
-          <p className="text-xs text-muted-foreground">
-            {t("runtimeCancelled", { runtime })}
-          </p>
-        );
-      }
+      // The process heading already says the turn was stopped or failed.
+      const data = step.data as { status?: string; text?: string };
       const text = typeof data.text === "string" ? data.text.trim() : "";
       if (text) {
         return (
