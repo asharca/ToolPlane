@@ -43,7 +43,12 @@ import { createChatAssistant } from "@/lib/chat/assistants";
 import { getChatThreadForUser } from "@/lib/chat/threads";
 import { db } from "@/lib/db";
 import type * as AttachmentStorage from "@/lib/attachments/storage";
-import { sessionEndUserHeaders } from "@/lib/external-apps/mcp-identity";
+import {
+  externalTaskAllowedDeploymentIds,
+  holdTaskCredentials,
+  sessionEndUserHeaders,
+  sessionExternalAllowedDeploymentIds,
+} from "@/lib/external-apps/mcp-identity";
 import { listWorkspaceFiles } from "@/lib/storage/workspace-files";
 import * as embedSessionRoute from "@/app/api/embed/apps/[publicId]/session/route";
 import * as embedResponsesRoute from "@/app/api/embed/apps/[publicId]/responses/route";
@@ -54,6 +59,7 @@ import {
   createExternalAppKey,
   deleteExternalApp,
   getExternalApp,
+  listExternalAppTargets,
   revokeExternalAppKey,
   rotateExternalAppWidgetId,
   setExternalAppActive,
@@ -120,12 +126,16 @@ let workspaceId = "";
 let assistantId = "";
 let agentId = "";
 let mcpId = "";
+let upstreamOrigin = "";
+let providerId = "";
 let held: Array<() => void> = [];
 let heldCalls = 0;
 /** What the remote MCP server saw on each tool call. */
 let seen: Array<{ authorization?: string; apiKey?: string }> = [];
 /** The last user message each model call received. */
 const prompts: string[] = [];
+/** Tool counts offered to the model per request. */
+let modelToolCounts: number[] = [];
 
 async function readJson(req: IncomingMessage) {
   const body: Buffer[] = [];
@@ -135,7 +145,9 @@ async function readJson(req: IncomingMessage) {
 
 /** One server for both the model and the remote MCP connection. */
 const upstream = createServer((req, res) => {
-  void (req.url === "/mcp" ? serveMcp(req, res) : serveModel(req, res));
+  void (req.url === "/mcp" || req.url === "/mcp-anon"
+    ? serveMcp(req, res)
+    : serveModel(req, res));
 });
 
 async function serveMcp(req: IncomingMessage, res: ServerResponse) {
@@ -182,7 +194,12 @@ async function serveModel(req: IncomingMessage, res: ServerResponse) {
   const last = body.messages.at(-1);
   const prompt = JSON.stringify(last.content);
   prompts.push(prompt);
-  if (last.role !== "tool" && prompt.includes("use the tool")) {
+  modelToolCounts.push(body.tools?.length ?? 0);
+  if (
+    last.role !== "tool" &&
+    prompt.includes("use the tool") &&
+    body.tools?.length
+  ) {
     chunk({
       role: "assistant",
       tool_calls: [
@@ -215,13 +232,18 @@ const manageScope = () => testWorkspaceScope(workspaceId, ownerId, "agents");
 
 async function app(
   target: { kind: "assistant" | "agent"; id: string },
-  settings: { sharedMcpIds?: string[]; maxConcurrent?: number } = {},
+  settings: {
+    sharedMcpIds?: string[];
+    requireUserMcpTokens?: boolean;
+    maxConcurrent?: number;
+  } = {},
 ) {
   const scope = await manageScope();
   const id = await createExternalApp(scope, { name: "Reader", target });
   await updateExternalApp(scope, id, {
     name: "Reader",
     sharedMcpIds: settings.sharedMcpIds ?? [],
+    requireUserMcpTokens: settings.requireUserMcpTokens ?? false,
     rpmLimit: 1_000,
     dailyTurnLimit: 1_000,
     maxConcurrent: settings.maxConcurrent ?? 5,
@@ -343,6 +365,7 @@ beforeAll(async () => {
   upstream.listen(0, address);
   await once(upstream, "listening");
   const origin = `http://${address}:${(upstream.address() as AddressInfo).port}`;
+  upstreamOrigin = origin;
   const [owner, outsider] = await Promise.all(
     ["owner", "outsider"].map((name) =>
       db.user.create({
@@ -375,6 +398,7 @@ beforeAll(async () => {
       models: ["fixture"],
     },
   });
+  providerId = provider.id;
   mcpId = (
     await db.deployment.create({
       data: {
@@ -611,10 +635,13 @@ describe.sequential("external apps", () => {
   });
 
   it("calls MCP as each end user and never with the workspace credential", async () => {
-    const { id: appId, key } = await app({
-      kind: "assistant",
-      id: assistantId,
-    });
+    const { id: appId, key } = await app(
+      {
+        kind: "assistant",
+        id: assistantId,
+      },
+      { requireUserMcpTokens: true },
+    );
     const alice = sdk(key, "alice");
     const refused = await alice.responses
       .create(ask("alice", "use the tool", { tools: [] }))
@@ -727,6 +754,282 @@ describe.sequential("external apps", () => {
     ]);
     expect(persisted).not.toContain("token-of-alice");
     expect(persisted).not.toContain("key-of-bob");
+  });
+
+  it("skips unauthorized user MCPs by default, matches server_url, and configures policy on create", async () => {
+    const scope = await manageScope();
+    // Creation-time target list includes bound MCP metadata.
+    const targets = await listExternalAppTargets(scope);
+    const listedAssistant = targets.assistants.find(
+      (t) => t.id === assistantId,
+    );
+    expect(listedAssistant?.mcp).toMatchObject([
+      {
+        id: mcpId,
+        name: "Library",
+        url: `${upstreamOrigin}/mcp`,
+        identity: "user",
+      },
+    ]);
+
+    // createExternalApp filters sharedMcpIds to linked deployments and stores requireUserMcpTokens.
+    const createdId = await createExternalApp(scope, {
+      name: "Configured",
+      target: { kind: "assistant", id: assistantId },
+      sharedMcpIds: [mcpId, mcpId, "not-linked"],
+      requireUserMcpTokens: true,
+    });
+    const createdDetail = await getExternalApp(scope, createdId);
+    expect(createdDetail?.requireUserMcpTokens).toBe(true);
+    expect(createdDetail?.mcp).toMatchObject([
+      { id: mcpId, url: `${upstreamOrigin}/mcp`, shared: true },
+    ]);
+    await deleteExternalApp(scope, createdId);
+
+    // Default mode (requireUserMcpTokens: false) skips unshared user MCP without workspace fallback.
+    const { id: skipAppId, key: skipKey } = await app({
+      kind: "assistant",
+      id: assistantId,
+    });
+    const skipClient = sdk(skipKey, "alice");
+    seen = [];
+    modelToolCounts = [];
+    const skippedReply = await skipClient.responses.create({
+      model: "default",
+      input: "use the tool",
+    });
+    expect(skippedReply.status).toBe("completed");
+    expect(seen).toEqual([]);
+    expect(modelToolCounts).toEqual([0]);
+
+    // server_url matching via OpenAI SDK with arbitrary server_label + normalized URL variant.
+    const parsedOrigin = new URL(upstreamOrigin);
+    const normalizedVariant = `${parsedOrigin.protocol}//${parsedOrigin.hostname.toUpperCase()}:${parsedOrigin.port}/mcp/`;
+    seen = [];
+    const urlMatchedReply = await skipClient.responses.create({
+      model: "default",
+      input: "use the tool",
+      tools: [
+        {
+          type: "mcp",
+          server_label: "library",
+          server_url: normalizedVariant,
+          authorization: "url-token-of-alice",
+        },
+      ],
+    });
+    expect(urlMatchedReply.status).toBe("completed");
+    expect(seen).toEqual([{ authorization: "Bearer url-token-of-alice" }]);
+
+    // server_url matching via raw HTTP POST omitting server_label entirely.
+    seen = [];
+    const rawRes = await responses.POST(
+      new Request("http://localhost/api/openai/v1/responses", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${skipKey}`,
+          "x-toolplane-end-user": "alice",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "default",
+          input: "use the tool",
+          tools: [
+            {
+              type: "mcp",
+              server_url: `${upstreamOrigin}/mcp/`,
+              headers: { "X-Api-Key": "header-token-of-alice" },
+            },
+          ],
+        }),
+      }),
+      { params: Promise.resolve({}) } as never,
+    );
+    expect(rawRes.status).toBe(200);
+    expect(seen).toEqual([{ apiKey: "header-token-of-alice" }]);
+
+    // Multi-MCP assistant: anonymous MCP still runs when user MCP lacks a token.
+    const anonMcpId = (
+      await db.deployment.create({
+        data: {
+          workspaceId,
+          source: "remote",
+          sourceRef: `${upstreamOrigin}/mcp-anon`,
+          name: "Public Catalog",
+          installCfg: {
+            transport: "streamable-http",
+            allowUnsafeHttp: true,
+            authType: "none",
+            toolCatalog: [{ name: "whoami" }],
+          },
+        },
+      })
+    ).id;
+    const dupMcpId = (
+      await db.deployment.create({
+        data: {
+          workspaceId,
+          source: "remote",
+          sourceRef: `${upstreamOrigin}/mcp`,
+          name: "Library Clone",
+          installCfg: sealMcpEnvironment(
+            {
+              transport: "streamable-http",
+              allowUnsafeHttp: true,
+              authType: "bearer",
+              bearerEnv: "MCP_TOKEN",
+              requiredEnv: ["MCP_TOKEN"],
+              toolCatalog: [{ name: "whoami" }],
+            },
+            workspaceId,
+            { MCP_TOKEN: WORKSPACE_TOKEN },
+          ) as Prisma.InputJsonObject,
+        },
+      })
+    ).id;
+    const localMcpId = (
+      await db.deployment.create({
+        data: {
+          workspaceId,
+          source: "npm",
+          sourceRef: "fixture-local-mcp",
+          name: "Local Tool",
+          installCfg: {},
+        },
+      })
+    ).id;
+    const multiAssistantId = (
+      await createChatAssistant(
+        await testWorkspaceScope(workspaceId, ownerId, "read"),
+        {
+          name: "Multi MCP",
+          modelProviderId: providerId,
+          model: "fixture",
+          mcpGrants: [{ deploymentId: mcpId }, { deploymentId: anonMcpId }],
+        },
+      )
+    ).id;
+    const dupAssistantId = (
+      await createChatAssistant(
+        await testWorkspaceScope(workspaceId, ownerId, "read"),
+        {
+          name: "Dup URL",
+          modelProviderId: providerId,
+          model: "fixture",
+          mcpGrants: [{ deploymentId: mcpId }, { deploymentId: dupMcpId }],
+        },
+      )
+    ).id;
+    try {
+      const { id: multiAppId, key: multiKey } = await app({
+        kind: "assistant",
+        id: multiAssistantId,
+      });
+      seen = [];
+      modelToolCounts = [];
+      const multiReply = await sdk(multiKey, "alice").responses.create({
+        model: "default",
+        input: "use the tool",
+      });
+      expect(multiReply.status).toBe("completed");
+      // Only the anonymous MCP tool is exposed and invoked; workspace token is never sent.
+      expect(modelToolCounts[0]).toBe(1);
+      expect(seen).toEqual([{ authorization: undefined }]);
+      await deleteExternalApp(scope, multiAppId);
+
+      // Ambiguous server_url returns 400 mcp_server_ambiguous listing both connections.
+      const { id: dupAppId, key: dupKey } = await app({
+        kind: "assistant",
+        id: dupAssistantId,
+      });
+      const ambiguousErr = await sdk(dupKey, "alice")
+        .responses.create({
+          model: "default",
+          input: "hello",
+          tools: [
+            {
+              type: "mcp",
+              server_label: "dup",
+              server_url: `${upstreamOrigin}/mcp`,
+              authorization: "tok",
+            },
+          ],
+        })
+        .catch((error: unknown) => error);
+      expect(ambiguousErr).toMatchObject({
+        status: 400,
+        code: "mcp_server_ambiguous",
+      });
+      expect(
+        (
+          (ambiguousErr as { error?: { mcp?: Array<{ id: string }> } }).error
+            ?.mcp ?? []
+        )
+          .map((entry) => entry.id)
+          .sort(),
+      ).toEqual([mcpId, dupMcpId].sort());
+      await deleteExternalApp(scope, dupAppId);
+
+      // Agent task/session deployment filtering excludes uncredentialed user MCP and refused non-remote MCP.
+      await db.agentServer.create({
+        data: { agentId, deploymentId: dupMcpId, allowedToolNames: ["whoami"] },
+      });
+      const agentFilterAppId = await createExternalApp(scope, {
+        name: "Agent Filter",
+        target: { kind: "agent", id: agentId },
+        sharedMcpIds: [dupMcpId],
+      });
+      const filterTaskId = `task-filter-${randomUUID()}`;
+      const baseGrant = {
+        entryPolicy: { externalAppId: agentFilterAppId },
+      } as never;
+      const allIds = [mcpId, anonMcpId, dupMcpId, localMcpId];
+      expect(
+        await externalTaskAllowedDeploymentIds(
+          { id: filterTaskId, grant: baseGrant },
+          allIds,
+        ),
+      ).toEqual([anonMcpId, dupMcpId]);
+
+      holdTaskCredentials(
+        filterTaskId,
+        { [mcpId]: { authorization: "Bearer alice-agent" } },
+        new Date(Date.now() + 60_000),
+      );
+      expect(
+        await externalTaskAllowedDeploymentIds(
+          { id: filterTaskId, grant: baseGrant },
+          allIds,
+        ),
+      ).toEqual([mcpId, anonMcpId, dupMcpId]);
+
+      // sessionExternalAllowedDeploymentIds matches when no root entry exists -> null.
+      expect(
+        await sessionExternalAllowedDeploymentIds(
+          {
+            workspaceId,
+            agentId,
+            agentRevisionId: "",
+            conversationId: `missing-${randomUUID()}`,
+          },
+          allIds,
+        ),
+      ).toBeNull();
+      await deleteExternalApp(scope, agentFilterAppId);
+      await db.agentServer.deleteMany({
+        where: { agentId, deploymentId: dupMcpId },
+      });
+    } finally {
+      await deleteExternalApp(scope, skipAppId);
+      await stopProcess(anonMcpId);
+      await stopProcess(dupMcpId);
+      await db.chatAssistant.deleteMany({
+        where: { id: { in: [multiAssistantId, dupAssistantId] } },
+      });
+      await db.deployment.deleteMany({
+        where: { id: { in: [anonMcpId, dupMcpId, localMcpId] } },
+      });
+    }
   });
 
   it("refuses what it cannot honor instead of ignoring it", async () => {
@@ -1291,7 +1594,31 @@ describe.sequential("external apps", () => {
     expect(sessionBRes.status).toBe(200);
     const { token: tokenB } = (await sessionBRes.json()) as { token: string };
 
-    // Unshared user MCP is rejected upfront.
+    // Default (requireUserMcpTokens: false): unshared user MCP is skipped cleanly without workspace fallback.
+    seen = [];
+    const skippedWidgetRes = await embedResponsesRoute.POST(
+      embedReq(`/api/embed/apps/${publicId}/responses`, {
+        method: "POST",
+        token: tokenA,
+        body: { input: "use the tool" },
+      }),
+      { params: Promise.resolve({ publicId }) },
+    );
+    expect(skippedWidgetRes.status).toBe(200);
+    expect(finalResponse(await readSse(skippedWidgetRes)).status).toBe(
+      "completed",
+    );
+    expect(seen).toEqual([]);
+
+    // Strict mode (requireUserMcpTokens: true): unshared user MCP is rejected upfront.
+    await updateExternalApp(scope, asstAppId, {
+      name: "Public Help",
+      sharedMcpIds: [],
+      requireUserMcpTokens: true,
+      rpmLimit: 100,
+      dailyTurnLimit: 10,
+      maxConcurrent: 5,
+    });
     const unsharedRes = await embedResponsesRoute.POST(
       embedReq(`/api/embed/apps/${publicId}/responses`, {
         method: "POST",
@@ -1304,6 +1631,20 @@ describe.sequential("external apps", () => {
     expect(
       ((await unsharedRes.json()) as { error: { code: string } }).error.code,
     ).toBe("mcp_token_required");
+
+    // Reset daily limit usage from the skipped smoke turn above before quota assertions.
+    await db.agentApiUsageBucket.deleteMany({
+      where: {
+        key: {
+          in: [`external-app:${asstAppId}:turns`],
+        },
+      },
+    });
+    await db.agentApiUsageBucket.deleteMany({
+      where: {
+        key: { startsWith: `external-app-widget:${asstAppId}:` },
+      },
+    });
 
     // Reject tools and files fields on widget endpoint.
     const toolsRejected = await embedResponsesRoute.POST(
@@ -1320,6 +1661,7 @@ describe.sequential("external apps", () => {
     await updateExternalApp(scope, asstAppId, {
       name: "Public Help",
       sharedMcpIds: [mcpId],
+      requireUserMcpTokens: false,
       rpmLimit: 100,
       dailyTurnLimit: 10,
       maxConcurrent: 5,

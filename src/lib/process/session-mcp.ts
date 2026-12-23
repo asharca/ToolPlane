@@ -42,7 +42,10 @@ import {
   runMcpDeploymentCall,
   type McpDeploymentLease,
 } from "@/lib/workspace/mcp-operation";
-import { sessionEndUserHeaders } from "@/lib/external-apps/mcp-identity";
+import {
+  sessionEndUserHeaders,
+  sessionExternalAllowedDeploymentIds,
+} from "@/lib/external-apps/mcp-identity";
 import type { SessionMcpContext } from "./session-mcp-context";
 
 export type { SessionMcpContext } from "./session-mcp-context";
@@ -554,8 +557,15 @@ export async function warmRevisionSessionMcps(
   });
   if (!revision) return;
   const { mcpGrants } = AgentRevisionConfigSchema.parse(revision.config);
+  const allowedIds = await sessionExternalAllowedDeploymentIds(
+    context,
+    mcpGrants.map((grant) => grant.deploymentId),
+  );
+  const activeGrants = allowedIds
+    ? mcpGrants.filter((grant) => allowedIds.includes(grant.deploymentId))
+    : mcpGrants;
   await Promise.allSettled(
-    mcpGrants.map((grant) =>
+    activeGrants.map((grant) =>
       warmSessionMcp(context, grant.deploymentId, detachedOnly),
     ),
   );

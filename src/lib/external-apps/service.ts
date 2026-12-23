@@ -15,7 +15,12 @@ import {
   generateExternalAppKey,
   type ExternalAppTarget,
 } from "./auth";
-import { externalAppMcp } from "./connections";
+import {
+  EXTERNAL_APP_MCP_DEPLOYMENT_SELECT,
+  externalAppMcp,
+  mapExternalAppMcp,
+  type ExternalAppMcpView,
+} from "./connections";
 import { ACTIVE_TASKS, removeConversation } from "./conversations";
 import { ExternalAppError } from "./errors";
 import { removeAppFiles } from "./files";
@@ -40,15 +45,26 @@ export const ExternalAppInput = z.object({
     kind: z.enum(["assistant", "agent"]),
     id: z.string().min(1).max(100),
   }),
+  sharedMcpIds: z.array(z.string().min(1).max(100)).max(200).optional(),
+  requireUserMcpTokens: z.boolean().optional(),
 });
 
 export const ExternalAppSettings = z.object({
   name: z.string().trim().min(1).max(80),
   sharedMcpIds: z.array(z.string().min(1).max(100)).max(200),
+  requireUserMcpTokens: z.boolean().optional(),
   rpmLimit: z.number().int().min(1).max(10_000),
   dailyTurnLimit: z.number().int().min(1).max(1_000_000),
   maxConcurrent: z.number().int().min(1).max(100),
 });
+
+export type ExternalAppTargetMcp = ExternalAppMcpView;
+
+export type ExternalAppTargetOption = {
+  id: string;
+  name: string;
+  mcp: ExternalAppTargetMcp[];
+};
 
 export const ExternalAppWidgetSettings = z.object({
   enabled: z.boolean(),
@@ -85,9 +101,11 @@ export type ExternalAppDetail = ExternalAppListItem & {
   rpmLimit: number;
   dailyTurnLimit: number;
   maxConcurrent: number;
+  requireUserMcpTokens: boolean;
   mcp: Array<{
     id: string;
     name: string;
+    url: string | null;
     identity: McpIdentity;
     shared: boolean;
   }>;
@@ -133,20 +151,58 @@ export async function listExternalApps(
 }
 
 /** Everything in the workspace an app can be pointed at. */
-export async function listExternalAppTargets(scope: ManageScope) {
+export async function listExternalAppTargets(scope: ManageScope): Promise<{
+  assistants: ExternalAppTargetOption[];
+  agents: ExternalAppTargetOption[];
+}> {
   const [assistants, agents] = await Promise.all([
     db.chatAssistant.findMany({
       where: { workspace: workspaceScopeWhere(scope) },
       orderBy: { name: "asc" },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        mcpGrants: {
+          orderBy: { deploymentId: "asc" },
+          select: {
+            deployment: { select: EXTERNAL_APP_MCP_DEPLOYMENT_SELECT },
+          },
+        },
+      },
     }),
     db.agent.findMany({
       where: { workspace: workspaceScopeWhere(scope), runtimeKind: "pi-sdk" },
       orderBy: { name: "asc" },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        servers: {
+          orderBy: { deploymentId: "asc" },
+          select: {
+            deployment: { select: EXTERNAL_APP_MCP_DEPLOYMENT_SELECT },
+          },
+        },
+      },
     }),
   ]);
-  return { assistants, agents };
+  return {
+    assistants: assistants.map(({ id, name, mcpGrants }) => ({
+      id,
+      name,
+      mcp: mapExternalAppMcp(
+        mcpGrants.map(({ deployment }) => deployment),
+        [],
+      ),
+    })),
+    agents: agents.map(({ id, name, servers }) => ({
+      id,
+      name,
+      mcp: mapExternalAppMcp(
+        servers.map(({ deployment }) => deployment),
+        [],
+      ),
+    })),
+  };
 }
 
 export async function getExternalApp(
@@ -183,9 +239,11 @@ export async function getExternalApp(
     rpmLimit: app.rpmLimit,
     dailyTurnLimit: app.dailyTurnLimit,
     maxConcurrent: app.maxConcurrent,
-    mcp: mcp.map(({ id, name, identity }) => ({
+    requireUserMcpTokens: app.requireUserMcpTokens,
+    mcp: mcp.map(({ id, name, url, identity }) => ({
       id,
       name,
+      url,
       identity,
       shared: app.sharedMcpIds.includes(id),
     })),
@@ -218,7 +276,10 @@ export async function createExternalApp(
       kind === "assistant"
         ? await tx.chatAssistant.findFirst({
             where: { id, workspace: workspaceScopeWhere(scope) },
-            select: { id: true },
+            select: {
+              id: true,
+              mcpGrants: { select: { deploymentId: true } },
+            },
           })
         : await tx.agent.findFirst({
             where: {
@@ -226,14 +287,28 @@ export async function createExternalApp(
               workspace: workspaceScopeWhere(scope),
               runtimeKind: "pi-sdk",
             },
-            select: { id: true },
+            select: {
+              id: true,
+              servers: { select: { deploymentId: true } },
+            },
           });
     if (!target) throw new ExternalAppError("target_unavailable");
+    const linked = new Set(
+      ("mcpGrants" in target ? target.mcpGrants : target.servers).map(
+        (link) => link.deploymentId,
+      ),
+    );
+    const sharedMcpIds = [
+      ...new Set((input.sharedMcpIds ?? []).filter((id) => linked.has(id))),
+    ];
+    const requireUserMcpTokens = input.requireUserMcpTokens ?? false;
     const app = await tx.externalApp.create({
       data: {
         workspaceId: scope.id,
         name: input.name,
         actorId: scope.actorUserId,
+        sharedMcpIds,
+        requireUserMcpTokens,
         ...(kind === "assistant" ? { assistantId: id } : { agentId: id }),
       },
       select: { id: true },
@@ -244,7 +319,12 @@ export async function createExternalApp(
       action: "external_app.create",
       targetType: "external-app",
       targetId: app.id,
-      changes: { target: kind, targetId: id },
+      changes: {
+        target: kind,
+        targetId: id,
+        sharedMcpIds,
+        requireUserMcpTokens,
+      },
     });
     return app.id;
   });
@@ -264,14 +344,22 @@ export async function updateExternalApp(
       await externalAppMcp({ target: externalAppTarget(app), sharedMcpIds: [] })
     ).map((mcp) => mcp.id),
   );
-  const sharedMcpIds = input.sharedMcpIds.filter((mcpId) => linked.has(mcpId));
+  const sharedMcpIds = [
+    ...new Set(input.sharedMcpIds.filter((mcpId) => linked.has(mcpId))),
+  ];
   const takeOver = !(await liveActor(app));
   return db.$transaction(async (tx) => {
     const updated = await tx.externalApp.updateMany({
       where: { id, workspace: workspaceScopeWhere(scope) },
       data: {
-        ...input,
+        name: input.name,
+        rpmLimit: input.rpmLimit,
+        dailyTurnLimit: input.dailyTurnLimit,
+        maxConcurrent: input.maxConcurrent,
         sharedMcpIds,
+        ...(input.requireUserMcpTokens !== undefined
+          ? { requireUserMcpTokens: input.requireUserMcpTokens }
+          : {}),
         ...(takeOver ? { actorId: scope.actorUserId } : {}),
       },
     });

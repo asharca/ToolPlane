@@ -329,6 +329,7 @@ export async function authenticateWidgetVisitor(
     target,
     scope,
     sharedMcpIds: app.sharedMcpIds,
+    requireUserMcpTokens: app.requireUserMcpTokens,
     dailyTurnLimit: app.dailyTurnLimit,
     maxConcurrent: app.maxConcurrent,
     subjectHash,

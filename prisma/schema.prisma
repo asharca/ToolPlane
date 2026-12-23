@@ -86,7 +86,10 @@ model ExternalApp {
   actor          User?                     @relation("ExternalAppActor", fields: [actorId], references: [id], onDelete: SetNull)
   // MCP connections end users may use with the workspace's own credential.
   // Every other authenticated connection needs a token for that end user.
-  sharedMcpIds   String[]                  @default([])
+  sharedMcpIds         String[]            @default([])
+  // When false, user-identity MCPs without turn credentials are skipped for
+  // that turn; when true, missing any user MCP token fails with 400.
+  requireUserMcpTokens Boolean             @default(false)
   rpmLimit       Int                       @default(60)
   dailyTurnLimit Int                       @default(1000)
   maxConcurrent  Int                       @default(5)

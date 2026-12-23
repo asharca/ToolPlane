@@ -39,6 +39,7 @@ export type ExternalAppPrincipal = {
   target: ExternalAppTarget;
   scope: WorkspaceScope;
   sharedMcpIds: string[];
+  requireUserMcpTokens: boolean;
   dailyTurnLimit: number;
   maxConcurrent: number;
   auth: ExternalAppAuth;
@@ -155,6 +156,7 @@ export async function authenticateExternalApp(
     target: externalAppTarget(app),
     scope,
     sharedMcpIds: app.sharedMcpIds,
+    requireUserMcpTokens: app.requireUserMcpTokens,
     dailyTurnLimit: app.dailyTurnLimit,
     maxConcurrent: app.maxConcurrent,
     auth: { kind: "key" },

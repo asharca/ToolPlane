@@ -53,13 +53,14 @@ const createResponse = {
   tools: {
     type: "array",
     description:
-      "Signs the end user in to MCP connections the app already has: `server_label` is the connection ID shown in the console, with `authorization` for a bearer token or `headers` for other schemes. `server_url` is optional and must be the connection's own address. Credentials stay in memory for this response only.",
+      "Signs the end user in to MCP connections the app already has: match by `server_label` (the connection ID shown in the console) or by a unique normalized bound `server_url` (omitting `server_label` or passing any display label). If both are sent and `server_label` matches a connection ID, `server_url` must match its normalized address. Duplicate URLs return `mcp_server_ambiguous`. Use `authorization` for a bearer token or `headers` for other schemes. By default, user-identity MCPs without turn credentials are skipped for that turn instead of failing the request; enable strict token checks in the app settings to fail upfront with `mcp_token_required`. Credentials stay in memory for this response only.",
     items: {
       type: "object",
-      required: ["type", "server_label"],
+      required: ["type"],
       properties: {
         type: { type: "string", enum: ["mcp"] },
         server_label: string,
+        server_url: string,
         authorization: string,
         headers: { type: "object", additionalProperties: string },
       },

@@ -47,9 +47,9 @@ export type InputMessage = z.infer<typeof InputMessage>;
 const McpTool = z
   .object({
     type: z.literal("mcp"),
-    server_label: z.string().min(1).max(100),
+    server_label: z.string().min(1).max(100).optional(),
     server_description: z.string().optional(),
-    server_url: z.string().max(2_000).optional(),
+    server_url: z.string().trim().min(1).max(2_000).optional(),
     authorization: z
       .string()
       .max(MAX_CREDENTIAL_CHARACTERS)
@@ -67,7 +67,10 @@ const McpTool = z
       .nullish(),
     require_approval: z.literal("never").nullish(),
   })
-  .strict();
+  .strict()
+  .refine((value) => Boolean(value.server_label || value.server_url), {
+    message: "server_label or server_url is required",
+  });
 
 /**
  * The parameters this API honors, plus the ones that are safe to ignore. Any
@@ -219,16 +222,77 @@ export function readTurnInput(
   };
 }
 
+/**
+ * Normalizes an HTTP(S) MCP server URL for matching bound remote connections.
+ * Does not apply SSRF host filtering so allowlisted private/loopback URLs match.
+ */
+export function normalizeMcpServerUrl(
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username ||
+    url.password ||
+    url.hash
+  )
+    return null;
+  const pathname =
+    url.pathname.length > 1
+      ? url.pathname.replace(/\/+$/, "") || "/"
+      : url.pathname;
+  return `${url.origin}${pathname}${url.search}`;
+}
+
 /** Credentials for the app's own connections; a caller cannot add a server. */
 export function readCredentials(
   tools: CreateResponseInput["tools"],
-  mcp: ReadonlyArray<{ id: string; url: string | null }>,
+  mcp: ReadonlyArray<{ id: string; name?: string; url: string | null }>,
 ): EndUserCredentials {
   const credentials: Record<string, Record<string, string>> = {};
+  const seenServers = new Set<string>();
+  const normalizedBound = mcp.map((entry) => ({
+    entry,
+    normalizedUrl: normalizeMcpServerUrl(entry.url),
+  }));
   for (const tool of tools ?? []) {
-    const server = mcp.find(({ id }) => id === tool.server_label);
-    // Some SDKs insist on a URL; it may only repeat the connection's own.
-    if (!server || (tool.server_url && tool.server_url !== server.url))
+    const requestedUrl =
+      tool.server_url === undefined
+        ? null
+        : normalizeMcpServerUrl(tool.server_url);
+    if (tool.server_url !== undefined && !requestedUrl)
+      throw new ExternalAppError("mcp_server_not_found", { param: "tools" });
+    let server: { id: string; name?: string; url: string | null } | undefined;
+    const byId = tool.server_label
+      ? normalizedBound.find(({ entry }) => entry.id === tool.server_label)
+      : undefined;
+    if (byId) {
+      if (requestedUrl && requestedUrl !== byId.normalizedUrl)
+        throw new ExternalAppError("mcp_server_not_found", { param: "tools" });
+      server = byId.entry;
+    } else if (requestedUrl) {
+      const matches = normalizedBound.filter(
+        ({ entry, normalizedUrl }) =>
+          entry.url !== null && normalizedUrl === requestedUrl,
+      );
+      if (matches.length > 1)
+        throw new ExternalAppError("mcp_server_ambiguous", {
+          param: "tools",
+          mcp: matches.map(({ entry }) => ({
+            id: entry.id,
+            name: entry.name ?? entry.id,
+          })),
+        });
+      server = matches[0]?.entry;
+    }
+    if (!server)
       throw new ExternalAppError("mcp_server_not_found", { param: "tools" });
     const entries = Object.entries(tool.headers ?? {}).map(
       ([name, value]) => [name.toLowerCase(), value] as const,
@@ -239,10 +303,11 @@ export function readCredentials(
     if (
       Object.keys(headers).length !== entries.length ||
       Object.values(headers).join("").length > MAX_CREDENTIAL_CHARACTERS ||
-      Object.hasOwn(credentials, tool.server_label)
+      seenServers.has(server.id)
     )
       throw new ExternalAppError("invalid_request", { param: "tools" });
-    if (Object.keys(headers).length) credentials[tool.server_label] = headers;
+    seenServers.add(server.id);
+    if (Object.keys(headers).length) credentials[server.id] = headers;
   }
   return credentials;
 }

@@ -28,7 +28,9 @@ const externalAppFailures = defineFailures({
   idempotency_conflict:
     "The idempotency key was already used with a different request.",
   mcp_server_not_found:
-    "`server_label` must be the ID of an MCP connection of this app, and `server_url`, if sent, its address.",
+    "Each entry in `tools` must match an MCP connection of this app by `server_label` (its connection ID) or by a unique bound `server_url`.",
+  mcp_server_ambiguous:
+    "Multiple MCP connections share that `server_url`. Set `server_label` to the specific connection ID shown in the console.",
   mcp_token_required:
     "Some MCP connections act as the end user and need credentials for them in `tools`.",
   target_unavailable:
@@ -62,6 +64,7 @@ const STATUS: Record<ExternalAppErrorCode, number> = {
   conversation_busy: 409,
   idempotency_conflict: 422,
   mcp_server_not_found: 400,
+  mcp_server_ambiguous: 400,
   mcp_token_required: 400,
   target_unavailable: 409,
   budget_exceeded: 402,

@@ -1,5 +1,6 @@
 import { nativeUiView } from "./native-ui";
 import "server-only";
+import type { A2ATask } from "@prisma/client";
 import {
   STREAM_RULE_TRIGGER_PART,
   StreamRuleTriggerSchema,
@@ -134,7 +135,7 @@ export function latestEntryText(message: EntryMessage | undefined): string {
   return text;
 }
 export async function submitAgentEntry(
-  input: AgentEntryInput,
+  input: AgentEntryInput & { beforeWake?: (row: A2ATask) => void },
   wake: () => void = wakeAgentWorker,
 ) {
   const started = performance.now();
@@ -394,6 +395,7 @@ export async function submitAgentEntry(
       replay: accepted.replay,
     },
   });
+  input.beforeWake?.(row);
   wake();
   return accepted;
 }

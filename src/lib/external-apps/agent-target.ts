@@ -87,11 +87,13 @@ export async function startAgentTurn(
       .join("\n"),
     chatTextParts: input.text ? [input.text] : [],
     chatAttachments: attachments,
+    beforeWake: (row) => {
+      if (!settled(row.state))
+        holdTaskCredentials(row.id, input.credentials, row.deadlineAt);
+    },
   }).catch((error: unknown) => {
     throw admissionError(error);
   });
-  if (!settled(row.state))
-    holdTaskCredentials(row.id, input.credentials, row.deadlineAt);
   return { turnId: row.id, events: agentTurnEvents(row.id) };
 }
 

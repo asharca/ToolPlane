@@ -26,13 +26,14 @@ import {
 import { Input } from "@/components/motion/input";
 import { FormSelect } from "@/components/ui/FormSelect";
 import { createExternalAppAction } from "@/lib/external-apps/actions";
-import type { ExternalAppListItem } from "@/lib/external-apps/service";
+import type {
+  ExternalAppListItem,
+  ExternalAppTargetOption,
+} from "@/lib/external-apps/service";
+import { ExternalAppMcpPolicyFields } from "./ExternalAppMcpPolicyFields";
 import { useExternalAppAction } from "./useExternalAppAction";
 
-type Targets = Record<
-  "assistants" | "agents",
-  Array<{ id: string; name: string }>
->;
+type Targets = Record<"assistants" | "agents", ExternalAppTargetOption[]>;
 
 export function ExternalAppsList({
   slug,
@@ -110,7 +111,10 @@ function NewAppForm({ slug, targets }: { slug: string; targets: Targets }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"assistant" | "agent">("assistant");
   const [targetId, setTargetId] = useState("");
+  const [shared, setShared] = useState<Set<string>>(() => new Set());
+  const [requireUserMcpTokens, setRequireUserMcpTokens] = useState(false);
   const options = kind === "assistant" ? targets.assistants : targets.agents;
+  const selectedTarget = options.find((option) => option.id === targetId);
   return (
     <form
       className="flex min-h-0 flex-col"
@@ -122,6 +126,8 @@ function NewAppForm({ slug, targets }: { slug: string; targets: Targets }) {
             createExternalAppAction(slug, {
               name,
               target: { kind, id: targetId },
+              sharedMcpIds: [...shared],
+              requireUserMcpTokens,
             }),
           (appId) =>
             router.push(
@@ -154,6 +160,8 @@ function NewAppForm({ slug, targets }: { slug: string; targets: Targets }) {
               onValueChange={(next) => {
                 setKind(next === "agent" ? "agent" : "assistant");
                 setTargetId("");
+                setShared(new Set());
+                setRequireUserMcpTokens(false);
               }}
               options={[
                 { value: "assistant", label: t("assistant") },
@@ -164,7 +172,11 @@ function NewAppForm({ slug, targets }: { slug: string; targets: Targets }) {
               key={kind}
               label={t(kind)}
               value={targetId}
-              onValueChange={setTargetId}
+              onValueChange={(next) => {
+                setTargetId(next);
+                setShared(new Set());
+                setRequireUserMcpTokens(false);
+              }}
               disabled={!options.length}
               options={options.map((option) => ({
                 value: option.id,
@@ -173,6 +185,23 @@ function NewAppForm({ slug, targets }: { slug: string; targets: Targets }) {
             />
           </div>
         </DialogField>
+        {selectedTarget?.mcp.length ? (
+          <ExternalAppMcpPolicyFields
+            mcp={selectedTarget.mcp}
+            shared={shared}
+            onToggleShared={(mcpId, checked) =>
+              setShared((current) => {
+                const next = new Set(current);
+                if (checked) next.add(mcpId);
+                else next.delete(mcpId);
+                return next;
+              })
+            }
+            requireUserMcpTokens={requireUserMcpTokens}
+            onRequireUserMcpTokensChange={setRequireUserMcpTokens}
+            disabled={pending}
+          />
+        ) : null}
       </DialogBody>
       <DialogFooter cancel={<DialogCancel disabled={pending} />}>
         <Button

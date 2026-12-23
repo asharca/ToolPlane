@@ -236,14 +236,16 @@ export async function createResponse(
   }
   const mcp = await externalAppMcp(principal);
   const credentials = readCredentials(input.tools, mcp);
-  const missing = mcp.filter(
-    ({ id, identity }) => identity === "user" && !credentials[id],
-  );
-  if (missing.length)
-    throw new ExternalAppError("mcp_token_required", {
-      param: "tools",
-      mcp: missing.map(({ id, name }) => ({ id, name })),
-    });
+  if (principal.requireUserMcpTokens) {
+    const missing = mcp.filter(
+      ({ id, identity }) => identity === "user" && !credentials[id],
+    );
+    if (missing.length)
+      throw new ExternalAppError("mcp_token_required", {
+        param: "tools",
+        mcp: missing.map(({ id, name }) => ({ id, name })),
+      });
+  }
   const continued = await continuedConversation(principal, input);
   const turn = readTurnInput(
     await resolveReferences(principal, input.input),

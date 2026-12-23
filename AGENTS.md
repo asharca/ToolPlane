@@ -97,7 +97,10 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   their data only through `ownedConversation`, `ownedResponse` and `ownedAttachment`;
   console, export, search and file queries exclude external conversations and files.
   An authenticated MCP connection runs with that end user's headers unless the app
-  lists it in `sharedMcpIds`; never fall back to the workspace credential, and never
+  lists it in `sharedMcpIds`; callers match bound connections by `server_label`
+  (deployment ID) or unique normalized `server_url`, and user-identity MCPs without
+  turn credentials are skipped for that turn unless `requireUserMcpTokens` is enabled.
+  Never fall back to the workspace credential, and never
   persist or log those headers. Optional public website widgets (`widget.ts`,
   `/embed/widget.js`, `/embed/apps/[publicId]`, `/api/embed/apps/[publicId]/*`)
   use `widgetPublicId` (`tpw_...`), HMAC-signed anonymous visitor tokens (`tpv1.*`),

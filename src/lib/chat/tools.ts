@@ -16,6 +16,7 @@ import { liveStatus } from "@/lib/process/supervisor";
 import { loadMcpToolPolicies } from "@/lib/workspace/mcp-tool-exposure";
 import { logRequest } from "@/lib/observability/log";
 import {
+  allowedExternalDeploymentIds,
   endUserHeaders,
   type EndUserCredentials,
 } from "@/lib/external-apps/mcp-identity";
@@ -76,8 +77,18 @@ export async function buildChatToolSet(scope: {
         "Pinned MCP connection definition changed",
       );
   }
+  const activeGrants = scope.endUser
+    ? await (async (endUser) => {
+        const allowedIds = await allowedExternalDeploymentIds(
+          endUser.appId,
+          grants.map((grant) => grant.deployment),
+          endUser.credentials,
+        );
+        return grants.filter((grant) => allowedIds.has(grant.deploymentId));
+      })(scope.endUser)
+    : grants;
   const tools = await buildToolSet(
-    grants.map((grant) => grant.deploymentId),
+    activeGrants.map((grant) => grant.deploymentId),
     scope.workspace.id,
     {
       liveStatus,
