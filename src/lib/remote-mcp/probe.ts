@@ -169,7 +169,8 @@ async function probe(
   allowHttp: boolean,
   privateHosts: PrivateHostsPolicy | null,
 ) {
-  const url = new URL(JSON.parse(entry.draft.config).url);
+  const config = JSON.parse(entry.draft.config);
+  const url = new URL(config.url);
   if (url.protocol === "http:" && !allowHttp) return;
   if (entry.draft.presetId) {
     await resolveDraftOAuth(entry, url, allowHttp);
@@ -229,10 +230,11 @@ async function probe(
         : { type: "static" };
     }
   } else {
-    // Timeouts, throttling and server errors may pass; a refused `initialize`
-    // otherwise means the address does not speak MCP.
+    // Timeouts, throttling and server errors may pass, and SSE servers refuse a
+    // POSTed `initialize`; otherwise a refusal means the address is not MCP.
     entry.draft.reachability =
       initialized ||
+      config.type === "sse" ||
       reply.status >= 500 ||
       reply.status === 408 ||
       reply.status === 429
