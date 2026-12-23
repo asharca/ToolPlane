@@ -60,49 +60,88 @@ export function A2ATaskTree({
       node.parentTaskId && ids.has(node.parentTaskId) ? node.parentTaskId : "";
     children.set(parent, [...(children.get(parent) ?? []), node]);
   }
-  function renderTree(parent: string, visited: Set<string>): ReactNode {
+  function renderTree(
+    parent: string,
+    visited: Set<string>,
+    depth = 0,
+  ): ReactNode {
     return (
-      <ul className="space-y-2 border-l border-border pl-4">
+      <ul
+        className={
+          depth === 0
+            ? "space-y-2"
+            : "ml-3 space-y-2 border-l border-border/80 pl-4"
+        }
+      >
         {(children.get(parent) ?? [])
           .filter((node) => !visited.has(node.taskId))
-          .map((node) => (
-            <li
-              key={node.taskId}
-              id={`task-${node.taskId}`}
-              className="space-y-2"
-            >
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                {onSelect ? (
-                  <button
-                    type="button"
-                    onClick={() => onSelect(node.taskId)}
-                    aria-pressed={selectedId === node.taskId}
-                    className="rounded-md px-2 py-1 text-left hover:bg-muted aria-pressed:bg-muted"
-                  >
-                    <span>
-                      {node.from.name} → {node.to.name}
-                    </span>
-                    <code className="block break-all text-xs text-muted-foreground">
-                      {node.taskId}
-                    </code>
-                  </button>
-                ) : (
-                  <>
-                    <span>
-                      {node.from.name} → {node.to.name}
-                    </span>
-                    <code className="break-all text-xs text-muted-foreground">
-                      {node.taskId}
-                    </code>
-                  </>
-                )}
-                <StatusBadge status={node.state} />
-                {renderMetadata?.(node.taskId)}
-              </div>
-              {children.has(node.taskId) &&
-                renderTree(node.taskId, new Set([...visited, node.taskId]))}
-            </li>
-          ))}
+          .map((node) => {
+            const isSelected = selectedId === node.taskId;
+            const isActive =
+              node.state === "working" ||
+              node.state === "submitted" ||
+              node.state === "input-required";
+            const indicatorClass =
+              node.state === "failed" || node.state === "rejected"
+                ? "bg-destructive"
+                : node.state === "completed"
+                  ? "bg-emerald-500"
+                  : isActive
+                    ? "bg-primary animate-pulse motion-reduce:animate-none"
+                    : "bg-muted-foreground/50";
+            return (
+              <li
+                key={node.taskId}
+                id={`task-${node.taskId}`}
+                className="space-y-2"
+              >
+                <div
+                  className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-sm transition-colors ${
+                    isSelected
+                      ? "border-primary/40 bg-primary/5"
+                      : "border-border/70 bg-card/50"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`size-2 shrink-0 rounded-full ${indicatorClass}`}
+                  />
+                  {onSelect ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelect(node.taskId)}
+                      aria-pressed={isSelected}
+                      className="min-w-0 flex-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span className="font-medium text-foreground">
+                        {node.from.name} → {node.to.name}
+                      </span>
+                      <code className="block break-all text-xs text-muted-foreground">
+                        {node.taskId}
+                      </code>
+                    </button>
+                  ) : (
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-foreground">
+                        {node.from.name} → {node.to.name}
+                      </span>
+                      <code className="block break-all text-xs text-muted-foreground">
+                        {node.taskId}
+                      </code>
+                    </div>
+                  )}
+                  <StatusBadge status={node.state} />
+                  {renderMetadata?.(node.taskId)}
+                </div>
+                {children.has(node.taskId) &&
+                  renderTree(
+                    node.taskId,
+                    new Set([...visited, node.taskId]),
+                    depth + 1,
+                  )}
+              </li>
+            );
+          })}
       </ul>
     );
   }

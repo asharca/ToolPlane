@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { Button } from "@/components/motion/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { AdminHistogram, type HistogramBucketItem } from "./AdminHistogram";
 
 export function AdminOverviewTrends({
@@ -24,32 +24,20 @@ export function AdminOverviewTrends({
             {t("analyticsClickBarHint")}
           </span>
         </div>
-        <div
-          role="tablist"
-          aria-label={t("analyticsTrendTitle")}
-          className="inline-flex items-center gap-1"
+        <Tabs
+          value={view}
+          onValueChange={(next) => setView(next as "events" | "cost")}
+          variant="segment"
         >
-          <Button
-            type="button"
-            role="tab"
-            aria-selected={view === "events"}
-            size="sm"
-            variant={view === "events" ? "primary" : "ghost"}
-            onClick={() => setView("events")}
-          >
-            {t("analyticsTrendEvents")}
-          </Button>
-          <Button
-            type="button"
-            role="tab"
-            aria-selected={view === "cost"}
-            size="sm"
-            variant={view === "cost" ? "primary" : "ghost"}
-            onClick={() => setView("cost")}
-          >
-            {t("analyticsTrendAgentSpend")}
-          </Button>
-        </div>
+          <TabsList aria-label={t("analyticsTrendTitle")}>
+            <TabsTrigger value="events">
+              {t("analyticsTrendEvents")}
+            </TabsTrigger>
+            <TabsTrigger value="cost">
+              {t("analyticsTrendAgentSpend")}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
       {view === "events" ? (

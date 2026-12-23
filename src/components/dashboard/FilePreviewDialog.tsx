@@ -2,7 +2,6 @@
 
 import {
   type CSSProperties,
-  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -19,10 +18,8 @@ import {
   Archive,
   BookOpen,
   Braces,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   Download,
   File as FileGenericIcon,
   FileCode2,
@@ -81,7 +78,7 @@ import {
 } from "@/lib/document-preview-parsers";
 import { cn } from "@/lib/utils";
 import { AssistantMarkdown } from "./ConversationMessage";
-import { notify } from "./Toaster";
+import { CopyButton } from "./CopyButton";
 
 export type FilePreviewDialogProps = {
   open: boolean;
@@ -406,7 +403,6 @@ function PreviewContent({
   const [loadError, setLoadError] = useState("");
   const [operationError, setOperationError] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<"primary" | "source">("primary");
   const [jsonPretty, setJsonPretty] = useState(true);
   const [wrapLines, setWrapLines] = useState(true);
@@ -417,11 +413,8 @@ function PreviewContent({
   const [filterQuery, setFilterQuery] = useState("");
   const [activeSlide, setActiveSlide] = useState(0);
   const imageRef = useRef<HTMLImageElement>(null);
-  const copyTimerRef = useRef<number | undefined>(undefined);
   const unavailable = t("unavailable");
   const loadSource = useEffectEvent((signal: AbortSignal) => load(signal));
-
-  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -717,18 +710,6 @@ function PreviewContent({
     }
     return null;
   }, [file, jsonPretty, viewMode, sheetIndex]);
-
-  const handleCopy = useCallback(async () => {
-    if (!copyableText) return;
-    try {
-      await navigator.clipboard.writeText(copyableText);
-      setCopied(true);
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      notify(t("artifact.copyFailed"), { severity: "warning" });
-    }
-  }, [copyableText, t]);
 
   const hasSourceToggle = Boolean(
     file &&
@@ -1031,21 +1012,13 @@ function PreviewContent({
           ) : null}
 
           {copyableText ? (
-            <Button
-              type="button"
+            <CopyButton
+              text={copyableText}
+              label={t("copy")}
+              iconOnly
               variant="ghost"
-              size="icon"
-              aria-label={copied ? t("copySuccess") : t("copy")}
-              title={copied ? t("copySuccess") : t("copy")}
-              onClick={() => void handleCopy()}
               className="size-7 rounded-lg"
-            >
-              {copied ? (
-                <Check className="size-3.5 text-emerald-500" />
-              ) : (
-                <Copy className="size-3.5" />
-              )}
-            </Button>
+            />
           ) : null}
 
           <Button

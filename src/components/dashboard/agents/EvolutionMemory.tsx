@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/motion/button";
+import { FormSelect } from "@/components/ui/FormSelect";
 import { FormCheckbox } from "@/components/ui/FormCheckbox";
 import type {
   EvolutionScope,
@@ -101,20 +102,20 @@ export function EvolutionMemory({
           <fieldset className="min-w-0 space-y-3" disabled={busy || !canReview}>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={t("scope")}>
-                <select
-                  className={inputClass}
+                <FormSelect
+                  label={t("scope")}
                   disabled={Boolean(editing)}
                   value={kind}
-                  onChange={(event) =>
-                    setKind(event.target.value as EvolutionScope["kind"])
+                  onValueChange={(value) =>
+                    setKind(value as EvolutionScope["kind"])
                   }
-                >
-                  {(["agent", "conversation", "task"] as const).map((value) => (
-                    <option key={value} value={value}>
-                      {t(`scopes.${value}`)}
-                    </option>
-                  ))}
-                </select>
+                  options={(["agent", "conversation", "task"] as const).map(
+                    (value) => ({
+                      value,
+                      label: t(`scopes.${value}`),
+                    }),
+                  )}
+                />
               </Field>
               {kind !== "agent" ? (
                 <Field

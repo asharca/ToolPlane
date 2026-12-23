@@ -120,6 +120,8 @@ vi.mock("next-intl", async (importOriginal) => {
           has: (key: string) =>
             lookupMessage(namespace ? `${namespace}.${key}` : key) !==
             undefined,
+          raw: (key: string) =>
+            lookupMessage(namespace ? `${namespace}.${key}` : key) ?? key,
         },
       ),
   };

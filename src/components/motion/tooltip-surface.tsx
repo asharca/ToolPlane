@@ -30,22 +30,26 @@ function buildVariants(side: Side): Variants {
     initial: {
       opacity: 0,
       scale: 0.9,
+      filter: "blur(5px)",
       x: o.x ?? 0,
       y: o.y ?? 0,
     },
     animate: {
       opacity: 1,
       scale: 1,
+      filter: "blur(0px)",
       x: 0,
       y: 0,
       transition: {
         ...TOOLTIP_SPRING,
         opacity: { duration: 0.14, ease: EASE_OUT },
+        filter: { duration: 0.18, ease: EASE_OUT },
       },
     },
     exit: {
       opacity: 0,
       scale: 0.94,
+      filter: "blur(3px)",
       x: (o.x ?? 0) * 0.6,
       y: (o.y ?? 0) * 0.6,
       transition: { duration: 0.12, ease: EASE_OUT },
@@ -63,12 +67,15 @@ const REDUCED_VARIANTS: Variants = {
 export function TooltipSurface({
   children,
   side = "top",
+  ready = true,
   className,
   ref,
   ...props
 }: Omit<ComponentProps<typeof motion.span>, "children"> & {
   children?: ReactNode;
   side?: Side;
+  /** Hold the entry animation until the caller has measured its position. */
+  ready?: boolean;
   ref?: Ref<HTMLSpanElement>;
 }) {
   const reduce = useReducedMotion();
@@ -82,7 +89,7 @@ export function TooltipSurface({
       role="tooltip"
       variants={variants}
       initial="initial"
-      animate="animate"
+      animate={ready ? "animate" : "initial"}
       exit="exit"
       className={cn(
         "block whitespace-nowrap rounded-lg border border-border bg-popover px-2.5 py-1 text-xs font-medium text-foreground shadow-lg",

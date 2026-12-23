@@ -4,6 +4,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   ChevronUp,
+  ChevronsUpDown,
   GripVertical,
   MoreHorizontal,
   Trash2,
@@ -44,7 +45,9 @@ export interface TableHeaderProps<T> {
   allSelected: boolean;
   someSelected: boolean;
   onToggleAll: () => void;
-  selectionHeader?: ReactNode;
+  selectedCount: number;
+  selectionActions?: ReactNode;
+  onClearSelection: () => void;
   sort: SortState | null;
   onToggleSort: (key: string) => void;
   resizable: boolean;
@@ -142,7 +145,7 @@ function ColumnHandle<T>({
     >
       <TableMenu
         ariaLabel={`${column.key} column options`}
-        triggerClassName="flex h-2 w-6 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
+        triggerClassName="flex h-2 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
         trigger={<MoreHorizontal className="h-3 w-3" />}
         items={columnMenuItems(column, index, onInsertColumn, onDeleteColumn)}
       />
@@ -160,7 +163,9 @@ export function TableHeader<T>({
   allSelected,
   someSelected,
   onToggleAll,
-  selectionHeader,
+  selectedCount,
+  selectionActions,
+  onClearSelection,
   sort,
   onToggleSort,
   resizable,
@@ -182,7 +187,7 @@ export function TableHeader<T>({
 }: TableHeaderProps<T>) {
   const hasColumnMenu = !!(onInsertColumn || onDeleteColumn);
   const activeIndex = columns.findIndex((c) => c.key === activeColumn);
-  const showSelection = selectionHeader !== undefined;
+  const showSelection = selectable && selectedCount > 0;
   const selectionHadFocus = useRef(false);
   const checkboxRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -209,10 +214,7 @@ export function TableHeader<T>({
       <thead className="sticky top-0 z-10">
         <tr style={{ height: rowHeight }}>
           {selectable ? (
-            <th
-              className="sticky top-0 z-10 border-border border-b bg-muted"
-              style={{ width: CHECKBOX_PX, minWidth: CHECKBOX_PX }}
-            >
+            <th className="sticky top-0 z-10 border-border border-b bg-muted">
               <div
                 ref={checkboxRef}
                 className="flex items-center justify-center"
@@ -222,6 +224,7 @@ export function TableHeader<T>({
                   indeterminate={!allSelected && someSelected}
                   onCheckedChange={onToggleAll}
                   aria-label="Select all rows"
+                  className="size-6"
                 />
               </div>
             </th>
@@ -330,7 +333,11 @@ export function TableHeader<T>({
                             : { duration: 0.18, ease: EASE_OUT }
                         }
                       >
-                        <ChevronUp className="h-3.5 w-3.5" />
+                        {active ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronsUpDown className="h-3.5 w-3.5" />
+                        )}
                       </motion.span>
                     </button>
                   ) : onColumnRename ? (
@@ -344,7 +351,7 @@ export function TableHeader<T>({
                         onColumnRename(column.key, e.target.value)
                       }
                       className={cn(
-                        "min-w-0 flex-1 truncate appearance-none rounded-lg border-0 bg-transparent px-4 font-medium text-muted-foreground outline-none transition-colors focus:bg-muted focus:text-foreground",
+                        "min-w-0 flex-1 truncate appearance-none rounded-md border-0 bg-transparent px-4 font-medium text-muted-foreground outline-none transition-colors focus:bg-muted focus:text-foreground",
                         alignText(column.align),
                       )}
                     />
@@ -400,12 +407,29 @@ export function TableHeader<T>({
                     event.relatedTarget,
                   );
                 }}
+                role="group"
+                aria-label="Selection actions"
                 initial={{ opacity: 0, y: reduce ? 0 : 4 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.16, ease: EASE_OUT }}
-                className="flex h-full items-center overflow-x-auto border-border border-b px-4 font-normal"
+                className="flex h-full items-center gap-3 overflow-x-auto border-border border-b px-4 font-normal"
               >
-                {selectionHeader}
+                <span
+                  role="status"
+                  className="shrink-0 font-medium tabular-nums"
+                >
+                  {selectedCount} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  {selectionActions}
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearSelection}
+                  className="ml-auto shrink-0 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  Clear selection
+                </button>
               </motion.div>
             </td>
           </tr>

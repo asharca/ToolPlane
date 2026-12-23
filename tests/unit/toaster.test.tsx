@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -189,5 +189,57 @@ describe("Toaster", () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(screen.queryByText("Next toast")).not.toBeInTheDocument();
+  });
+
+  it("closes only the innermost overlay on Escape without dismissing an outer CenterMorphModal", async () => {
+    const onModalChange = vi.fn();
+    const onPopoverChange = vi.fn();
+    function NestedHarness() {
+      const [menuOpen, setMenuOpen] = useState(true);
+      const [popoverOpen, setPopoverOpen] = useState(false);
+      return (
+        <CenterMorphModal open onOpenChange={onModalChange}>
+          <CenterMorphModalContent ariaLabel="Outer modal">
+            {menuOpen ? (
+              <ConsumeDismissProbe onDismiss={() => setMenuOpen(false)} />
+            ) : null}
+            <MorphPopover
+              open={popoverOpen}
+              onOpenChange={(next) => {
+                onPopoverChange(next);
+                setPopoverOpen(next);
+              }}
+            >
+              <MorphPopoverTrigger>
+                <button type="button">Open popover</button>
+              </MorphPopoverTrigger>
+              <MorphPopoverContent animated={false}>
+                Inner popover
+              </MorphPopoverContent>
+            </MorphPopover>
+          </CenterMorphModalContent>
+        </CenterMorphModal>
+      );
+    }
+
+    render(<NestedHarness />);
+    expect(screen.getByText("Consuming overlay")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Consuming overlay")).not.toBeInTheDocument();
+    expect(onModalChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open popover" }));
+    expect(screen.getByText("Inner popover")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onPopoverChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => {
+      expect(screen.queryByText("Inner popover")).not.toBeInTheDocument();
+    });
+    expect(onModalChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onModalChange).toHaveBeenCalledWith(false);
   });
 });

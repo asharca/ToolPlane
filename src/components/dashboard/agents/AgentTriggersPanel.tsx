@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { Clock, Send, Webhook } from "lucide-react";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
 import { Switch } from "@/components/motion/switch";
@@ -229,7 +230,8 @@ export function AgentTriggersPanel({
   }
 
   const locked = busy || loading || !canManage;
-  const date = (value: string) => new Date(value).toLocaleString();
+  const locale = useLocale();
+  const date = (value: string) => new Date(value).toLocaleString(locale);
   const deliveryConnection = targets?.find(
     (connection) => connection.id === draft?.delivery?.connectionId,
   );
@@ -568,223 +570,279 @@ export function AgentTriggersPanel({
       {triggers?.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("noTriggers")}</p>
       ) : null}
-      {triggers?.map((trigger) => (
-        <section
-          key={trigger.id}
-          className="space-y-3 rounded-xl border border-border p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold">{trigger.name}</h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t(trigger.kind)}
-                {trigger.webhook
-                  ? ` · ${t(`webhookAuthMode.${trigger.webhook.auth}`)}`
-                  : ""}
-                {trigger.cron ? ` · ${trigger.cron} · ${trigger.timezone}` : ""}
-              </p>
-            </div>
-            <Switch
-              checked={trigger.enabled}
-              ariaLabel={t("enabled", { name: trigger.name })}
-              disabled={locked}
-              onCheckedChange={(enabled) =>
-                void operation(async () => {
-                  const body = await mutate(
-                    `${base}/${encodeURIComponent(trigger.id)}`,
-                    "PATCH",
-                    { enabled },
-                  );
-                  if (body.trigger) apply(body.trigger);
-                }, t("saved"))
-              }
-            />
-          </div>
-          {trigger.nextRunAt ? (
-            <p className="text-xs text-muted-foreground">
-              {t("nextRun", { date: date(trigger.nextRunAt) })}
-            </p>
-          ) : null}
-          {trigger.lastStatus ? (
-            <p
-              role="status"
-              className={
-                trigger.lastStatus === "failed"
-                  ? "text-sm text-destructive"
-                  : "text-sm text-muted-foreground"
-              }
-            >
-              {t(`status.${trigger.lastStatus}`)}
-              {trigger.lastRunAt ? ` · ${date(trigger.lastRunAt)}` : ""}
-            </p>
-          ) : null}
-          {trigger.lastError ? (
-            <p className="break-words text-sm text-destructive">
-              {runtimeError(trigger.lastError)?.text ?? trigger.lastError}
-            </p>
-          ) : null}
-          {trigger.delivery || trigger.lastDeliveryStatus ? (
-            <div className="space-y-1 text-xs text-muted-foreground">
-              {trigger.delivery ? (
-                <p className="break-words">
-                  {trigger.delivery.connectionName} · {trigger.delivery.chatId}
-                </p>
-              ) : null}
-              {trigger.lastDeliveryStatus ? (
-                <p
-                  role="status"
-                  className={
-                    trigger.lastDeliveryStatus === "failed"
-                      ? "text-destructive"
-                      : undefined
-                  }
+      {triggers?.map((trigger) => {
+        const statusDotClass = !trigger.enabled
+          ? "bg-muted-foreground/40"
+          : trigger.lastStatus === "failed"
+            ? "bg-destructive"
+            : trigger.lastStatus === "running"
+              ? "bg-amber-500 animate-pulse motion-reduce:animate-none"
+              : trigger.lastStatus === "succeeded"
+                ? "bg-emerald-500"
+                : "bg-primary/60";
+        return (
+          <section
+            key={trigger.id}
+            className="space-y-3 rounded-xl border border-border bg-card/50 p-4 transition-colors hover:border-border/90"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground"
                 >
-                  {t(`deliveryStatus.${trigger.lastDeliveryStatus}`)}
-                  {trigger.lastDeliveryAt
-                    ? ` · ${date(trigger.lastDeliveryAt)}`
-                    : ""}
-                </p>
-              ) : null}
-              {trigger.lastDeliveryStatus === "failed" &&
-              trigger.lastDeliveryError ? (
-                <p className="break-words text-destructive">
-                  {t.has(`deliveryError.${trigger.lastDeliveryError}`)
-                    ? t(`deliveryError.${trigger.lastDeliveryError}`)
-                    : trigger.lastDeliveryError}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          {trigger.webhook?.url ? (
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 break-all text-xs">
-                  {trigger.webhook.url}
-                </code>
-                <CopyButton text={trigger.webhook.url} label={common("copy")} />
+                  {trigger.kind === "webhook" ? (
+                    <Webhook className="size-4" />
+                  ) : (
+                    <Clock className="size-4" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${statusDotClass}`}
+                    />
+                    <h3 className="truncate text-sm font-semibold">
+                      {trigger.name}
+                    </h3>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t(trigger.kind)}
+                    {trigger.webhook
+                      ? ` · ${t(`webhookAuthMode.${trigger.webhook.auth}`)}`
+                      : ""}
+                    {trigger.cron
+                      ? ` · ${trigger.cron} · ${trigger.timezone}`
+                      : ""}
+                  </p>
+                </div>
               </div>
-              {trigger.webhook.auth === "github" ? (
-                <p className="text-xs text-muted-foreground">
-                  {t("githubWebhookCardHint")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          {secret?.id === trigger.id ? (
-            <div
-              role="status"
-              className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
-            >
-              <p className="text-xs">
-                {trigger.webhook?.auth === "github"
-                  ? t("secretOnceGithub")
-                  : t("secretOnce")}
-              </p>
-              <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 break-all text-xs">
-                  {secret.value}
-                </code>
-                <CopyButton text={secret.value} label={common("copy")} />
-              </div>
-              <Button size="sm" variant="ghost" onClick={() => setSecret(null)}>
-                {common("close")}
-              </Button>
-            </div>
-          ) : null}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={locked}
-              onClick={() => setDraft(draftFromTrigger(trigger))}
-            >
-              {common("edit")}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={locked || trigger.lastStatus === "running"}
-              onClick={() =>
-                void operation(async () => {
-                  const body = await mutate(
-                    `${base}/${encodeURIComponent(trigger.id)}/run`,
-                    "POST",
-                  );
-                  setTriggers(
-                    (previous) =>
-                      previous?.map((item) =>
-                        item.id === trigger.id
-                          ? {
-                              ...item,
-                              lastStatus: "running",
-                              lastError: null,
-                              lastConversationId:
-                                body.conversationId ?? item.lastConversationId,
-                            }
-                          : item,
-                      ) ?? [],
-                  );
-                }, t("runStarted"))
-              }
-            >
-              {t("runNow")}
-            </Button>
-            {trigger.kind === "webhook" ? (
-              <Button
-                size="sm"
-                variant="ghost"
+              <Switch
+                checked={trigger.enabled}
+                ariaLabel={t("enabled", { name: trigger.name })}
                 disabled={locked}
-                onClick={() =>
+                onCheckedChange={(enabled) =>
                   void operation(async () => {
                     const body = await mutate(
                       `${base}/${encodeURIComponent(trigger.id)}`,
                       "PATCH",
-                      { rotateSecret: true },
+                      { enabled },
                     );
-                    if (body.trigger) apply(body.trigger, body.secret);
+                    if (body.trigger) apply(body.trigger);
                   }, t("saved"))
                 }
-              >
-                {t("rotateSecret")}
-              </Button>
-            ) : null}
-            {trigger.lastConversationId ? (
-              <ButtonLink
-                size="sm"
-                variant="ghost"
-                href={`/app/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}?c=${encodeURIComponent(trigger.lastConversationId)}`}
-              >
-                {t("lastConversation")}
-              </ButtonLink>
-            ) : null}
-            <form
-              action={async () => {
-                await operation(async () => {
-                  await mutate(
-                    `${base}/${encodeURIComponent(trigger.id)}`,
-                    "DELETE",
-                  );
-                  setTriggers(
-                    (previous) =>
-                      previous?.filter((item) => item.id !== trigger.id) ?? [],
-                  );
-                  if (secret?.id === trigger.id) setSecret(null);
-                }, t("deleted"));
-              }}
-            >
-              <ConfirmSubmitButton
-                disabled={locked}
-                triggerLabel={common("delete")}
-                confirmLabel={common("delete")}
-                cancelLabel={common("cancel")}
-                prompt={t("deleteConfirm", { name: trigger.name })}
-                triggerSize="sm"
-                confirmClassName="bg-destructive text-destructive-foreground"
               />
-            </form>
-          </div>
-        </section>
-      ))}
+            </div>
+            {trigger.nextRunAt || trigger.lastStatus ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {trigger.lastStatus ? (
+                  <span
+                    role="status"
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                      trigger.lastStatus === "failed"
+                        ? "border-destructive/30 bg-destructive/10 text-destructive"
+                        : trigger.lastStatus === "succeeded"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`size-1.5 rounded-full ${statusDotClass}`}
+                    />
+                    {t(`status.${trigger.lastStatus}`)}
+                    {trigger.lastRunAt ? ` · ${date(trigger.lastRunAt)}` : ""}
+                  </span>
+                ) : null}
+                {trigger.nextRunAt ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t("nextRun", { date: date(trigger.nextRunAt) })}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            {trigger.lastError ? (
+              <p className="break-words text-sm text-destructive">
+                {runtimeError(trigger.lastError)?.text ?? trigger.lastError}
+              </p>
+            ) : null}
+            {trigger.delivery || trigger.lastDeliveryStatus ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                <Send aria-hidden="true" className="size-3.5 shrink-0" />
+                {trigger.delivery ? (
+                  <span className="break-words font-medium text-foreground">
+                    {trigger.delivery.connectionName} ·{" "}
+                    {trigger.delivery.chatId}
+                  </span>
+                ) : null}
+                {trigger.lastDeliveryStatus ? (
+                  <span
+                    role="status"
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      trigger.lastDeliveryStatus === "failed"
+                        ? "bg-destructive/10 text-destructive"
+                        : trigger.lastDeliveryStatus === "delivered"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : "bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    {t(`deliveryStatus.${trigger.lastDeliveryStatus}`)}
+                    {trigger.lastDeliveryAt
+                      ? ` · ${date(trigger.lastDeliveryAt)}`
+                      : ""}
+                  </span>
+                ) : null}
+                {trigger.lastDeliveryStatus === "failed" &&
+                trigger.lastDeliveryError ? (
+                  <p className="w-full break-words text-destructive">
+                    {t.has(`deliveryError.${trigger.lastDeliveryError}`)
+                      ? t(`deliveryError.${trigger.lastDeliveryError}`)
+                      : trigger.lastDeliveryError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {trigger.webhook?.url ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 break-all text-xs">
+                    {trigger.webhook.url}
+                  </code>
+                  <CopyButton
+                    text={trigger.webhook.url}
+                    label={common("copy")}
+                  />
+                </div>
+                {trigger.webhook.auth === "github" ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("githubWebhookCardHint")}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {secret?.id === trigger.id ? (
+              <div
+                role="status"
+                className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+              >
+                <p className="text-xs">
+                  {trigger.webhook?.auth === "github"
+                    ? t("secretOnceGithub")
+                    : t("secretOnce")}
+                </p>
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 break-all text-xs">
+                    {secret.value}
+                  </code>
+                  <CopyButton text={secret.value} label={common("copy")} />
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setSecret(null)}
+                >
+                  {common("close")}
+                </Button>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={locked}
+                onClick={() => setDraft(draftFromTrigger(trigger))}
+              >
+                {common("edit")}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={locked || trigger.lastStatus === "running"}
+                onClick={() =>
+                  void operation(async () => {
+                    const body = await mutate(
+                      `${base}/${encodeURIComponent(trigger.id)}/run`,
+                      "POST",
+                    );
+                    setTriggers(
+                      (previous) =>
+                        previous?.map((item) =>
+                          item.id === trigger.id
+                            ? {
+                                ...item,
+                                lastStatus: "running",
+                                lastError: null,
+                                lastConversationId:
+                                  body.conversationId ??
+                                  item.lastConversationId,
+                              }
+                            : item,
+                        ) ?? [],
+                    );
+                  }, t("runStarted"))
+                }
+              >
+                {t("runNow")}
+              </Button>
+              {trigger.kind === "webhook" ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={locked}
+                  onClick={() =>
+                    void operation(async () => {
+                      const body = await mutate(
+                        `${base}/${encodeURIComponent(trigger.id)}`,
+                        "PATCH",
+                        { rotateSecret: true },
+                      );
+                      if (body.trigger) apply(body.trigger, body.secret);
+                    }, t("saved"))
+                  }
+                >
+                  {t("rotateSecret")}
+                </Button>
+              ) : null}
+              {trigger.lastConversationId ? (
+                <ButtonLink
+                  size="sm"
+                  variant="ghost"
+                  href={`/app/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}?c=${encodeURIComponent(trigger.lastConversationId)}`}
+                >
+                  {t("lastConversation")}
+                </ButtonLink>
+              ) : null}
+              <form
+                action={async () => {
+                  await operation(async () => {
+                    await mutate(
+                      `${base}/${encodeURIComponent(trigger.id)}`,
+                      "DELETE",
+                    );
+                    setTriggers(
+                      (previous) =>
+                        previous?.filter((item) => item.id !== trigger.id) ??
+                        [],
+                    );
+                    if (secret?.id === trigger.id) setSecret(null);
+                  }, t("deleted"));
+                }}
+              >
+                <ConfirmSubmitButton
+                  disabled={locked}
+                  triggerLabel={common("delete")}
+                  confirmLabel={common("delete")}
+                  cancelLabel={common("cancel")}
+                  prompt={t("deleteConfirm", { name: trigger.name })}
+                  triggerSize="sm"
+                  confirmClassName="bg-destructive text-destructive-foreground"
+                />
+              </form>
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

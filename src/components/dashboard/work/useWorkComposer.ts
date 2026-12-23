@@ -677,6 +677,48 @@ export function useWorkComposer({
     void refreshSelected();
   }
 
+  /** Runs `/compact` on the active session from the context meter without touching the draft. */
+  async function compactContext() {
+    if (
+      !selected ||
+      sessionReadOnly ||
+      conversation ||
+      busy ||
+      running ||
+      composerPending ||
+      !commands.some((item) => item.name === "compact")
+    )
+      return;
+    setBusy("compact");
+    setError(null);
+    try {
+      const result = await apiRequest(
+        `/api/v1/agents/${encodeURIComponent(selected.agentId)}/conversations/${encodeURIComponent(selected.conversationId)}/commands`,
+        {
+          method: "POST",
+          json: {
+            line: "/compact",
+            ...(modelChoices[conversationScope]
+              ? { modelOverride: modelChoices[conversationScope] }
+              : {}),
+          },
+        },
+      );
+      if (!result.ok) {
+        const message =
+          result.message && commandsT.has(result.message)
+            ? commandsT(result.message)
+            : result.message || commandsT("failed");
+        setError(message);
+        notify(message, { severity: "error" });
+        return;
+      }
+      await refreshSelected();
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** Starting a new Work clears the draft and anything attached to it. */
   function clearDraft() {
     setDraft("");
@@ -721,6 +763,7 @@ export function useWorkComposer({
       })),
     sendMessage,
     sendQueuedMessage,
+    compactContext,
     postAction,
     mutateConversationTree,
   };

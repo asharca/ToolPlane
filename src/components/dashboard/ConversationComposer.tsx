@@ -12,10 +12,9 @@ import { useTranslations } from "next-intl";
 import { ArrowUp, Download, FileX, Loader2, X } from "lucide-react";
 import { Button } from "@/components/motion/button";
 import {
-  MorphPopover,
-  MorphPopoverContent,
-  MorphPopoverTrigger,
-} from "@/components/motion/popover-morph";
+  ContextMeter,
+  type ContextSegment,
+} from "@/components/agents/context-meter";
 import {
   FilePreviewDialog,
   FileVisualTile,
@@ -25,7 +24,6 @@ import { fileVisualMeta, previewType } from "@/lib/file-preview";
 import { notify } from "./Toaster";
 import {
   CONTEXT_CATEGORIES,
-  type ContextCategory,
   type ContextUsageSnapshot,
 } from "@/lib/context-usage";
 import {
@@ -140,155 +138,68 @@ export function ConversationComposer({
   );
 }
 
-const CONTEXT_CATEGORY_COLOR: Record<ContextCategory, string> = {
-  systemPrompt: "bg-violet",
-  systemTools: "bg-primary",
-  systemContext: "bg-muted-foreground/50",
-  instructionFiles: "bg-warning",
-  skills: "bg-success",
-  messages: "bg-foreground/80",
-};
-
-function ContextBreakdown({
-  breakdown,
-  maxTokens,
-}: {
-  breakdown: Record<ContextCategory, number>;
-  maxTokens: number;
-}) {
-  const t = useTranslations("console.agents.contextCategories");
-  return (
-    <div className="min-w-56 space-y-2">
-      <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-        {CONTEXT_CATEGORIES.map((category) => (
-          <span
-            key={category}
-            className={CONTEXT_CATEGORY_COLOR[category]}
-            style={{
-              width: `${Math.min(100, (breakdown[category] / maxTokens) * 100)}%`,
-            }}
-          />
-        ))}
-      </div>
-      <dl className="space-y-1">
-        {CONTEXT_CATEGORIES.filter((category) => breakdown[category] > 0).map(
-          (category) => (
-            <div key={category} className="flex items-center gap-2">
-              <span
-                aria-hidden
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  CONTEXT_CATEGORY_COLOR[category],
-                )}
-              />
-              <dt className="flex-1">{t(category)}</dt>
-              <dd className="tabular-nums">
-                {breakdown[category].toLocaleString()}
-              </dd>
-            </div>
-          ),
-        )}
-      </dl>
-    </div>
-  );
-}
-
 export function ConversationContextUsage({
   busy = false,
   usage,
+  onCompact,
+  compacting = false,
 }: {
   busy?: boolean;
   usage: ContextUsageSnapshot | null;
+  onCompact?: () => void;
+  compacting?: boolean;
 }) {
-  const t = useTranslations("console.agents");
+  const t = useTranslations("console.agents.contextMeter");
+  const categoryT = useTranslations("console.agents.contextCategories");
   if (!usage) return null;
-  const percentage = Math.round(
-    Math.min(100, Math.max(0, (usage.usedTokens / usage.maxTokens) * 100)),
-  );
-  const tone =
-    percentage >= 90
-      ? "text-destructive"
-      : percentage >= 75
-        ? "text-warning"
-        : "text-foreground/80";
+  const segments: ContextSegment[] = [];
+  if (usage.breakdown) {
+    for (const category of CONTEXT_CATEGORIES) {
+      const tokens = usage.breakdown[category];
+      if (tokens > 0) {
+        segments.push({
+          key: category,
+          label: categoryT(category),
+          tokens,
+        });
+      }
+    }
+  }
+  if (segments.length === 0 && usage.usedTokens > 0) {
+    segments.push({
+      key: "messages",
+      label: categoryT("messages"),
+      tokens: usage.usedTokens,
+    });
+  }
   return (
-    <MorphPopover>
-      <MorphPopoverTrigger>
-        <button
-          type="button"
-          aria-label={`${t("contextUsage")} ${percentage}%`}
-          aria-busy={busy || undefined}
-          title={`${t("contextUsage")} ${percentage}%`}
-          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-foreground/20 aria-expanded:bg-muted"
-        >
-          <meter
-            min={0}
-            max={100}
-            value={percentage}
-            aria-label={t("contextUsage")}
-            className="sr-only"
-          />
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 20 20"
-            className={cn(
-              "size-[18px] -rotate-90",
-              busy && "animate-pulse motion-reduce:animate-none",
-            )}
-          >
-            <circle
-              cx="10"
-              cy="10"
-              r="7.5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              opacity=".35"
-            />
-            <circle
-              cx="10"
-              cy="10"
-              r="7.5"
-              pathLength="1"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeDasharray={`${percentage / 100} 1`}
-              className={cn(
-                "transition-[stroke-dasharray] duration-500 motion-reduce:transition-none",
-                tone,
-              )}
-            />
-          </svg>
-        </button>
-      </MorphPopoverTrigger>
-      <MorphPopoverContent
-        side="top"
-        align="end"
-        sideOffset={8}
-        className="z-50 w-64 max-w-[calc(100vw-2rem)] space-y-2 p-3 text-xs"
-      >
-        <p className="font-medium text-foreground">{t("contextUsage")}</p>
-        <p className="tabular-nums text-muted-foreground">
-          {usage.estimated ? "≈ " : ""}
-          {usage.usedTokens.toLocaleString()} /{" "}
-          {usage.maxTokens.toLocaleString()} ({percentage}%)
-        </p>
-        <p className="truncate font-mono text-[11px] text-muted-foreground">
-          {usage.modelName}
-        </p>
-        {usage.breakdown ? (
-          <ContextBreakdown
-            breakdown={usage.breakdown}
-            maxTokens={usage.maxTokens}
-          />
-        ) : null}
-        {usage.estimated ? (
-          <p className="text-muted-foreground">{t("contextUsageEstimated")}</p>
-        ) : null}
-      </MorphPopoverContent>
-    </MorphPopover>
+    <ContextMeter
+      segments={segments}
+      limit={usage.maxTokens}
+      warnAt={0.75}
+      dangerAt={0.9}
+      side="top"
+      align="end"
+      onCompact={onCompact}
+      compacting={compacting}
+      aria-busy={busy || undefined}
+      title={usage.modelName}
+      className={cn(
+        "[&_button[aria-expanded=true]]:rounded-none",
+        busy && "[&_svg]:animate-pulse motion-reduce:[&_svg]:animate-none",
+      )}
+      labels={{
+        trigger: t.raw("trigger"),
+        collapse: t("collapse"),
+        tokens: t.raw("tokens"),
+        free: t("free"),
+        warning: t("warning"),
+        danger: t("danger"),
+        compact: t("compact"),
+        compacting: t("compacting"),
+        warningReached: t.raw("warningReached"),
+      }}
+    />
   );
 }
 

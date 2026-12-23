@@ -22,7 +22,7 @@ import {
   ConfirmActionDialog,
   hasOpenDialog,
 } from "@/components/dashboard/ConversationUxPrimitives";
-import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+import { WorkspaceSidebarShell } from "@/components/workspace/workspace-sidebar-shell";
 
 type Workspace = { id: string; slug: string; name: string };
 
@@ -228,7 +228,7 @@ export function DashboardChrome({
   return (
     <DashboardRuntimeConfigProvider supportEmail={supportEmail}>
       <FeedbackCaptureProvider workspaceId={workspaceId} workspaceSlug={slug}>
-        <WorkspaceShell
+        <WorkspaceSidebarShell
           className="h-dvh [--dashboard-page-header-height:2.75rem]"
           open={effectiveOpen}
           onOpenChange={(expanded) => setEffectiveCollapsed(!expanded)}
@@ -273,7 +273,7 @@ export function DashboardChrome({
           <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-hide">
             {children}
           </main>
-        </WorkspaceShell>
+        </WorkspaceSidebarShell>
       </FeedbackCaptureProvider>
       <ConfirmActionDialog
         open={pendingNav !== null}

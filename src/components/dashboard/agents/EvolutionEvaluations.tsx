@@ -3,7 +3,14 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/motion/button";
+import { DeleteButton } from "@/components/motion/delete-button";
+import {
+  EvalResults,
+  type EvalCellResult,
+  type EvalTestCase,
+} from "@/components/motion/eval-results";
 import { FormCheckbox } from "@/components/ui/FormCheckbox";
+import { FormSelect } from "@/components/ui/FormSelect";
 import { notify } from "../Toaster";
 import type {
   EvaluationDto,
@@ -43,6 +50,7 @@ export function EvolutionEvaluations({
   format: EvolutionFormat;
 }) {
   const t = useTranslations("console.evolution");
+  const common = useTranslations("common");
   const [editing, setEditing] = useState<EvolutionCaseDto | null>(null);
   const [name, setName] = useState("");
   const [input, setInput] = useState("");
@@ -50,7 +58,6 @@ export function EvolutionEvaluations({
   const [criterion, setCriterion] = useState<Criterion>("contains");
   const [proposalId, setProposalId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
   const [recordedTools, setRecordedTools] = useState("[]");
   const [requiredTools, setRequiredTools] = useState("");
   const candidates = proposals.filter(
@@ -99,18 +106,18 @@ export function EvolutionEvaluations({
         {candidates.length ? (
           <>
             <Field label={t("candidate")}>
-              <select
-                className={inputClass}
+              <FormSelect
+                label={t("candidate")}
                 value={proposalId}
-                onChange={(event) => setProposalId(event.target.value)}
-              >
-                <option value="">{t("chooseCandidate")}</option>
-                {candidates.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {format.version(item.candidateRevisionId)} · {item.title}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setProposalId}
+                options={[
+                  { value: "", label: t("chooseCandidate") },
+                  ...candidates.map((item) => ({
+                    value: item.id,
+                    label: `${format.version(item.candidateRevisionId)} · ${item.title}`,
+                  })),
+                ]}
+              />
             </Field>
             <div className="flex flex-wrap items-center gap-3">
               <Button
@@ -192,52 +199,29 @@ export function EvolutionEvaluations({
               >
                 {t("edit")}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
+              <DeleteButton
                 disabled={busy || !canReview}
-                onClick={() => setDeleteId(item.id)}
-              >
-                {t("delete")}
-              </Button>
+                labels={{
+                  delete: t("delete"),
+                  cancel: t("cancel"),
+                  confirm: t("confirmDelete"),
+                  deleting: common("loading"),
+                  deleted: t("delete"),
+                }}
+                onDelete={async () => {
+                  const ok = await mutate(
+                    `cases?id=${encodeURIComponent(item.id)}`,
+                    "DELETE",
+                  );
+                  if (!ok) throw new Error("delete-failed");
+                  setSelected((previous) =>
+                    previous.filter((id) => id !== item.id),
+                  );
+                  if (editing?.id === item.id) resetCase();
+                }}
+                className="h-8"
+              />
             </div>
-            {deleteId === item.id ? (
-              <div className="space-y-2">
-                <p className="text-sm">{t("deleteCaseConfirm")}</p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy || !canReview}
-                    onClick={async () => {
-                      if (
-                        await mutate(
-                          `cases?id=${encodeURIComponent(item.id)}`,
-                          "DELETE",
-                        )
-                      ) {
-                        setDeleteId(null);
-                        setSelected((previous) =>
-                          previous.filter((id) => id !== item.id),
-                        );
-                        if (editing?.id === item.id) resetCase();
-                      }
-                    }}
-                  >
-                    {t("confirmDelete")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setDeleteId(null)}
-                  >
-                    {t("cancel")}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
           </RecordCard>
         ))}
       </Section>
@@ -267,19 +251,17 @@ export function EvolutionEvaluations({
               />
             </Field>
             <Field label={t("criterion")}>
-              <select
-                className={inputClass}
+              <FormSelect
+                label={t("criterion")}
                 value={criterion}
-                onChange={(event) =>
-                  setCriterion(event.target.value as Criterion)
-                }
-              >
-                {(["contains", "exact", "rubric"] as const).map((value) => (
-                  <option key={value} value={value}>
-                    {t(`criteria.${value}`)}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(value) => setCriterion(value as Criterion)}
+                options={(["contains", "exact", "rubric"] as const).map(
+                  (value) => ({
+                    value,
+                    label: t(`criteria.${value}`),
+                  }),
+                )}
+              />
             </Field>
             <Field label={t(`expected.${criterion}`)}>
               <textarea
@@ -329,100 +311,155 @@ export function EvolutionEvaluations({
       </Section>
       <Section title={t("results")}>
         <Empty count={evaluations.length} />
-        {evaluations.map((evaluation) => (
-          <RecordCard
-            key={evaluation.id}
-            title={`${proposals.find((item) => item.id === evaluation.proposalId)?.title ?? t("candidate")} · ${t(`status.${evaluation.status}`)}`}
-            meta={`${t("baseline")} ${format.version(evaluation.baselineRevisionId)} · ${t("candidate")} ${format.version(evaluation.candidateRevisionId)} · ${format.date(evaluation.createdAt)}`}
-          >
-            {evaluation.pareto ? (
-              <p className="text-sm font-medium">
-                {t(`verdict.${evaluation.pareto}`)}
-              </p>
-            ) : null}
-            {evaluation.failureCode ? (
-              <Failure text={format.failure(evaluation.failureCode)} />
-            ) : null}
-            {evaluation.results.length ? (
-              <div className="max-w-full overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr>
-                      {[
-                        "caseName",
-                        "variant",
-                        "score",
-                        "costLabel",
-                        "output",
-                      ].map((key) => (
-                        <th key={key} scope="col" className="p-2">
-                          {t(key)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {evaluation.results.map((result) => (
-                      <tr key={result.id} className="border-t border-border">
-                        <td className="p-2">
-                          {cases.find((item) => item.id === result.caseId)
-                            ?.name ?? result.caseId}
-                        </td>
-                        <td className="p-2">{t(result.variant)}</td>
-                        <td className="p-2 tabular-nums">
-                          {format.score(result.quality)}
-                        </td>
-                        <td className="p-2 tabular-nums">
-                          {format.money(result.costMicros)}
-                          {result.judgeCostMicros &&
-                          result.judgeCostMicros !== "0" ? (
-                            <p className="text-muted-foreground">
-                              {t("judgeCost", {
-                                value: format.money(result.judgeCostMicros),
-                              })}
-                            </p>
-                          ) : null}
-                        </td>
-                        <td className="min-w-40 max-w-80 p-2">
-                          <details>
-                            <summary
-                              className={`cursor-pointer ${result.failureCode ? "text-destructive" : ""}`}
-                            >
-                              {result.failureCode
-                                ? format.failure(result.failureCode)
-                                : t("viewOutput")}
-                            </summary>
-                            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words">
-                              {result.output}
-                            </pre>
-                            <p>
-                              {t("tokens", {
-                                input: result.inputTokens,
-                                output: result.outputTokens,
-                              })}
-                            </p>
-                          </details>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            {evaluation.excludedCapabilities?.length ? (
-              <p className="text-xs text-muted-foreground">
-                {t("excludedCapabilities")}:{" "}
-                {evaluation.excludedCapabilities
-                  .map((capability) =>
-                    t.has(`excluded.${capability}`)
-                      ? t(`excluded.${capability}`)
-                      : capability,
-                  )
-                  .join("、")}
-              </p>
-            ) : null}
-          </RecordCard>
-        ))}
+        {evaluations.map((evaluation) => {
+          const proposalTitle =
+            proposals.find((item) => item.id === evaluation.proposalId)
+              ?.title ?? t("candidate");
+          const byCase = new Map<string, EvaluationDto["results"]>();
+          for (const result of evaluation.results) {
+            const list = byCase.get(result.caseId) ?? [];
+            list.push(result);
+            byCase.set(result.caseId, list);
+          }
+          const toCell = (
+            result: EvaluationDto["results"][number],
+          ): EvalCellResult => {
+            const score =
+              typeof result.quality === "number" &&
+              Number.isFinite(result.quality)
+                ? Math.round(result.quality * 100)
+                : 0;
+            const outcome: EvalCellResult["outcome"] = result.failureCode
+              ? "fail"
+              : score >= 80
+                ? "pass"
+                : score >= 40
+                  ? "partial"
+                  : "fail";
+            const noteParts = [
+              `${t("score")}: ${format.score(result.quality)}`,
+              `${t("costLabel")}: ${format.money(result.costMicros)}`,
+              ...(result.judgeCostMicros && result.judgeCostMicros !== "0"
+                ? [
+                    t("judgeCost", {
+                      value: format.money(result.judgeCostMicros),
+                    }),
+                  ]
+                : []),
+              t("tokens", {
+                input: result.inputTokens,
+                output: result.outputTokens,
+              }),
+            ];
+            return {
+              score,
+              outcome,
+              output: result.failureCode
+                ? `${format.failure(result.failureCode)}${result.output ? `\n\n${result.output}` : ""}`
+                : result.output || "—",
+              graderNote: noteParts.join(" · "),
+            };
+          };
+          const evalCases: EvalTestCase[] = Array.from(byCase.entries()).map(
+            ([caseId, items]) => {
+              const found = cases.find((item) => item.id === caseId);
+              const resultsMap: Record<string, EvalCellResult> = {};
+              for (const item of items) {
+                resultsMap[item.variant] = toCell(item);
+              }
+              const base = resultsMap.baseline;
+              const cand = resultsMap.candidate;
+              const regression = Boolean(
+                base &&
+                  cand &&
+                  ((base.outcome === "pass" && cand.outcome !== "pass") ||
+                    cand.score < base.score),
+              );
+              return {
+                id: caseId,
+                title: found?.name ?? caseId,
+                category: t(`criteria.${found?.criterion ?? "exact"}`),
+                prompt: found?.input ?? caseId,
+                regression,
+                results: resultsMap,
+              };
+            },
+          );
+          const passRate = (variant: "baseline" | "candidate") => {
+            const rows = evalCases
+              .map((item) => item.results[variant])
+              .filter(Boolean);
+            if (!rows.length) return 0;
+            return Math.round(
+              (rows.filter((row) => row.outcome === "pass").length /
+                rows.length) *
+                100,
+            );
+          };
+          const deltaVsBaseline = passRate("candidate") - passRate("baseline");
+          const evalModels = [
+            {
+              id: "baseline",
+              name: `${t("baseline")} ${format.version(evaluation.baselineRevisionId)}`,
+              tier: t("baseline"),
+              deltaVsLast: 0,
+            },
+            {
+              id: "candidate",
+              name: `${t("candidate")} ${format.version(evaluation.candidateRevisionId)}`,
+              tier: t("candidate"),
+              deltaVsLast: deltaVsBaseline,
+            },
+          ];
+          const runMeta = [
+            t(`status.${evaluation.status}`),
+            evaluation.pareto ? t(`verdict.${evaluation.pareto}`) : null,
+            format.date(evaluation.createdAt),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+
+          return (
+            <div key={evaluation.id} className="space-y-2">
+              {evalCases.length ? (
+                <EvalResults
+                  suiteName={proposalTitle}
+                  runLabel={runMeta}
+                  models={evalModels}
+                  cases={evalCases}
+                  running={evaluation.status === "running"}
+                  className="max-w-none"
+                />
+              ) : (
+                <RecordCard
+                  title={`${proposalTitle} · ${t(`status.${evaluation.status}`)}`}
+                  meta={`${t("baseline")} ${format.version(evaluation.baselineRevisionId)} · ${t("candidate")} ${format.version(evaluation.candidateRevisionId)} · ${format.date(evaluation.createdAt)}`}
+                >
+                  {evaluation.pareto ? (
+                    <p className="text-sm font-medium">
+                      {t(`verdict.${evaluation.pareto}`)}
+                    </p>
+                  ) : null}
+                </RecordCard>
+              )}
+              {evaluation.failureCode ? (
+                <Failure text={format.failure(evaluation.failureCode)} />
+              ) : null}
+              {evaluation.excludedCapabilities?.length ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("excludedCapabilities")}:{" "}
+                  {evaluation.excludedCapabilities
+                    .map((capability) =>
+                      t.has(`excluded.${capability}`)
+                        ? t(`excluded.${capability}`)
+                        : capability,
+                    )
+                    .join("、")}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
       </Section>
     </div>
   );

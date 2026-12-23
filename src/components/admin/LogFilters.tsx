@@ -10,6 +10,7 @@ import {
   Collapsible,
   CollapsibleContent,
 } from "@/components/motion/collapsible";
+import { DateTimePicker } from "@/components/motion/date-time-picker";
 import { Input } from "@/components/motion/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { FormSelect } from "@/components/ui/FormSelect";
@@ -305,17 +306,22 @@ export function LogFilters({
         <CollapsibleContent>
           <div className="rounded-xl border border-border bg-card/50 p-3.5">
             <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {(["since", "until"] as const).map((key) => (
-                <Input
-                  key={key}
-                  label={`${t(key === "since" ? "logsSince" : "logsUntil")} (UTC)`}
-                  type="datetime-local"
-                  step="0.001"
-                  name={key}
-                  className="min-w-0 sm:col-span-2"
-                  defaultValue={filters[key].toISOString().slice(0, -1)}
-                />
-              ))}
+              {(["since", "until"] as const).map((key) => {
+                const label = `${t(key === "since" ? "logsSince" : "logsUntil")} (UTC)`;
+                return (
+                  <div key={key} className="grid min-w-0 gap-1.5 sm:col-span-2">
+                    <span className="text-xs font-medium">{label}</span>
+                    <DateTimePicker
+                      name={key}
+                      label={label}
+                      timeZone="utc"
+                      defaultValue={filters[key].toISOString().slice(0, 16)}
+                      className="w-full"
+                      classNames={{ trigger: "w-full justify-between" }}
+                    />
+                  </div>
+                );
+              })}
               {fields.map((key) => (
                 <Input
                   key={key}

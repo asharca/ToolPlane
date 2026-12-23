@@ -13,10 +13,12 @@ import {
 } from "./ChannelDetailPanel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import {
-  MorphPopover,
-  MorphPopoverTrigger,
-  MorphPopoverContent,
-} from "@/components/motion/popover-morph";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import {
   DialogBody,
   DialogField,
@@ -1044,34 +1046,27 @@ export function AgentMessagingPanel({
             <h2 className="text-lg font-semibold">{t("title")}</h2>
           ) : null}
           {canManage ? (
-            <MorphPopover open={adding} onOpenChange={setAdding}>
-              <MorphPopoverTrigger>
+            <DropdownMenu open={adding} onOpenChange={setAdding}>
+              <DropdownMenuTrigger>
                 <Button disabled={Boolean(pending)} variant="primary" size="sm">
                   <Plus className="size-4" />
                   {t("addChannel")}
                 </Button>
-              </MorphPopoverTrigger>
-              <MorphPopoverContent className="w-56 p-2">
-                <section
-                  className="grid gap-1"
-                  aria-label={t("choosePlatform")}
-                >
-                  {PLATFORMS.map((platform) => (
-                    <Button
-                      key={platform}
-                      disabled={Boolean(pending)}
-                      variant="ghost"
-                      size="sm"
-                      className="justify-start"
-                      onClick={() => void add(platform)}
-                    >
-                      <PlatformIcon platform={platform} />
-                      {platformName(platform)}
-                    </Button>
-                  ))}
-                </section>
-              </MorphPopoverContent>
-            </MorphPopover>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel>{t("choosePlatform")}</DropdownMenuLabel>
+                {PLATFORMS.map((platform) => (
+                  <DropdownMenuItem
+                    key={platform}
+                    disabled={Boolean(pending)}
+                    onSelect={() => void add(platform)}
+                  >
+                    <PlatformIcon platform={platform} />
+                    {platformName(platform)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : null}
         </header>
       ) : null}
@@ -1267,13 +1262,13 @@ export function AgentMessagingPanel({
                             <ChevronDown className="size-4" />
                           )}
                         </Button>
-                        <MorphPopover
+                        <DropdownMenu
                           open={moreId === channel.id}
                           onOpenChange={(open) =>
                             setMoreId(open ? channel.id : null)
                           }
                         >
-                          <MorphPopoverTrigger>
+                          <DropdownMenuTrigger>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -1284,30 +1279,23 @@ export function AgentMessagingPanel({
                             >
                               <MoreHorizontal className="size-4" />
                             </Button>
-                          </MorphPopoverTrigger>
-                          <MorphPopoverContent className="w-44 p-1">
-                            <div className="grid gap-1">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="justify-start"
-                                onClick={() => openDetail(channel.id, "move")}
-                              >
-                                <ArrowRightLeft className="size-4" />
-                                {t("move")}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="justify-start text-destructive"
-                                onClick={() => openDetail(channel.id, "delete")}
-                              >
-                                <Trash2 className="size-4" />
-                                {t("delete")}
-                              </Button>
-                            </div>
-                          </MorphPopoverContent>
-                        </MorphPopover>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuItem
+                              onSelect={() => openDetail(channel.id, "move")}
+                            >
+                              <ArrowRightLeft className="size-4" />
+                              {t("move")}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              tone="destructive"
+                              onSelect={() => openDetail(channel.id, "delete")}
+                            >
+                              <Trash2 className="size-4" />
+                              {t("delete")}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                         <Switch
                           checked={active}
                           disabled={Boolean(pending)}

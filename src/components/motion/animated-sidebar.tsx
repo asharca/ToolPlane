@@ -1,4 +1,5 @@
 "use client";
+// asharca.github.io/ui/components/motion/animated-sidebar
 
 import { ChevronRight } from "lucide-react";
 import {
@@ -25,7 +26,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SharedLayoutBg } from "@/components/motion/shared-layout-bg";
-import { Tooltip } from "@/components/motion/tooltip";
 import { EASE_DRAWER, EASE_OUT, SPRING_LAYOUT, SPRING_PRESS } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
@@ -330,7 +330,7 @@ function MobileSidebar({
   }, [context.openMobile]);
 
   useEffect(() => {
-    if (!mounted || !context.openMobile) return;
+    if (!context.openMobile) return;
 
     const body = document.body;
     const scrollY = window.scrollY;
@@ -364,7 +364,7 @@ function MobileSidebar({
       window.scrollTo(0, scrollY);
       context.triggerRef.current?.focus({ preventScroll: true });
     };
-  }, [mounted, context.openMobile, context.triggerRef]);
+  }, [context.openMobile, context.triggerRef]);
 
   if (!mounted) return null;
 
@@ -375,8 +375,6 @@ function MobileSidebar({
   // transparent edge-spanning one. See tests/fixed-overlay-edge-sampling.test.tsx.
   return createPortal(
     <div
-      aria-hidden={!context.openMobile}
-      inert={!context.openMobile}
       className={cn(
         "pointer-events-none fixed left-0 top-0 z-50 size-0 md:hidden",
         hidden && !context.openMobile ? "invisible" : "visible",
@@ -598,7 +596,7 @@ export const AnimatedSidebarTrigger = forwardRef<
         if (!event.defaultPrevented) context.toggleSidebar();
       }}
       className={cn(
-        "inline-flex size-10 shrink-0 items-center justify-center rounded-lg outline-none",
+        "inline-flex size-10 shrink-0 items-center justify-center rounded-xl outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         className,
       )}
@@ -631,7 +629,7 @@ export const AnimatedSidebarClose = forwardRef<
         else context.setOpen(false);
       }}
       className={cn(
-        "inline-flex size-10 shrink-0 items-center justify-center rounded-lg outline-none",
+        "inline-flex size-10 shrink-0 items-center justify-center rounded-xl outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
@@ -810,7 +808,7 @@ export const AnimatedSidebarMenu = forwardRef<
       ref={forwardedRef as React.Ref<HTMLElement>}
       as="ul"
       inset={0}
-      pillClassName="rounded-lg bg-muted/70"
+      pillClassName="rounded-xl bg-muted/70"
       pillContainerClassName="inset-y-auto top-0 h-9"
       data-slot="sidebar-menu"
       className={cn(
@@ -935,14 +933,12 @@ export function AnimatedSidebarMenuSubButton({
 
   const content = (
     <>
-      {icon ? (
-        <span
-          aria-hidden="true"
-          className="grid size-4 shrink-0 place-items-center"
-        >
-          {icon}
-        </span>
-      ) : null}
+      <span
+        aria-hidden="true"
+        className="grid size-4 shrink-0 place-items-center"
+      >
+        {icon ?? <span className="size-1 rounded-full bg-current" />}
+      </span>
       <span className="min-w-0 flex-1 truncate">{children}</span>
     </>
   );
@@ -956,7 +952,7 @@ export function AnimatedSidebarMenuSubButton({
     className,
   );
 
-  const trigger = href ? (
+  return href ? (
     <motion.a
       href={href}
       target={target}
@@ -984,8 +980,6 @@ export function AnimatedSidebarMenuSubButton({
       {content}
     </motion.button>
   );
-
-  return trigger;
 }
 
 export interface AnimatedSidebarMenuButtonProps {
@@ -1048,7 +1042,7 @@ export function AnimatedSidebarMenuButton({
         <motion.span
           layoutId={context.layoutId}
           transition={context.reduce ? { duration: 0 } : SPRING_LAYOUT}
-          className="absolute inset-0 rounded-lg bg-muted"
+          className="absolute inset-0 rounded-xl bg-muted"
         />
       ) : null}
       {icon ? (
@@ -1104,7 +1098,7 @@ export function AnimatedSidebarMenuButton({
   );
 
   const interactiveClassName = cn(
-    "relative flex min-h-9 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-left text-sm font-medium outline-none",
+    "relative flex min-h-9 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl px-3 text-left text-sm font-medium outline-none",
     "text-muted-foreground transition-colors hover:text-foreground",
     "focus-visible:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring",
     isActive && "text-foreground",
@@ -1112,7 +1106,7 @@ export function AnimatedSidebarMenuButton({
     className,
   );
 
-  const trigger = href ? (
+  return href ? (
     <motion.a
       href={href}
       target={target}
@@ -1121,6 +1115,7 @@ export function AnimatedSidebarMenuButton({
       aria-expanded={ariaExpanded}
       aria-disabled={disabled || undefined}
       aria-label={panel.collapsed ? textLabel : undefined}
+      title={panel.collapsed ? textLabel : undefined}
       tabIndex={disabled ? -1 : undefined}
       onClick={select}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
@@ -1136,6 +1131,7 @@ export function AnimatedSidebarMenuButton({
       aria-current={isActive ? "page" : undefined}
       aria-expanded={ariaExpanded}
       aria-label={panel.collapsed ? textLabel : undefined}
+      title={panel.collapsed ? textLabel : undefined}
       onClick={select}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
       transition={SPRING_PRESS}
@@ -1143,17 +1139,5 @@ export function AnimatedSidebarMenuButton({
     >
       {content}
     </motion.button>
-  );
-
-  return panel.collapsed ? (
-    <Tooltip
-      content={children}
-      side={panel.side === "left" ? "right" : "left"}
-      wrapperClassName="flex w-full"
-    >
-      {trigger}
-    </Tooltip>
-  ) : (
-    trigger
   );
 }

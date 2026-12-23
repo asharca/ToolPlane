@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
@@ -24,10 +25,12 @@ import { Button, ButtonLink } from "@/components/motion/button";
 import { Input } from "@/components/motion/input";
 import { Pagination } from "@/components/motion/pagination";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/motion/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import { Checkbox } from "@/components/motion/checkbox";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
@@ -43,7 +46,10 @@ import {
 } from "@/lib/workspace/actions";
 import { cn } from "@/lib/utils";
 import { DashboardEmptyState, DashboardTable } from "./DashboardUI";
-import { useSlashFocusSearch } from "@/components/dashboard/ConversationUxPrimitives";
+import {
+  ConfirmActionDialog,
+  useSlashFocusSearch,
+} from "@/components/dashboard/ConversationUxPrimitives";
 import { AddMcpDialog } from "./AddMcpDialog";
 
 export type McpDeploymentListItem = {
@@ -108,11 +114,14 @@ function McpDeploymentActions({
   deployment: McpDeploymentListItem;
   compact?: boolean;
 }) {
+  const router = useRouter();
   const [t, common] = [
     useTranslations("console.mcp"),
     useTranslations("common"),
   ];
-  const [actionSide, setActionSide] = useState<"top" | "bottom">("bottom");
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const restartFormRef = useRef<HTMLFormElement>(null);
+  const removeFormRef = useRef<HTMLFormElement>(null);
   const isRunning = deployment.status === "running";
   const isProvisioning = deployment.status === "provisioning";
   const needsSetup = deployment.status === "setup_required";
@@ -179,103 +188,75 @@ function McpDeploymentActions({
           </form>
         </>
       )}
-      <Popover align="end" side={actionSide}>
-        <PopoverTrigger>
+      <form ref={restartFormRef} action={restartDeploymentAction} hidden>
+        <input type="hidden" name="workspace" value={slug} />
+        <input type="hidden" name="deploymentId" value={deployment.id} />
+      </form>
+      <form ref={removeFormRef} action={removeDeploymentAction} hidden>
+        <input type="hidden" name="workspace" value={slug} />
+        <input type="hidden" name="deploymentId" value={deployment.id} />
+      </form>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
           <Button
             type="button"
             variant="ghost"
             size="icon"
             aria-label={`${t("actions")}: ${deployment.name}`}
             title={t("actions")}
-            onClick={(event) =>
-              setActionSide(
-                event.currentTarget.getBoundingClientRect().bottom >
-                  window.innerHeight / 2
-                  ? "top"
-                  : "bottom",
-              )
-            }
           >
             <MoreHorizontal className="size-4" />
           </Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-56 max-w-[calc(100vw-2rem)] space-y-1 p-2">
-          <ButtonLink
-            href={`${base}?tab=tools`}
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-          >
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={() => router.push(`${base}?tab=tools`)}>
             <Wrench className="size-3.5" aria-hidden="true" />
             {t("tools")}
-          </ButtonLink>
-          <ButtonLink
-            href={`${base}?tab=configuration`}
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => router.push(`${base}?tab=configuration`)}
           >
             <FileCode2 className="size-3.5" aria-hidden="true" />
             {t("configuration")}
-          </ButtonLink>
-          <ButtonLink
-            href={`${base}?tab=runtime`}
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-          >
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => router.push(`${base}?tab=runtime`)}>
             <ScrollText className="size-3.5" aria-hidden="true" />
             {t("logs")}
-          </ButtonLink>
+          </DropdownMenuItem>
           {isRunning ? (
-            <form
-              action={restartDeploymentAction}
-              className="border-t border-border pt-1"
-            >
-              <input type="hidden" name="workspace" value={slug} />
-              <input type="hidden" name="deploymentId" value={deployment.id} />
-              <SubmitButton
-                flash={false}
-                pendingLabel={t("restarting")}
-                variant="ghost"
-                size="sm"
-                className="w-full justify-start"
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => restartFormRef.current?.requestSubmit()}
               >
-                <RotateCcw className="size-3.5" />
+                <RotateCcw className="size-3.5" aria-hidden="true" />
                 {t("restart")}
-              </SubmitButton>
-            </form>
+              </DropdownMenuItem>
+            </>
           ) : null}
-          <form
-            action={removeDeploymentAction}
-            className="border-t border-border pt-1"
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            tone="destructive"
+            onSelect={() => setConfirmRemove(true)}
           >
-            <input type="hidden" name="workspace" value={slug} />
-            <input type="hidden" name="deploymentId" value={deployment.id} />
-            <ConfirmSubmitButton
-              triggerLabel={
-                <>
-                  <Trash2 className="size-3.5" />
-                  {t("remove")}
-                </>
-              }
-              confirmLabel={common("confirm")}
-              cancelLabel={common("cancel")}
-              prompt={`${t("remove")} ${deployment.name}?`}
-              pendingLabel={`${t("remove")}…`}
-              promptClassName="w-full break-words text-xs text-muted-foreground"
-              className="flex-wrap"
-              triggerClassName="w-full justify-start text-destructive hover:text-destructive"
-              triggerVariant="ghost"
-              triggerSize="sm"
-              confirmVariant="secondary"
-              confirmSize="sm"
-              cancelVariant="ghost"
-              cancelSize="sm"
-            />
-          </form>
-        </PopoverContent>
-      </Popover>
+            <Trash2 className="size-3.5" aria-hidden="true" />
+            {t("remove")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmActionDialog
+        open={confirmRemove}
+        title={t("remove")}
+        description={`${t("remove")} ${deployment.name}?`}
+        confirmLabel={common("confirm")}
+        cancelLabel={common("cancel")}
+        destructive
+        onClose={() => setConfirmRemove(false)}
+        onConfirm={() => {
+          setConfirmRemove(false);
+          removeFormRef.current?.requestSubmit();
+        }}
+      />
     </div>
   );
 }

@@ -1,20 +1,30 @@
 "use client";
 
-import { useState } from "react";
-import { Languages, LogOut, Settings, Shield } from "lucide-react";
+import { useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
+import { useTheme } from "next-themes";
+import { Languages, LogOut, Moon, Settings, Shield, Sun } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import {
-  MorphPopover,
-  MorphPopoverContent,
-  MorphPopoverTrigger,
-} from "@/components/motion/popover-morph";
-import { Button, ButtonLink } from "@/components/motion/button/base";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import { Tooltip } from "@/components/motion/tooltip";
-import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { workspaceInitials } from "@/lib/workspace/navigation";
 import { logoutAction } from "@/lib/auth/actions";
 import { setLocale } from "@/lib/i18n/actions";
 import type { Locale } from "@/i18n/routing";
+
+const subscribe = () => () => {};
 
 export function AccountMenu({
   userLabel,
@@ -29,21 +39,31 @@ export function AccountMenu({
   compact?: boolean;
   isAdmin?: boolean;
 }) {
+  const router = useRouter();
+  const { resolvedTheme, setTheme } = useTheme();
   const t = useTranslations("console.workspaces");
   const sidebar = useTranslations("console.sidebar");
   const switcher = useTranslations("console.workspaceSwitcher");
   const common = useTranslations("common");
   const locale = useLocale() as Locale;
-  const [open, setOpen] = useState(false);
+  const accountHref = workspaceSlug
+    ? `/app/${encodeURIComponent(workspaceSlug)}/settings/account?returnTo=${encodeURIComponent(returnTo ?? `/app/${encodeURIComponent(workspaceSlug)}/chat`)}`
+    : "/app?view=account";
+  const mounted = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  );
+  const isDark = mounted && resolvedTheme === "dark";
+
   return (
-    <MorphPopover open={open} onOpenChange={setOpen} className="w-full">
+    <DropdownMenu>
       <Tooltip
         content={`${t("account")}: ${userLabel}`}
         open={compact ? undefined : false}
         side="right"
-        wrapperClassName="flex w-full"
       >
-        <MorphPopoverTrigger>
+        <DropdownMenuTrigger>
           <button
             type="button"
             aria-label={sidebar("accountMenu")}
@@ -58,86 +78,81 @@ export function AccountMenu({
               </span>
             )}
           </button>
-        </MorphPopoverTrigger>
+        </DropdownMenuTrigger>
       </Tooltip>
-      <MorphPopoverContent
+      <DropdownMenuContent
         side="top"
         align="start"
-        sideOffset={10}
-        className="w-60 max-w-[calc(100vw-2rem)] border-foreground/15 p-1.5 text-popover-foreground"
+        sideOffset={8}
+        className="w-60 max-w-[calc(100vw-2rem)]"
       >
-        <p className="truncate px-2.5 pb-1 pt-2 text-xs font-medium text-foreground">
+        <DropdownMenuLabel className="truncate font-medium text-foreground">
           {userLabel}
-        </p>
-        <ButtonLink
-          href={
-            workspaceSlug
-              ? `/app/${encodeURIComponent(workspaceSlug)}/settings/account?returnTo=${encodeURIComponent(returnTo ?? `/app/${encodeURIComponent(workspaceSlug)}/chat`)}`
-              : "/app?view=account"
-          }
-          variant="ghost"
-          className="h-auto w-full justify-start gap-2.5 rounded-lg px-2.5 py-2 text-xs text-foreground"
-          onClick={() => setOpen(false)}
-        >
+        </DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => router.push(accountHref)}>
           <Settings className="size-3.5 text-muted-foreground" />
           {t("account")}
-        </ButtonLink>
+        </DropdownMenuItem>
         {isAdmin ? (
-          <ButtonLink
-            href="/admin"
-            variant="ghost"
-            className="h-auto w-full justify-start gap-2.5 rounded-lg px-2.5 py-2 text-xs text-foreground"
-            onClick={() => setOpen(false)}
-          >
+          <DropdownMenuItem onSelect={() => router.push("/admin")}>
             <Shield className="size-3.5 text-muted-foreground" />
             {sidebar("adminConsole")}
-          </ButtonLink>
+          </DropdownMenuItem>
         ) : null}
-        <div className="mt-1 space-y-1 border-t border-border pt-1.5">
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-xs">
-            <span className="text-muted-foreground">{t("appearance")}</span>
-            <ThemeToggle showLabel />
-          </div>
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-xs">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <Languages className="size-3.5" aria-hidden="true" />
-              {common("language")}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          closeOnSelect={false}
+          onSelect={() => setTheme(isDark ? "light" : "dark")}
+        >
+          {isDark ? (
+            <Moon className="size-3.5 text-muted-foreground" />
+          ) : (
+            <Sun className="size-3.5 text-muted-foreground" />
+          )}
+          <span className="flex-1">{t("appearance")}</span>
+          {mounted ? (
+            <span className="text-xs text-muted-foreground">
+              {isDark ? common("themeDark") : common("themeLight")}
             </span>
-            <fieldset
-              aria-label={common("language")}
-              className="m-0 inline-flex items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5"
+          ) : null}
+        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <Languages className="size-3.5 text-muted-foreground" />
+            <span className="flex-1">{common("language")}</span>
+            <span className="text-xs text-muted-foreground">
+              {common(locale)}
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup
+              value={locale}
+              onValueChange={(next) => {
+                if (next !== locale) void setLocale(next as Locale);
+              }}
             >
               {(["en", "zh"] as const).map((nextLocale) => (
-                <Button
+                <DropdownMenuRadioItem
                   key={nextLocale}
-                  type="button"
-                  size="sm"
-                  variant={locale === nextLocale ? "secondary" : "ghost"}
-                  aria-pressed={locale === nextLocale}
-                  className="h-6 rounded px-2 text-[11px]"
-                  onClick={() => {
-                    if (nextLocale !== locale) setLocale(nextLocale);
-                  }}
+                  value={nextLocale}
+                  closeOnSelect
                 >
                   {common(nextLocale)}
-                </Button>
+                </DropdownMenuRadioItem>
               ))}
-            </fieldset>
-          </div>
-        </div>
-        <form
-          action={logoutAction}
-          className="mt-1 border-t border-border pt-1"
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            void logoutAction();
+          }}
         >
-          <button
-            type="submit"
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60"
-          >
-            <LogOut className="size-3.5 text-muted-foreground" />
-            {switcher("signOut")}
-          </button>
-        </form>
-      </MorphPopoverContent>
-    </MorphPopover>
+          <LogOut className="size-3.5 text-muted-foreground" />
+          {switcher("signOut")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

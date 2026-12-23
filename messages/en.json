@@ -232,7 +232,8 @@
     "serverErrorDesc": "An unexpected error occurred. Please try again.",
     "unauthorized": "Unauthorized",
     "backHome": "Back to home",
-    "tryAgain": "Try again"
+    "tryAgain": "Try again",
+    "openConsole": "Open console"
   },
   "metadata": {
     "siteTitle": "ToolPlane | Self-hosted agent control plane",
@@ -1467,6 +1468,17 @@
       "environmentSaved": "Environment saved and synced.",
       "contextUsage": "Context usage",
       "contextUsageEstimated": "Estimated from the current conversation.",
+      "contextMeter": {
+        "trigger": "Context window: {percent}% used, {used} of {limit} tokens",
+        "collapse": "Hide context breakdown",
+        "tokens": "/ {limit} tokens",
+        "free": "Free",
+        "warning": "Nearing the limit. Compact to free up space.",
+        "danger": "Almost full. Older messages may be dropped.",
+        "compact": "Compact",
+        "compacting": "Compacting",
+        "warningReached": "Context window {percent}% full"
+      },
       "contextCategories": {
         "systemPrompt": "System prompt",
         "systemTools": "Tools",
@@ -2148,7 +2160,9 @@
         "cancel": "Cancel",
         "envIncomplete": "Env incomplete",
         "configureEnv": "Configure env"
-      }
+      },
+      "filterByProvider": "Filter by provider",
+      "allProviders": "All providers"
     },
     "conversationOperations": {
       "channelCommandOnly": "/new is only available in messaging channels.",
@@ -2302,7 +2316,11 @@
       "editPrompt": "Edit prompt: {title}",
       "deletePrompt": "Delete prompt: {title}",
       "confirmDelete": "Confirm deletion",
-      "noPrompts": "No saved prompts"
+      "noPrompts": "No saved prompts",
+      "fillVariables": "Fill variables",
+      "insertPrompt": "Insert",
+      "promptPreview": "Preview",
+      "detectedVariables": "Variables"
     },
     "agentMessaging": {
       "title": "Channels",
@@ -6240,6 +6258,38 @@
       "acknowledged": "Acknowledged",
       "resolved": "Resolved",
       "dismissed": "Dismissed"
+    }
+  },
+  "beui": {
+    "DateTimePicker": {
+      "chooseDateAndTime": "Choose date and time",
+      "notSelected": "not selected",
+      "calendar": "Calendar",
+      "previousMonth": "Previous month",
+      "nextMonth": "Next month",
+      "previousYears": "Previous years",
+      "nextYears": "Next years",
+      "chooseYear": "Choose year",
+      "time": "Time",
+      "hour": "Hour",
+      "minute": "Minute",
+      "timePeriod": "Time period",
+      "localTime": "Local time",
+      "utcTime": "UTC",
+      "now": "Now",
+      "confirm": "Confirm",
+      "am": "AM",
+      "pm": "PM"
+    },
+    "ChartTooltip": {
+      "total": "Total",
+      "noData": "No data"
+    },
+    "ImageViewer": {
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "loadError": "Unable to load this image.",
+      "panHelp": "When zoomed in, drag the image to pan, or keep this control focused and use the arrow keys."
     }
   }
 }

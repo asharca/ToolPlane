@@ -15,12 +15,12 @@ export function SkeletonRows<T>({
   selectable: boolean;
   rowHeight: number;
 }) {
+  const rowKeys = Array.from({ length: count }, (_, r) => `skeleton-${r}`);
   return (
     <>
-      {Array.from({ length: count }, (_, r) => (
+      {rowKeys.map((rowKey) => (
         <tr
-          // biome-ignore lint/suspicious/noArrayIndexKey: Static placeholder rows have no item identity or state.
-          key={r}
+          key={rowKey}
           style={{ height: rowHeight }}
           className="border-border/60 border-b"
         >
@@ -32,7 +32,7 @@ export function SkeletonRows<T>({
             >
               <div
                 className={cn(
-                  "h-3 animate-pulse rounded-lg bg-muted",
+                  "h-3 animate-pulse rounded-full bg-muted",
                   column.align === "right" ? "ml-auto w-10" : "w-2/3",
                 )}
               />

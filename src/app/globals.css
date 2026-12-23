@@ -77,8 +77,8 @@
     display: none;
   }
 
-  html:has([data-workspace-shell]),
-  body:has([data-workspace-shell]) {
+  html:has([data-workspace-sidebar-shell]),
+  body:has([data-workspace-sidebar-shell]) {
     height: 100dvh;
     overflow: hidden;
   }

@@ -176,7 +176,6 @@ export function AdminSidebar({
             content={t("adminBackToConsole")}
             open={compact ? undefined : false}
             side="right"
-            wrapperClassName="flex w-full"
           >
             <Link
               href="/app"

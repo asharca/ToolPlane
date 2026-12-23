@@ -1,12 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
-  CenterMorphModal,
-  CenterMorphModalContent,
-} from "@/components/motion/center-morph-modal";
-import { DialogHeader } from "@/components/dashboard/dialog";
+  ImageViewer,
+  ImageViewerClose,
+  ImageViewerContent,
+  ImageViewerThumbnail,
+} from "@/components/motion/morphing-lightbox";
+
+const DEFAULT_SIZE = { width: 1280, height: 800 };
 
 export function AdminFeedbackScreenshot({
   src,
@@ -16,40 +19,50 @@ export function AdminFeedbackScreenshot({
   alt: string;
 }) {
   const common = useTranslations("common");
-  const [open, setOpen] = useState(false);
+  const [size, setSize] = useState(DEFAULT_SIZE);
+
+  useEffect(() => {
+    let active = true;
+    const probe = new window.Image();
+    probe.onload = () => {
+      if (active && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        setSize({ width: probe.naturalWidth, height: probe.naturalHeight });
+      }
+    };
+    probe.src = src;
+    return () => {
+      active = false;
+    };
+  }, [src]);
+
+  const images = [
+    {
+      id: "feedback-screenshot",
+      src,
+      alt,
+      width: size.width,
+      height: size.height,
+    },
+  ];
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="block overflow-hidden rounded-lg border border-border bg-muted/20 p-1 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    <ImageViewer images={images} label={alt}>
+      <ImageViewerThumbnail
+        imageId="feedback-screenshot"
+        aria-label={alt}
+        className="block rounded-lg border border-border bg-muted/20 p-1 transition-opacity hover:opacity-90"
+        imageClassName="max-h-96 w-auto max-w-full rounded object-contain"
+      />
+      <ImageViewerContent
+        header={
+          <>
+            <span className="min-w-0 truncate text-sm font-medium">{alt}</span>
+            <ImageViewerClose aria-label={common("close")} />
+          </>
+        }
       >
-        {/* biome-ignore lint/performance/noImgElement: Inline data URL screenshot cannot use next/image optimizer. */}
-        <img
-          src={src}
-          alt={alt}
-          className="max-h-96 w-auto max-w-full rounded object-contain"
-        />
-      </button>
-
-      <CenterMorphModal open={open} onOpenChange={setOpen}>
-        <CenterMorphModalContent
-          ariaLabel={alt}
-          closeButtonLabel={common("close")}
-          className="flex max-h-[calc(100dvh-2rem)] w-full max-w-6xl flex-col overflow-hidden"
-        >
-          <DialogHeader title={alt} className="border-b border-border" />
-          <div className="min-h-0 flex-1 overflow-auto bg-muted/20 p-4">
-            {/* biome-ignore lint/performance/noImgElement: Inline data URL screenshot cannot use next/image optimizer. */}
-            <img
-              src={src}
-              alt={alt}
-              className="mx-auto block h-auto max-w-none rounded-lg border border-border object-contain"
-            />
-          </div>
-        </CenterMorphModalContent>
-      </CenterMorphModal>
-    </>
+        {null}
+      </ImageViewerContent>
+    </ImageViewer>
   );
 }

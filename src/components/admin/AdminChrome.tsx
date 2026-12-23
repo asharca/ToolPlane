@@ -13,7 +13,7 @@ import {
   type AdminNavBadges,
 } from "./AdminSidebar";
 import { AnimatedSidebarTrigger } from "@/components/motion/animated-sidebar";
-import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+import { WorkspaceSidebarShell } from "@/components/workspace/workspace-sidebar-shell";
 import { hasOpenDialog } from "@/components/dashboard/ConversationUxPrimitives";
 import { Toaster } from "@/components/dashboard/Toaster";
 import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
@@ -61,7 +61,7 @@ export function AdminChrome({
 
   return (
     <>
-      <WorkspaceShell
+      <WorkspaceSidebarShell
         className="h-dvh"
         open={!collapsed}
         onOpenChange={(expanded) => setCollapsed(!expanded)}
@@ -123,7 +123,7 @@ export function AdminChrome({
         }
       >
         {children}
-      </WorkspaceShell>
+      </WorkspaceSidebarShell>
       <Toaster />
     </>
   );

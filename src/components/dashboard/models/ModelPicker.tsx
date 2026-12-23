@@ -5,11 +5,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Layers,
   Loader2,
   Search,
   Settings2,
   X,
 } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   useEffect,
   useId,
@@ -32,6 +34,7 @@ import {
 } from "@/components/motion/popover-morph";
 import { useRowCursor } from "@/lib/hooks/use-row-cursor";
 import { useOnOpen } from "@/lib/hooks/use-on-open";
+import { SPRING_LAYOUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 import {
   MODEL_PRIMARY_TYPES,
@@ -265,10 +268,13 @@ export function ModelPicker({
 }) {
   const t = useTranslations("console.agents");
   const uid = useId();
+  const reduce = useReducedMotion() ?? false;
   const sizes = SIZE_CLASS[size];
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
   const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState<string>("all");
+  const showProviderRail = providers.length > 1;
   const rootRef = useRef<HTMLFieldSetElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -293,7 +299,11 @@ export function ModelPicker({
       rerank: t("modelTypeRerank"),
     };
     const search = query.trim().toLocaleLowerCase();
-    return providers.flatMap((provider) => {
+    const scopedProviders =
+      !search && providerFilter !== "all"
+        ? providers.filter((provider) => provider.id === providerFilter)
+        : providers;
+    return scopedProviders.flatMap((provider) => {
       const records = new Map(
         provider.modelRecords?.map((record) => [record.modelId, record]),
       );
@@ -367,7 +377,7 @@ export function ModelPicker({
         ? [{ id: provider.id, label: provider.name, items }]
         : [];
     });
-  }, [providers, value, query, allowedTypes, t]);
+  }, [providers, providerFilter, value, query, allowedTypes, t]);
   const rows = useMemo(() => groups.flatMap((group) => group.items), [groups]);
   const { activeIndex, moveTo, moveActive } = useRowCursor(rows, query);
   const active = rows[activeIndex];
@@ -477,6 +487,7 @@ export function ModelPicker({
   }, [variantRow]);
   useOnOpen(open, () => {
     setQuery("");
+    setProviderFilter("all");
     setDetailId(null);
     moveTo(selectedId || null);
   });
@@ -584,6 +595,7 @@ export function ModelPicker({
           className={cn(
             "flex flex-col bg-card/95 backdrop-blur-xl",
             sizes.panel,
+            showProviderRail && "w-[min(452px,calc(100vw-24px))]",
           )}
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -630,153 +642,240 @@ export function ModelPicker({
                 ESC
               </kbd>
             </div>
-            <div
-              ref={listRef}
-              id={`${uid}-models`}
-              role="listbox"
-              aria-label={t("selectModel")}
-              aria-busy={pending}
-              onScroll={hideDetail}
-              className={cn(
-                "min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2",
-                SCROLLBAR_CLASS,
-              )}
-            >
-              {rows.length ? (
-                groups.map((group) => (
-                  <fieldset
-                    key={group.id}
-                    aria-label={group.label}
-                    className="mb-1 min-w-0 border-0 p-0 last:mb-0"
+            <div className="flex min-h-0 flex-1">
+              {showProviderRail ? (
+                <nav
+                  aria-label={t("filterByProvider")}
+                  className={cn(
+                    "flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-border/70 bg-muted/20 px-1.5 py-2",
+                    SCROLLBAR_CLASS,
+                  )}
+                >
+                  <button
+                    type="button"
+                    title={t("allProviders")}
+                    aria-label={t("allProviders")}
+                    aria-pressed={providerFilter === "all" && !query.trim()}
+                    onClick={() => {
+                      hideDetail();
+                      setQuery("");
+                      setProviderFilter("all");
+                      inputRef.current?.focus();
+                    }}
+                    className={cn(
+                      "relative grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                      providerFilter === "all" &&
+                        !query.trim() &&
+                        "text-foreground",
+                    )}
                   >
-                    <div className="flex h-8 items-center px-2 text-xs text-muted-foreground">
-                      {group.label}
-                    </div>
-                    {group.items.map((model) => {
-                      const index = rows.indexOf(model);
-                      const isSelected = model.id === selectedId;
-                      const hasVariants = Boolean(variants?.supports(model));
-                      return (
-                        <button
-                          key={model.id}
-                          id={`${uid}-${index}`}
-                          type="button"
-                          role="option"
-                          aria-label={model.model}
-                          aria-selected={isSelected}
-                          data-index={index}
-                          disabled={pending}
-                          tabIndex={-1}
-                          aria-describedby={`${uid}-${index}-description`}
-                          onPointerDown={(event) => {
-                            touchPress.current = event.pointerType === "touch";
-                          }}
-                          onPointerEnter={(event) => {
-                            if (event.pointerType === "touch") return;
-                            moveTo(model.id);
-                            showDetail(model, event.currentTarget);
-                          }}
-                          onPointerLeave={scheduleDetailClose}
-                          onFocus={(event) => {
-                            moveTo(model.id);
-                            showDetail(model, event.currentTarget);
-                          }}
-                          onBlur={hasVariants ? undefined : scheduleDetailClose}
-                          onClick={(event) => {
-                            if (hasVariants && touchPress.current) {
+                    {providerFilter === "all" && !query.trim() ? (
+                      <motion.span
+                        layoutId={`${uid}-provider-rail`}
+                        transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-lg bg-foreground/[0.09]"
+                      />
+                    ) : null}
+                    <Layers
+                      aria-hidden="true"
+                      className="relative z-10 size-3.5"
+                    />
+                  </button>
+                  {providers.map((provider) => {
+                    const isActive =
+                      providerFilter === provider.id && !query.trim();
+                    const monogram = provider.name
+                      .trim()
+                      .slice(0, 2)
+                      .toUpperCase();
+                    return (
+                      <button
+                        key={provider.id}
+                        type="button"
+                        title={provider.name}
+                        aria-label={provider.name}
+                        aria-pressed={isActive}
+                        onClick={() => {
+                          hideDetail();
+                          setQuery("");
+                          setProviderFilter(provider.id);
+                          inputRef.current?.focus();
+                        }}
+                        className={cn(
+                          "relative grid size-8 shrink-0 place-items-center rounded-lg text-[11px] font-semibold text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                          isActive && "text-foreground",
+                        )}
+                      >
+                        {isActive ? (
+                          <motion.span
+                            layoutId={`${uid}-provider-rail`}
+                            transition={
+                              reduce ? { duration: 0 } : SPRING_LAYOUT
+                            }
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-lg bg-foreground/[0.09]"
+                          />
+                        ) : null}
+                        <span aria-hidden="true" className="relative z-10">
+                          {monogram || "P"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              ) : null}
+              <div
+                ref={listRef}
+                id={`${uid}-models`}
+                role="listbox"
+                aria-label={t("selectModel")}
+                aria-busy={pending}
+                onScroll={hideDetail}
+                className={cn(
+                  "min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2",
+                  SCROLLBAR_CLASS,
+                )}
+              >
+                {rows.length ? (
+                  groups.map((group) => (
+                    <fieldset
+                      key={group.id}
+                      aria-label={group.label}
+                      className="mb-1 min-w-0 border-0 p-0 last:mb-0"
+                    >
+                      <div className="flex h-8 items-center px-2 text-xs text-muted-foreground">
+                        {group.label}
+                      </div>
+                      {group.items.map((model) => {
+                        const index = rows.indexOf(model);
+                        const isSelected = model.id === selectedId;
+                        const hasVariants = Boolean(variants?.supports(model));
+                        return (
+                          <button
+                            key={model.id}
+                            id={`${uid}-${index}`}
+                            type="button"
+                            role="option"
+                            aria-label={model.model}
+                            aria-selected={isSelected}
+                            data-index={index}
+                            disabled={pending}
+                            tabIndex={-1}
+                            aria-describedby={`${uid}-${index}-description`}
+                            onPointerDown={(event) => {
+                              touchPress.current =
+                                event.pointerType === "touch";
+                            }}
+                            onPointerEnter={(event) => {
+                              if (event.pointerType === "touch") return;
                               moveTo(model.id);
-                              openVariants(model, event.currentTarget);
-                            } else select(model);
-                          }}
-                          className={cn(
-                            "relative my-0.5 flex w-full items-center rounded-[10px] text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                            sizes.row,
-                            index === activeIndex && "bg-muted/60",
-                            isSelected && "bg-muted/70 text-foreground",
-                          )}
-                        >
-                          {isSelected ? (
-                            <span
-                              aria-hidden
-                              className="absolute inset-y-[20%] left-0 w-0.5 rounded-lg bg-primary"
-                            />
-                          ) : null}
-                          <span
-                            aria-hidden
+                              showDetail(model, event.currentTarget);
+                            }}
+                            onPointerLeave={scheduleDetailClose}
+                            onFocus={(event) => {
+                              moveTo(model.id);
+                              showDetail(model, event.currentTarget);
+                            }}
+                            onBlur={
+                              hasVariants ? undefined : scheduleDetailClose
+                            }
+                            onClick={(event) => {
+                              if (hasVariants && touchPress.current) {
+                                moveTo(model.id);
+                                openVariants(model, event.currentTarget);
+                              } else select(model);
+                            }}
                             className={cn(
-                              "flex shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground",
-                              sizes.icon,
+                              "relative my-0.5 flex w-full items-center rounded-[10px] text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                              sizes.row,
+                              index === activeIndex && "bg-muted/60",
+                              isSelected && "bg-muted/70 text-foreground",
                             )}
                           >
-                            <span className="text-xs font-semibold">
-                              {model.model.slice(0, 1)}
-                            </span>
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">
-                            {model.model}
-                            {hasVariants && variantLabel ? (
-                              <span className="ml-1.5 text-muted-foreground">
-                                {variantLabel}
-                              </span>
+                            {isSelected ? (
+                              <span
+                                aria-hidden
+                                className="absolute inset-y-[20%] left-0 w-0.5 rounded-lg bg-primary"
+                              />
                             ) : null}
-                          </span>
-                          <span
-                            id={`${uid}-${index}-description`}
-                            className="sr-only"
-                          >
-                            {model.description}
-                          </span>
-                          {model.inputPrice !== null ||
-                          model.outputPrice !== null ? (
                             <span
                               aria-hidden
-                              className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground tabular-nums"
+                              className={cn(
+                                "flex shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground",
+                                sizes.icon,
+                              )}
                             >
-                              {model.inputPrice !== null
-                                ? `${model.inputPrice}$↓`
-                                : null}
-                              {model.inputPrice !== null &&
-                              model.outputPrice !== null
-                                ? "/"
-                                : null}
-                              {model.outputPrice !== null
-                                ? `${model.outputPrice}$↑`
-                                : null}
+                              <span className="text-xs font-semibold">
+                                {model.model.slice(0, 1)}
+                              </span>
                             </span>
-                          ) : null}
-                          {pending &&
-                          pendingValue &&
-                          model.id === selectionId(pendingValue) ? (
-                            <Loader2
-                              aria-hidden
-                              className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-                            />
-                          ) : isSelected ? (
-                            <Check
-                              aria-hidden
-                              className="size-4 text-primary"
-                            />
-                          ) : null}
-                          {hasVariants ? (
-                            <ChevronRight
-                              aria-hidden
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                            />
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </fieldset>
-                ))
-              ) : (
-                <p className="px-3 py-10 text-center text-sm text-muted-foreground">
-                  {!providers.length
-                    ? t("noConfiguredModelProviders")
-                    : !query.trim() && emptyMessage
-                      ? emptyMessage
-                      : t("noMatchingModels")}
-                </p>
-              )}
+                            <span className="min-w-0 flex-1 truncate">
+                              {model.model}
+                              {hasVariants && variantLabel ? (
+                                <span className="ml-1.5 text-muted-foreground">
+                                  {variantLabel}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span
+                              id={`${uid}-${index}-description`}
+                              className="sr-only"
+                            >
+                              {model.description}
+                            </span>
+                            {model.inputPrice !== null ||
+                            model.outputPrice !== null ? (
+                              <span
+                                aria-hidden
+                                className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground tabular-nums"
+                              >
+                                {model.inputPrice !== null
+                                  ? `${model.inputPrice}$↓`
+                                  : null}
+                                {model.inputPrice !== null &&
+                                model.outputPrice !== null
+                                  ? "/"
+                                  : null}
+                                {model.outputPrice !== null
+                                  ? `${model.outputPrice}$↑`
+                                  : null}
+                              </span>
+                            ) : null}
+                            {pending &&
+                            pendingValue &&
+                            model.id === selectionId(pendingValue) ? (
+                              <Loader2
+                                aria-hidden
+                                className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                              />
+                            ) : isSelected ? (
+                              <Check
+                                aria-hidden
+                                className="size-4 text-primary"
+                              />
+                            ) : null}
+                            {hasVariants ? (
+                              <ChevronRight
+                                aria-hidden
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                              />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </fieldset>
+                  ))
+                ) : (
+                  <p className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    {!providers.length
+                      ? t("noConfiguredModelProviders")
+                      : !query.trim() && emptyMessage
+                        ? emptyMessage
+                        : t("noMatchingModels")}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
           {error ? (

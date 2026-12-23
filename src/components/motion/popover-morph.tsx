@@ -1,13 +1,13 @@
 "use client";
-// asharca.github.io/ui/components/motion/popover
 
 import {
   AnimatePresence,
-  motion,
   animate,
+  motion,
   useMotionValue,
   usePresence,
   useReducedMotion,
+  useTransform,
 } from "motion/react";
 import {
   cloneElement,
@@ -16,17 +16,21 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { usePopoverPortalPosition } from "@/components/motion/popover-position";
-import { EASE_OUT, SPRING_PANEL } from "@/lib/ease";
+import { EASE_OUT } from "@/lib/ease";
+import { FOCUSABLE_SELECTOR } from "@/lib/focusable";
+import { type Layer, openLayer, ownsEscape } from "@/lib/layers";
 import { cn } from "@/lib/utils";
 
 type Side = "top" | "bottom";
@@ -42,6 +46,12 @@ type MorphContextValue = {
   triggerRef: React.MutableRefObject<HTMLElement | null>;
   registerTrigger: (node: HTMLElement | null) => void;
   contentRef: React.MutableRefObject<HTMLDivElement | null>;
+  /** Open descendants count their portals as inside the owning popover. */
+  nestedScopes: Set<(target: Node) => boolean>;
+  /** Arms or disarms moving focus into the panel as it next appears. */
+  armFocusOnOpen: (armed: boolean) => void;
+  /** Reads and disarms the flag set by `armFocusOnOpen`. */
+  takeFocusOnOpen: () => boolean;
 };
 
 const MorphContext = createContext<MorphContextValue | null>(null);
@@ -63,9 +73,10 @@ export interface MorphPopoverProps {
 }
 
 /**
- * A popover whose panel morphs open from the trigger corner: it's laid out at
- * full size but clipped to the corner nearest the trigger, then unclips as one
- * piece. Closes on outside pointer / Escape. Controlled or uncontrolled.
+ * A popover whose full-size panel reveals from the corner nearest the trigger
+ * on one spring, then retraces the same clip on close. Content and surface
+ * edges keep their size throughout. Closes on outside pointer / Escape.
+ * Controlled or uncontrolled.
  */
 export function MorphPopover({
   children,
@@ -74,6 +85,8 @@ export function MorphPopover({
   onOpenChange,
   className,
 }: MorphPopoverProps) {
+  const parentScopes = useContext(MorphContext)?.nestedScopes;
+  const [nestedScopes] = useState(() => new Set<(target: Node) => boolean>());
   const baseId = useId();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
@@ -91,6 +104,33 @@ export function MorphPopover({
   );
   const toggle = useCallback(() => setOpen(!open), [setOpen, open]);
 
+  // A keyboard open arms focus for the panel to take as it appears. Any later
+  // key or pointer press disarms it, so an open the parent declined cannot
+  // leave it armed for a later open that nobody asked to focus.
+  const focusOnOpenRef = useRef(false);
+  const disarmRef = useRef<AbortController | null>(null);
+  const armFocusOnOpen = useCallback((armed: boolean) => {
+    disarmRef.current?.abort();
+    disarmRef.current = null;
+    focusOnOpenRef.current = armed;
+    if (!armed) return;
+    const controller = new AbortController();
+    const disarm = () => {
+      focusOnOpenRef.current = false;
+      controller.abort();
+    };
+    const options = { capture: true, signal: controller.signal };
+    document.addEventListener("keydown", disarm, options);
+    document.addEventListener("pointerdown", disarm, options);
+    disarmRef.current = controller;
+  }, []);
+  const takeFocusOnOpen = useCallback(() => {
+    const armed = focusOnOpenRef.current;
+    armFocusOnOpen(false);
+    return armed;
+  }, [armFocusOnOpen]);
+  useEffect(() => () => disarmRef.current?.abort(), []);
+
   // A trigger normally registers itself through MorphPopoverTrigger. It can't
   // when something else already clones the element — a Tooltip wrapping the
   // button, say — and an unregistered trigger leaves the panel with nothing to
@@ -101,6 +141,15 @@ export function MorphPopover({
   const anchorRef = useMemo<React.MutableRefObject<HTMLElement | null>>(
     () => ({ current: trigger ?? root }),
     [root, trigger],
+  );
+  const contains = useCallback(
+    (target: Node) => {
+      if (root?.contains(target) || contentRef.current?.contains(target))
+        return true;
+      for (const scope of nestedScopes) if (scope(target)) return true;
+      return false;
+    },
+    [root, nestedScopes],
   );
 
   // The panel is a `role="dialog"` and goes inert the moment it closes, so
@@ -113,34 +162,46 @@ export function MorphPopover({
   const close = useCallback(() => {
     setOpen(false);
     const focused = document.activeElement;
-    const inPanel =
-      focused instanceof HTMLElement && contentRef.current?.contains(focused);
+    const inPanel = focused instanceof HTMLElement && contains(focused);
     if (!inPanel) return;
     const restore = trigger ?? (root && root.tabIndex >= 0 ? root : null);
     restore?.focus();
-  }, [root, setOpen, trigger]);
+  }, [root, setOpen, trigger, contains]);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target as Node;
+    const layer: Layer = {
+      contains,
+      escape: true,
+    };
+    const closeLayer = openLayer(layer);
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        nestedScopes.size === 0 &&
+        ownsEscape(layer, event)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target;
       if (target instanceof Element && target.closest("[data-toast-stack]"))
         return;
-      if (
-        root &&
-        !root.contains(target) &&
-        !contentRef.current?.contains(target)
-      )
-        close();
+      if (root && !contains(target as Node)) close();
     };
+    parentScopes?.add(contains);
     window.addEventListener("keydown", onKey);
     window.addEventListener("pointerdown", onPointer);
     return () => {
+      closeLayer();
+      parentScopes?.delete(contains);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onPointer);
     };
-  }, [open, root, close]);
+  }, [open, root, close, contains, nestedScopes, parentScopes]);
 
   const ctx = useMemo<MorphContextValue>(
     () => ({
@@ -152,8 +213,20 @@ export function MorphPopover({
       triggerRef: anchorRef,
       registerTrigger: setTrigger,
       contentRef,
+      nestedScopes,
+      armFocusOnOpen,
+      takeFocusOnOpen,
     }),
-    [open, setOpen, toggle, baseId, anchorRef],
+    [
+      open,
+      setOpen,
+      toggle,
+      baseId,
+      anchorRef,
+      armFocusOnOpen,
+      takeFocusOnOpen,
+      nestedScopes,
+    ],
   );
 
   return (
@@ -186,6 +259,15 @@ export function MorphPopoverTrigger({ children }: MorphPopoverTriggerProps) {
   const childOnClick = child?.props?.onClick as
     | ((e: unknown) => void)
     | undefined;
+  const childOnKeyDown = child?.props?.onKeyDown as
+    | ((e: unknown) => void)
+    | undefined;
+  const childOnPointerDown = child?.props?.onPointerDown as
+    | ((e: unknown) => void)
+    | undefined;
+  // Set by an Enter or Space keydown on the trigger, cleared by a pointer
+  // press, read by the click that follows.
+  const keyboardRef = useRef(false);
   const childRef = (child?.props as { ref?: Ref<HTMLElement> } | undefined)
     ?.ref;
   // Register once per actual ref change, not once per open-state render.
@@ -198,8 +280,26 @@ export function MorphPopoverTrigger({ children }: MorphPopoverTriggerProps) {
   return cloneElement(child, {
     id: ctx.triggerId,
     ref: mergedRef,
+    onKeyDown: (e: unknown) => {
+      childOnKeyDown?.(e);
+      const key = (e as { key?: string } | undefined)?.key;
+      keyboardRef.current = key === "Enter" || key === " ";
+    },
+    onPointerDown: (e: unknown) => {
+      childOnPointerDown?.(e);
+      keyboardRef.current = false;
+    },
     onClick: (e: unknown) => {
       childOnClick?.(e);
+      // Enter and Space reach here as a click with `detail` 0 after their
+      // keydown on this element. A pointer click counts at least 1, and a
+      // scripted click() has no keydown before it. Only a keyboard open
+      // moves focus into the panel.
+      const keyboard =
+        keyboardRef.current &&
+        (e as { detail?: number } | undefined)?.detail === 0;
+      keyboardRef.current = false;
+      ctx.armFocusOnOpen(!ctx.open && keyboard);
       ctx.toggle();
     },
     "aria-haspopup": "dialog",
@@ -208,22 +308,19 @@ export function MorphPopoverTrigger({ children }: MorphPopoverTriggerProps) {
   });
 }
 
-const originFor = (side: Side, align: Align) =>
-  `${side === "bottom" ? "top" : "bottom"} ${align === "end" ? "right" : "left"}`;
+// Full-distance clip travel needs a shorter curve than SPRING_PANEL's slow
+// overdamped tail. A non-bouncing spring reaches its rest within 260 ms.
+const MORPH_ENTER = { type: "spring", duration: 0.26, bounce: 0 } as const;
+const MORPH_EXIT = { duration: 0.2, ease: EASE_OUT } as const;
 
-// A clip that hides everything but the corner nearest the trigger, so the
-// panel appears to grow out of it. inset(top right bottom left).
+// Keep the panel and content at their final size. An inset clip reveals the
+// nearest corner without scaling borders, shadows or keyboard-focus geometry.
+// A full-size clip keeps content at its final coordinates without box-to-box
+// scale correction. One progress value keeps clip and opacity synchronized;
+// clip-path and the shadow may paint, so this is not a compositor-only morph.
 function clipAt(side: Side, align: Align, radius: number, inset: number) {
-  const top = side === "bottom" ? "0%" : `${inset}%`;
-  const bottom = side === "bottom" ? `${inset}%` : "0%";
-  const right = align === "end" ? "0%" : `${inset}%`;
-  const left = align === "end" ? `${inset}%` : "0%";
-  return `inset(${top} ${right} ${bottom} ${left} round ${radius}px)`;
+  return `inset(${side === "top" ? inset : 0}% ${align === "start" ? inset : 0}% ${side === "bottom" ? inset : 0}% ${align === "end" ? inset : 0}% round ${radius}px)`;
 }
-
-// Preserve the original spring character on the wrapper, but tween the complex
-// clip-path so it cannot snap when the spring resolves its final distance.
-const MORPH_CLIP_TRANSITION = { duration: 0.32, ease: EASE_OUT } as const;
 
 export interface MorphPopoverContentProps {
   children: ReactNode;
@@ -231,14 +328,27 @@ export interface MorphPopoverContentProps {
   align?: Align;
   /** Gap between trigger and panel, in px. Default 8. */
   sideOffset?: number;
+  /** Viewport clearance in px. Defaults to 8; an explicit value also caps panel width. */
+  collisionPadding?: number;
   /** Panel corner radius, in px. Default 16. */
   radius?: number;
   /** Draw the surface shadow. Default true. */
   shadow?: boolean;
-  /** Runs after the portalled surface is positioned and visible. */
+  /** Animate the reveal and dismissal. Set false for an instant panel. Default true. */
+  animated?: boolean;
+  /**
+   * Runs after the portalled surface is positioned and visible. Passing it
+   * hands focus to the caller: the panel then moves no focus on its own.
+   */
   onOpenAutoFocus?: (content: HTMLDivElement) => void;
-  /** Override the panel landmark. Menus pass "menu" instead of the dialog default. */
-  role?: "dialog" | "menu";
+  /** Override the dialog landmark, including groups that contain their own menu. */
+  role?: "dialog" | "menu" | "group";
+  /**
+   * Element to focus when the trigger opens the panel by keyboard. Defaults
+   * to the first focusable element in the panel, or the panel itself. A
+   * pointer open does not move focus. Ignored with `onOpenAutoFocus`.
+   */
+  initialFocus?: RefObject<HTMLElement | null>;
   className?: string;
 }
 
@@ -262,10 +372,13 @@ function MorphPopoverSurface({
   side = "bottom",
   align = "end",
   sideOffset = 8,
+  collisionPadding,
   radius = 16,
   shadow = true,
+  animated = true,
   onOpenAutoFocus,
   role = "dialog",
+  initialFocus,
   className,
 }: MorphPopoverContentProps) {
   const ctx = useMorphContext("MorphPopoverContent");
@@ -283,7 +396,7 @@ function MorphPopoverSurface({
       : layout.trigger.left
     : 0;
   // Larger compositions, such as calendars, use the roomier side if needed.
-  const gutter = 8;
+  const gutter = collisionPadding ?? 8;
   const below = layout
     ? Math.max(
         0,
@@ -326,75 +439,153 @@ function MorphPopoverSurface({
         )
     : 0;
 
-  // Both directions travel between the exact same hidden/show states. Exit
-  // targets "hidden" directly instead of introducing separate choreography.
-  const wrap = reduce
-    ? undefined
-    : {
-        hidden: { scale: 0.96, transition: SPRING_PANEL },
-        show: { scale: 1, transition: SPRING_PANEL },
-      };
-  const clip = reduce
-    ? undefined
-    : {
-        hidden: {
-          clipPath: clipAt(resolvedSide, align, radius, 92),
-          transition: MORPH_CLIP_TRANSITION,
-        },
-        show: {
-          clipPath: clipAt(resolvedSide, align, radius, 0),
-          transition: MORPH_CLIP_TRANSITION,
-        },
-      };
-  // Animate the value directly so opacity stays in the inline style throughout
-  // the entrance. A native opacity animation can expose the initial inline 0
-  // for a frame when it finishes, before Motion writes the final value.
-  const opacity = useMotionValue(0);
+  const progress = useMotionValue(0);
+  const clipPath = useTransform(progress, (p) =>
+    clipAt(resolvedSide, align, radius, 92 * (1 - p)),
+  );
+  const surfaceOpacity = useTransform(progress, [0, 0.15], [0, 1]);
+  // Reduced motion has no travel, so a short fade carries the whole entrance
+  // and exit on its own.
+  const fade = useMotionValue(reduce ? 0 : 1);
   const ready = layout !== null;
   const focusedOnOpen = useRef(false);
+  // `safeToRemove` is a new function on every render: AnimatePresence
+  // rebuilds its context each time its parent renders. Read it through a ref
+  // so a render during the exit (a consumer's state change, a list streaming
+  // in) does not restart the exit from where it got to — restarted every
+  // render, it would close in ever smaller steps and never report completion,
+  // leaving an inert, invisible panel mounted for good.
+  const safeToRemoveRef = useRef(safeToRemove);
+  useLayoutEffect(() => {
+    safeToRemoveRef.current = safeToRemove;
+  });
   useEffect(() => {
-    if (
-      !ready ||
-      !isPresent ||
-      focusedOnOpen.current ||
-      !ctx.contentRef.current
-    )
-      return;
-    focusedOnOpen.current = true;
-    onOpenAutoFocus?.(ctx.contentRef.current);
-  }, [ready, isPresent, ctx.contentRef, onOpenAutoFocus]);
-  useEffect(() => {
-    if (!ready) {
-      if (!isPresent) safeToRemove?.();
+    if (!animated) {
+      if (!isPresent) safeToRemoveRef.current?.();
       return;
     }
-    const animation = animate(opacity, isPresent ? 1 : 0, {
-      ...(reduce ? { duration: 0.12 } : SPRING_PANEL),
-      onComplete: () => {
-        if (!isPresent) safeToRemove?.();
-      },
+    if (!ready) {
+      if (!isPresent) safeToRemoveRef.current?.();
+      return;
+    }
+    const settle = () => {
+      if (!isPresent) safeToRemoveRef.current?.();
+    };
+    if (reduce) {
+      progress.jump(1);
+      const animation = animate(fade, isPresent ? 1 : 0, {
+        duration: 0.12,
+        onComplete: settle,
+      });
+      return () => animation.stop();
+    }
+    const animation = animate(progress, isPresent ? 1 : 0, {
+      ...(isPresent ? MORPH_ENTER : MORPH_EXIT),
+      onComplete: settle,
     });
     return () => animation.stop();
-  }, [opacity, ready, isPresent, reduce, safeToRemove]);
+  }, [animated, fade, progress, ready, isPresent, reduce]);
+
+  // The wrapper stays `visibility: hidden` until the first measurement, and
+  // focus() inside a hidden subtree is silently ignored. So move focus in the
+  // commit that makes the panel visible, not when it mounts. A CSS transition
+  // on `visibility` can still hold the controls hidden for a moment after
+  // that commit (a reduced-motion reset that gives every element a short
+  // transition-duration does), so while focus rests on the panel or has not
+  // moved, each such transition that ends tries the candidates again, until
+  // the user presses a key or pointer. The effect runs once per open, so it
+  // reads the caller's props through refs: a new ref or callback passed
+  // mid-open must not tear down a pending retry.
+  const initialFocusRef = useRef(initialFocus);
+  const onOpenAutoFocusRef = useRef(onOpenAutoFocus);
+  useLayoutEffect(() => {
+    initialFocusRef.current = initialFocus;
+    onOpenAutoFocusRef.current = onOpenAutoFocus;
+    // A new open can interrupt exit before the portal unmounts.
+    if (!isPresent) focusedOnOpen.current = false;
+  });
+  const { contentRef, takeFocusOnOpen } = ctx;
+  useLayoutEffect(() => {
+    if (!ready || !isPresent) return;
+    const keyboardFocus = takeFocusOnOpen();
+    const callerFocuses = onOpenAutoFocusRef.current !== undefined;
+    if (!keyboardFocus && !callerFocuses) return;
+    const panel = contentRef.current;
+    const wrapper = panel?.parentElement;
+    if (!panel || !wrapper) return;
+    const from = document.activeElement;
+    const unmoved = () =>
+      document.activeElement === from || document.activeElement === panel;
+    // The selector also matches elements focus() refuses: a hidden input, a
+    // disabled button that carries a tabindex, anything under display: none.
+    // Keep the first candidate that takes focus, else hold it on the panel.
+    const focusFirst = () => {
+      if (getComputedStyle(panel).visibility !== "visible") return false;
+      if (callerFocuses) {
+        // Inherited visibility can transition on descendants after the panel
+        // itself is visible. Invoke the caller once its targets can take focus.
+        if (
+          panel
+            .getAnimations?.({ subtree: true })
+            .some(
+              (animation) =>
+                "transitionProperty" in animation &&
+                animation.transitionProperty === "visibility" &&
+                animation.playState === "running",
+            )
+        )
+          return false;
+        if (!focusedOnOpen.current) {
+          focusedOnOpen.current = true;
+          onOpenAutoFocusRef.current?.(panel);
+        }
+        return true;
+      }
+      const candidates = [
+        initialFocusRef.current?.current,
+        ...panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ];
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        candidate.focus({ preventScroll: true });
+        if (unmoved()) continue;
+        // preventScroll keeps the page still, but it also stops the panel's
+        // own scroll area from bringing a row below the fold into view.
+        candidate.scrollIntoView?.({ block: "nearest" });
+        return true;
+      }
+      panel.focus({ preventScroll: true });
+      return false;
+    };
+    if (focusFirst()) return;
+    const retry = (event: TransitionEvent) => {
+      if (event.propertyName !== "visibility") return;
+      if (!unmoved() || focusFirst()) stop();
+    };
+    const stop = () => {
+      wrapper.removeEventListener("transitionend", retry);
+      document.removeEventListener("keydown", stop, true);
+      document.removeEventListener("pointerdown", stop, true);
+    };
+    wrapper.addEventListener("transitionend", retry);
+    document.addEventListener("keydown", stop, true);
+    document.addEventListener("pointerdown", stop, true);
+    return stop;
+  }, [ready, isPresent, contentRef, takeFocusOnOpen]);
 
   return (
     <motion.div
       data-morph-popover-portal=""
       inert={!isPresent}
-      // Wrapper carries the shadow as a drop-shadow filter, which hugs the
-      // clipped shape below (box-shadow would just get clipped away).
-      variants={wrap}
-      initial="hidden"
-      animate={layout ? "show" : "hidden"}
-      exit="hidden"
       style={{
         left,
         top,
-        opacity,
+        opacity: animated ? (reduce ? fade : surfaceOpacity) : 1,
         pointerEvents: isPresent ? "auto" : "none",
         visibility: layout ? "visible" : "hidden",
-        transformOrigin: originFor(resolvedSide, align),
       }}
+      // A drop-shadow follows the clipped surface; box-shadow would be cut
+      // off by its own clip. Caller surface classes retain their old target.
       className={cn(
         "fixed z-(--z-popover)",
         shadow && "[filter:drop-shadow(0_10px_18px_rgba(0,0,0,0.14))]",
@@ -405,14 +596,22 @@ function MorphPopoverSurface({
         id={ctx.contentId}
         role={role}
         aria-labelledby={ctx.triggerId}
-        variants={clip}
+        tabIndex={-1}
         style={{
+          clipPath: animated && !reduce ? clipPath : undefined,
           borderRadius: radius,
           maxHeight: layout ? availableHeight : undefined,
+          maxWidth:
+            collisionPadding === undefined
+              ? undefined
+              : `calc(100vw - ${collisionPadding * 2}px)`,
+          overflowX: "hidden",
           overflowY: "auto",
         }}
         className={cn(
-          "overflow-hidden border border-border bg-popover",
+          // The panel holds focus when nothing inside it can. An inset ring
+          // stays inside the clip that would cut off an outline.
+          "overflow-hidden border border-border bg-popover outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           className,
         )}
       >

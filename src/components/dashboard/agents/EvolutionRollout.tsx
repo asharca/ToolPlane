@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/motion/button";
+import { FormSelect } from "@/components/ui/FormSelect";
 import { FormCheckbox } from "@/components/ui/FormCheckbox";
 import type {
   EvaluationDto,
@@ -215,25 +216,27 @@ export function EvolutionRollout({
                 disabled={busy || !canExecute}
               >
                 <Field label={t("successfulEvaluation")}>
-                  <select
-                    className={inputClass}
+                  <FormSelect
+                    label={t("successfulEvaluation")}
                     required
                     value={evaluationId}
-                    onChange={(event) => setEvaluationId(event.target.value)}
-                  >
-                    <option value="">{t("chooseEvaluation")}</option>
-                    {completed.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {format.version(item.candidateRevisionId)} ·{" "}
-                        {proposals.find(
-                          (proposal) => proposal.id === item.proposalId,
-                        )?.title ?? t("candidate")}
-                        {item.pareto
-                          ? ` · ${t(`verdictShort.${item.pareto}`)}`
-                          : ""}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setEvaluationId}
+                    options={[
+                      { value: "", label: t("chooseEvaluation") },
+                      ...completed.map((item) => ({
+                        value: item.id,
+                        label: `${format.version(item.candidateRevisionId)} · ${
+                          proposals.find(
+                            (proposal) => proposal.id === item.proposalId,
+                          )?.title ?? t("candidate")
+                        }${
+                          item.pareto
+                            ? ` · ${t(`verdictShort.${item.pareto}`)}`
+                            : ""
+                        }`,
+                      })),
+                    ]}
+                  />
                 </Field>
                 <Field label={t("percentage")}>
                   <input

@@ -267,6 +267,8 @@ function WorkContextUsage({
   modelName,
   estimated,
   busy,
+  onCompact,
+  compacting,
 }: {
   stream: WorkSessionStream;
   workSessionId: string | null;
@@ -275,6 +277,8 @@ function WorkContextUsage({
   modelName?: string | null;
   estimated?: boolean;
   busy: boolean;
+  onCompact?: () => void;
+  compacting?: boolean;
 }) {
   const bucket = useLiveStore(stream, (output) => {
     const length =
@@ -299,7 +303,14 @@ function WorkContextUsage({
     stream,
     workSessionId,
   ]);
-  return <ConversationContextUsage busy={busy} usage={usage} />;
+  return (
+    <ConversationContextUsage
+      busy={busy}
+      usage={usage}
+      onCompact={onCompact}
+      compacting={compacting}
+    />
+  );
 }
 
 export function WorkspaceWork({
@@ -2067,6 +2078,16 @@ export function WorkspaceWork({
                               modelName={sessionModelName}
                               estimated={sessionContextEstimated}
                               busy={running}
+                              compacting={busy === "compact"}
+                              onCompact={
+                                selected &&
+                                !sessionReadOnly &&
+                                !running &&
+                                !busy &&
+                                commands.some((item) => item.name === "compact")
+                                  ? () => void composer.compactContext()
+                                  : undefined
+                              }
                             />
                           }
                         />
