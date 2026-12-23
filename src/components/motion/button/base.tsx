@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { EASE_OUT, SPRING_PRESS } from "@/lib/ease";
+import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
 import { cn } from "@/lib/utils";
 
 export type ButtonVariant =
@@ -57,9 +58,9 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-xs gap-1.5 rounded-lg",
-  md: "h-10 px-5 text-sm gap-2 rounded-lg",
-  lg: "h-12 px-6 text-base gap-2 rounded-lg",
+  sm: "h-8 px-3 text-xs gap-1.5 rounded-full",
+  md: "h-10 px-5 text-sm gap-2 rounded-full",
+  lg: "h-12 px-6 text-base gap-2 rounded-full",
   icon: "h-8 w-8 rounded-lg",
 };
 
@@ -68,16 +69,18 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     {
       variant = "primary",
       size = "md",
-      pressScale = 0.97,
+      pressScale = 0.93,
       ripple = false,
       className,
       children,
       onPointerDown,
+      tabIndex = 0,
       ...rest
     },
     ref,
   ) {
     const reduce = useReducedMotion();
+    const canHover = useHoverCapable();
     const [ripples, setRipples] = useState<Ripple[]>([]);
     const nextId = useRef(0);
 
@@ -106,11 +109,13 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       <motion.button
         ref={ref}
         type="button"
+        tabIndex={tabIndex}
         whileTap={reduce ? undefined : { scale: pressScale }}
+        whileHover={reduce || !canHover ? undefined : { scale: 1.02 }}
         transition={SPRING_PRESS}
         onPointerDown={handlePointerDown}
         className={cn(
-          "inline-flex items-center justify-center whitespace-nowrap font-medium select-none [&_svg]:shrink-0",
+          "inline-flex items-center justify-center font-medium select-none",
           "transition-colors",
           "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
           "disabled:pointer-events-none disabled:opacity-50",
@@ -121,31 +126,33 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         )}
         {...rest}
       >
-        {ripple && !reduce ? (
+        {ripple ? (
           <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
-            <AnimatePresence>
-              {ripples.map((r) => (
-                <motion.span
-                  key={r.id}
-                  className="absolute rounded-full bg-current"
-                  style={{
-                    left: r.x,
-                    top: r.y,
-                    width: r.size,
-                    height: r.size,
-                    x: "-50%",
-                    y: "-50%",
-                  }}
-                  initial={{ scale: 0.05, opacity: 0.3 }}
-                  animate={{ scale: 1, opacity: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 1.6, ease: EASE_OUT }}
-                  onAnimationComplete={() =>
-                    setRipples((prev) => prev.filter((x) => x.id !== r.id))
-                  }
-                />
-              ))}
-            </AnimatePresence>
+            {!reduce && (
+              <AnimatePresence>
+                {ripples.map((r) => (
+                  <motion.span
+                    key={r.id}
+                    className="absolute rounded-full bg-current"
+                    style={{
+                      left: r.x,
+                      top: r.y,
+                      width: r.size,
+                      height: r.size,
+                      x: "-50%",
+                      y: "-50%",
+                    }}
+                    initial={{ scale: 0.05, opacity: 0.3 }}
+                    animate={{ scale: 1, opacity: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 1.6, ease: EASE_OUT }}
+                    onAnimationComplete={() =>
+                      setRipples((prev) => prev.filter((x) => x.id !== r.id))
+                    }
+                  />
+                ))}
+              </AnimatePresence>
+            )}
           </span>
         ) : null}
         {children}
@@ -159,22 +166,26 @@ export const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(
     {
       variant = "primary",
       size = "md",
-      pressScale = 0.97,
+      pressScale = 0.93,
       className,
       children,
+      tabIndex = 0,
       ...rest
     },
     ref,
   ) {
     const reduce = useReducedMotion();
+    const canHover = useHoverCapable();
 
     return (
       <motion.a
         ref={ref}
+        tabIndex={tabIndex}
         whileTap={reduce ? undefined : { scale: pressScale }}
+        whileHover={reduce || !canHover ? undefined : { scale: 1.02 }}
         transition={SPRING_PRESS}
         className={cn(
-          "inline-flex items-center justify-center whitespace-nowrap font-medium select-none [&_svg]:shrink-0",
+          "inline-flex items-center justify-center font-medium select-none",
           "transition-colors",
           "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
           VARIANT_CLASS[variant],

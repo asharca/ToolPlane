@@ -10,12 +10,16 @@ import { Checkbox } from "@/components/motion/checkbox";
 import { Input } from "@/components/motion/input";
 import { Pagination } from "@/components/motion/pagination";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/motion/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
-import { useSlashFocusSearch } from "@/components/dashboard/ConversationUxPrimitives";
+import {
+  ConfirmActionDialog,
+  useSlashFocusSearch,
+} from "@/components/dashboard/ConversationUxPrimitives";
 import {
   DashboardEmptyState,
   DashboardTable,
@@ -104,6 +108,9 @@ export function InstalledSkillsTable({
       />
     </form>
   );
+  const [uninstallTarget, setUninstallTarget] =
+    useState<InstalledSkillListItem | null>(null);
+  const uninstallFormRef = useRef<HTMLFormElement>(null);
   const renderRowActions = (skill: InstalledSkillListItem) => (
     <div key="actions" className="flex items-center justify-end gap-1">
       <ButtonLink
@@ -113,8 +120,8 @@ export function InstalledSkillsTable({
       >
         {t("use")}
       </ButtonLink>
-      <Popover align="end">
-        <PopoverTrigger>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
           <Button
             type="button"
             variant="ghost"
@@ -123,35 +130,17 @@ export function InstalledSkillsTable({
           >
             <MoreHorizontal className="size-4" />
           </Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-64 max-w-[calc(100vw-2rem)] p-2">
-          <form action={uninstallSkillAction}>
-            <input type="hidden" name="workspace" value={slug} />
-            <input type="hidden" name="installId" value={skill.id} />
-            <ConfirmSubmitButton
-              triggerLabel={
-                <>
-                  <Trash2 className="size-3.5" />
-                  {t("uninstall")}
-                </>
-              }
-              triggerAriaLabel={`${t("uninstall")}: ${skill.name}`}
-              confirmLabel={common("confirm")}
-              cancelLabel={common("cancel")}
-              prompt={`${t("uninstall")} ${skill.name}?`}
-              pendingLabel={`${t("uninstall")}…`}
-              promptClassName="break-words text-xs text-muted-foreground"
-              className="flex-wrap"
-              triggerVariant="ghost"
-              triggerSize="sm"
-              confirmVariant="primary"
-              confirmSize="sm"
-              cancelVariant="ghost"
-              cancelSize="sm"
-            />
-          </form>
-        </PopoverContent>
-      </Popover>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem
+            tone="destructive"
+            onSelect={() => setUninstallTarget(skill)}
+          >
+            <Trash2 className="size-3.5" aria-hidden="true" />
+            {t("uninstall")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 
@@ -355,6 +344,29 @@ export function InstalledSkillsTable({
           ) : null}
         </div>
       ) : null}
+      <form ref={uninstallFormRef} action={uninstallSkillAction} hidden>
+        <input type="hidden" name="workspace" value={slug} />
+        <input
+          type="hidden"
+          name="installId"
+          value={uninstallTarget?.id ?? ""}
+        />
+      </form>
+      <ConfirmActionDialog
+        open={uninstallTarget !== null}
+        title={t("uninstall")}
+        description={
+          uninstallTarget ? `${t("uninstall")} ${uninstallTarget.name}?` : ""
+        }
+        confirmLabel={common("confirm")}
+        cancelLabel={common("cancel")}
+        destructive
+        onClose={() => setUninstallTarget(null)}
+        onConfirm={() => {
+          uninstallFormRef.current?.requestSubmit();
+          setUninstallTarget(null);
+        }}
+      />
     </section>
   );
 }

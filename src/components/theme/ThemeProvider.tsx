@@ -3,11 +3,18 @@
 import { MotionConfig } from "motion/react";
 import { ThemeProvider as NextThemesProvider } from "next-themes";
 import type { ComponentProps } from "react";
+import { type LocaleMessages, LocaleProvider } from "@/lib/i18n";
+import { SoundProvider } from "@/lib/sound";
 
 export function ThemeProvider({
   children,
+  locale = "en",
+  messages,
   ...props
-}: ComponentProps<typeof NextThemesProvider>) {
+}: ComponentProps<typeof NextThemesProvider> & {
+  locale?: string;
+  messages?: LocaleMessages;
+}) {
   return (
     <NextThemesProvider
       attribute="class"
@@ -24,7 +31,11 @@ export function ThemeProvider({
             : "application/json",
       }}
     >
-      <MotionConfig reducedMotion="user">{children}</MotionConfig>
+      <LocaleProvider locale={locale} messages={messages}>
+        <SoundProvider enabled={false}>
+          <MotionConfig reducedMotion="user">{children}</MotionConfig>
+        </SoundProvider>
+      </LocaleProvider>
     </NextThemesProvider>
   );
 }

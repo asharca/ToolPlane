@@ -3,6 +3,7 @@ import { Button } from "@/components/motion/button/base";
 import { ButtonLink } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
 import { Search } from "lucide-react";
+import { AnimatedEmptyStateFrame } from "./AnimatedEmptyStateFrame";
 export {
   DashboardTable,
   type DashboardTableProps,
@@ -212,20 +213,15 @@ export function DashboardEmptyState({
   className?: string;
 }) {
   return (
-    <div
-      className={cx(
-        "flex min-h-48 flex-col items-center justify-center gap-3 p-6 text-center",
-        className,
-      )}
+    <AnimatedEmptyStateFrame
+      icon={Icon ? <Icon className="size-5 text-muted-foreground" /> : null}
+      title={title}
+      description={description}
+      actions={actions}
+      className={className}
     >
-      {Icon ? <Icon className="size-6 text-muted-foreground" /> : null}
-      {title ? <h2 className="text-sm font-medium">{title}</h2> : null}
-      {description ? (
-        <p className="max-w-md text-sm text-muted-foreground">{description}</p>
-      ) : null}
       {children}
-      {actions}
-    </div>
+    </AnimatedEmptyStateFrame>
   );
 }
 

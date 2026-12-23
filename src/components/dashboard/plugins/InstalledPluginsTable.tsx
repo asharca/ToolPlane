@@ -19,12 +19,17 @@ import { Button, ButtonLink } from "@/components/motion/button";
 import { Input } from "@/components/motion/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/motion/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
-import { useSlashFocusSearch } from "@/components/dashboard/ConversationUxPrimitives";
+import {
+  ConfirmActionDialog,
+  useSlashFocusSearch,
+} from "@/components/dashboard/ConversationUxPrimitives";
 import {
   DashboardEmptyState,
   DashboardTable,
@@ -89,6 +94,9 @@ export function InstalledPluginsTable({
     null,
   );
   const [issues, setIssues] = useState<BatchIssue[]>([]);
+  const [removeTarget, setRemoveTarget] = useState<InstalledPluginItem | null>(
+    null,
+  );
   const [refreshing, startRefresh] = useTransition();
   const submitting = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -711,8 +719,8 @@ export function InstalledPluginsTable({
                                 {t("update")}
                               </Button>
                             ) : null}
-                            <Popover align="end">
-                              <PopoverTrigger>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger>
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -721,61 +729,38 @@ export function InstalledPluginsTable({
                                 >
                                   <MoreHorizontal className="size-4" />
                                 </Button>
-                              </PopoverTrigger>
-                              <PopoverContent className="w-64 max-w-[calc(100vw-2rem)] p-2">
-                                <div className="flex flex-col items-stretch gap-1">
-                                  <ButtonLink
-                                    href={detail}
-                                    variant="ghost"
-                                    size="sm"
-                                    className="justify-start"
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                <DropdownMenuItem
+                                  onSelect={() => router.push(detail)}
+                                >
+                                  {t("installed.viewDetails")}
+                                </DropdownMenuItem>
+                                {published ? (
+                                  <DropdownMenuItem
+                                    onSelect={() =>
+                                      router.push(
+                                        detailHref(
+                                          plugin.listingId,
+                                          "#plugin-install",
+                                        ),
+                                      )
+                                    }
                                   >
-                                    {t("installed.viewDetails")}
-                                  </ButtonLink>
-                                  {published ? (
-                                    <ButtonLink
-                                      href={detailHref(
-                                        plugin.listingId,
-                                        "#plugin-install",
-                                      )}
-                                      variant="ghost"
-                                      size="sm"
-                                      className="justify-start"
-                                    >
-                                      {t("switchVersion")}
-                                    </ButtonLink>
-                                  ) : null}
-                                  <form
-                                    action={async () => {
-                                      await run("remove", [plugin.installId]);
-                                    }}
-                                  >
-                                    <ConfirmSubmitButton
-                                      triggerLabel={
-                                        <>
-                                          <Trash2 className="size-3.5" />
-                                          {common("remove")}
-                                        </>
-                                      }
-                                      triggerAriaLabel={`${common("remove")}: ${plugin.name}`}
-                                      confirmLabel={common("confirm")}
-                                      cancelLabel={common("cancel")}
-                                      prompt={t("installed.removeOnePrompt", {
-                                        name: plugin.name,
-                                        agents: plugin.agents,
-                                      })}
-                                      pendingLabel={t("working")}
-                                      disabled={pending}
-                                      promptClassName="break-words text-xs text-muted-foreground"
-                                      className="flex-wrap"
-                                      triggerClassName="w-full justify-start"
-                                      triggerVariant="ghost"
-                                      triggerSize="sm"
-                                    />
-                                  </form>
-                                </div>
-                              </PopoverContent>
-                            </Popover>
+                                    {t("switchVersion")}
+                                  </DropdownMenuItem>
+                                ) : null}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  tone="destructive"
+                                  disabled={pending}
+                                  onSelect={() => setRemoveTarget(plugin)}
+                                >
+                                  <Trash2 className="size-3.5" aria-hidden />
+                                  {common("remove")}
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </div>,
                         ]
                       : []),
@@ -786,6 +771,29 @@ export function InstalledPluginsTable({
           </div>
         </fieldset>
       )}
+      <ConfirmActionDialog
+        open={removeTarget !== null}
+        title={common("remove")}
+        description={
+          removeTarget
+            ? t("installed.removeOnePrompt", {
+                name: removeTarget.name,
+                agents: removeTarget.agents,
+              })
+            : ""
+        }
+        confirmLabel={common("confirm")}
+        cancelLabel={common("cancel")}
+        destructive
+        busy={pending}
+        onClose={() => setRemoveTarget(null)}
+        onConfirm={async () => {
+          if (!removeTarget) return;
+          const id = removeTarget.installId;
+          setRemoveTarget(null);
+          await run("remove", [id]);
+        }}
+      />
     </>
   );
 }

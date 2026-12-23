@@ -1,9 +1,9 @@
 "use client";
 
-import Image from "next/image";
-import { useEffect, useState } from "react";
-import QRCode from "qrcode";
+import { useEffect, useMemo, useState } from "react";
 import { QrCode } from "lucide-react";
+import { encode } from "uqr";
+import { AnimatedQrCode } from "@/components/motion/qr-code";
 
 export function QrPairingDisplay({
   payload,
@@ -16,56 +16,46 @@ export function QrPairingDisplay({
   emptyLabel: string;
   errorLabel: string;
 }) {
-  const [result, setResult] = useState<{
-    payload: string;
-    svg: string;
-    error: string | null;
-  }>({
-    payload: "",
-    svg: "",
-    error: null,
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    const next = payload?.trim() ?? "";
-    if (!next) return;
-    QRCode.toString(next, {
-      type: "svg",
-      margin: 1,
-      width: 184,
-      color: {
-        dark: "#18181b",
-        light: "#ffffff",
-      },
-    })
-      .then((svg) => {
-        if (!cancelled) setResult({ payload: next, svg, error: null });
-      })
-      .catch(() => {
-        if (!cancelled)
-          setResult({ payload: next, svg: "", error: errorLabel });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [errorLabel, payload]);
-
   const current = payload?.trim() ?? "";
-  const svg = current && result.payload === current ? result.svg : "";
-  const error = current && result.payload === current ? result.error : null;
+
+  const valid = useMemo(() => {
+    if (!current) return false;
+    try {
+      encode(current, { ecc: "M", border: 0 });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [current]);
+
+  const [revealedPayload, setRevealedPayload] = useState("");
+  useEffect(() => {
+    if (!valid || !current) {
+      setRevealedPayload("");
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      setRevealedPayload(current);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [current, valid]);
+
+  const error = current && !valid ? errorLabel : null;
 
   return (
     <div className="flex min-h-56 items-center justify-center rounded-xl border border-border bg-card p-3">
-      {svg ? (
+      {current && valid ? (
         <div className="space-y-2 text-center">
-          <Image
-            unoptimized
-            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
-            alt={label}
-            width={184}
-            height={184}
-            className="size-[184px]"
+          <AnimatedQrCode
+            key={current}
+            value={current}
+            shown={revealedPayload === current}
+            variant="swarm"
+            size={184}
+            ink="#18181b"
+            paper="#ffffff"
+            labels={{ label }}
+            className="mx-auto rounded-xl"
           />
           <div className="text-[11px] font-medium text-muted-foreground">
             {label}

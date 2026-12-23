@@ -1,5 +1,4 @@
 "use client";
-// asharca.github.io/ui/components/motion/number
 
 import { animate, useInView, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";

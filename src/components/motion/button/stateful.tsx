@@ -1,5 +1,4 @@
 "use client";
-// asharca.github.io/ui/components/motion/button
 
 import { Check, Loader2, X } from "lucide-react";
 import {
@@ -89,6 +88,11 @@ function TextSlot({ value, children }: { value: string; children: ReactNode }) {
   const reduce = useReducedMotion();
   const measureRef = useRef<HTMLSpanElement>(null);
   const [width, setWidth] = useState<number>();
+  const [slot, setSlot] = useState({ value, gen: 0 });
+  if (slot.value !== value) {
+    // A monotonic key prevents mid-exit reuse when a label flips away and back quickly.
+    setSlot({ value, gen: slot.gen + 1 });
+  }
   const label = typeof children === "string" ? children : null;
   const cascade = label !== null && !reduce;
 
@@ -97,9 +101,22 @@ function TextSlot({ value, children }: { value: string; children: ReactNode }) {
   // inline-block letters and clip the final glyph during the width animation.
   useLayoutEffect(() => {
     const nextWidth = measureRef.current?.offsetWidth;
-    if (!nextWidth) return;
+    if (nextWidth === undefined) return;
     setWidth((current) => (current === nextWidth ? current : nextWidth));
   });
+
+  useLayoutEffect(() => {
+    const element = measureRef.current;
+    if (!element) return;
+    const measure = () => {
+      const nextWidth = element.offsetWidth;
+      setWidth((current) => (current === nextWidth ? current : nextWidth));
+    };
+    // Responsive labels and loaded fonts can resize without a React render.
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <motion.span
@@ -135,7 +152,7 @@ function TextSlot({ value, children }: { value: string; children: ReactNode }) {
           <span className="sr-only">{label}</span>
           <AnimatePresence initial={false}>
             <motion.span
-              key={`cascade-${value}`}
+              key={`cascade-${slot.gen}-${slot.value}`}
               aria-hidden
               initial="initial"
               animate="animate"
@@ -159,7 +176,7 @@ function TextSlot({ value, children }: { value: string; children: ReactNode }) {
       ) : (
         <AnimatePresence initial={false}>
           <motion.span
-            key={`text-${value}`}
+            key={`text-${slot.gen}-${slot.value}`}
             initial={
               reduce ? { opacity: 0 } : { opacity: 0, y: 14, filter: ROLL_BLUR }
             }

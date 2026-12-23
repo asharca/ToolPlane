@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   ArrowRightLeft,
@@ -14,7 +15,13 @@ import {
   UserPlus,
   Search,
 } from "lucide-react";
-import { Button, ButtonLink } from "@/components/motion/button";
+import { Button } from "@/components/motion/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/motion/dropdown-menu";
 import {
   Popover,
   PopoverContent,
@@ -26,7 +33,7 @@ import {
   CenterMorphModalTrigger,
 } from "@/components/motion/center-morph-modal";
 import { FormSelect } from "@/components/ui/FormSelect";
-import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
+import { ConfirmActionDialog } from "@/components/dashboard/ConversationUxPrimitives";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import {
   DashboardFilterInput,
@@ -40,7 +47,6 @@ import {
   removeWorkspaceMemberAction,
   revokeWorkspaceInvitationAction,
   setWorkspaceMemberRoleAction,
-  type WorkspaceActionState,
 } from "@/lib/workspace/management-actions";
 import { InviteMemberDialogContent } from "./InviteMemberDialog";
 
@@ -287,37 +293,13 @@ function MemberRow({
           </span>
         )}
       </div>
-      <RowMenu label={t("actionsFor", { name: member.name })}>
-        {removable ? (
-          <ConfirmAction
-            action={removeWorkspaceMemberAction}
-            fields={{ memberId: member.userId }}
-            slug={slug}
-            icon={<UserMinus className="size-3.5" aria-hidden />}
-            label={t("remove")}
-            prompt={t("removePrompt", { name: member.name })}
-            success={t("removed", { name: member.name })}
-          />
-        ) : leavable ? (
-          <ConfirmAction
-            action={leaveWorkspaceAction}
-            slug={slug}
-            icon={<LogOut className="size-3.5" aria-hidden />}
-            label={t("leave")}
-            prompt={t("leavePrompt")}
-          />
-        ) : transferable ? (
-          <ButtonLink
-            href={`/app/${encodeURIComponent(slug)}/settings#danger-zone`}
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start"
-          >
-            <ArrowRightLeft className="size-3.5" aria-hidden />
-            {t("transferOwnership")}
-          </ButtonLink>
-        ) : null}
-      </RowMenu>
+      <MemberRowMenu
+        slug={slug}
+        member={member}
+        removable={removable}
+        leavable={leavable}
+        transferable={transferable}
+      />
     </li>
   );
 }
@@ -354,132 +336,203 @@ function InvitationRow({
             : t("expiresOn", { date: invitation.expires })}
         </p>
       </div>
-      <RowMenu label={t("actionsFor", { name: invitation.email })}>
-        {(close) => (
-          <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full justify-start"
-              onClick={() => {
-                close();
-                onReinvite();
-              }}
-            >
-              <Send className="size-3.5" aria-hidden />
-              {t("reinvite")}
-            </Button>
-            <ConfirmAction
-              action={revokeWorkspaceInvitationAction}
-              fields={{ invitationId: invitation.id }}
-              slug={slug}
-              icon={<Trash2 className="size-3.5" aria-hidden />}
-              label={t("revoke")}
-              prompt={t("revokePrompt", { email: invitation.email })}
-              success={t("revoked", { email: invitation.email })}
-            />
-          </>
-        )}
-      </RowMenu>
+      <InvitationRowMenu
+        slug={slug}
+        invitation={invitation}
+        onReinvite={onReinvite}
+      />
     </li>
   );
 }
 
-function RowMenu({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode | ((close: () => void) => ReactNode);
-}) {
-  const [open, setOpen] = useState(false);
-  const content =
-    typeof children === "function" ? children(() => setOpen(false)) : children;
-  // Keep the column aligned for rows without actions.
-  if (!content) return <span aria-hidden className="size-8 shrink-0" />;
-  return (
-    <Popover align="end" open={open} onOpenChange={setOpen}>
-      <PopoverTrigger>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={label}
-          className="size-8 shrink-0"
-        >
-          <MoreHorizontal className="size-4" aria-hidden />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-64 max-w-[calc(100vw-2rem)] space-y-1 p-2">
-        {content}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function ConfirmAction({
-  action,
+function MemberRowMenu({
   slug,
-  fields = {},
-  icon,
-  label,
-  prompt,
-  success,
+  member,
+  removable,
+  leavable,
+  transferable,
 }: {
-  action: (
-    state: WorkspaceActionState,
-    form: FormData,
-  ) => Promise<WorkspaceActionState>;
   slug: string;
-  fields?: Record<string, string>;
-  icon: ReactNode;
-  label: string;
-  prompt: string;
-  success?: string;
+  member: WorkspaceMemberItem;
+  removable: boolean;
+  leavable: boolean;
+  transferable: boolean;
 }) {
+  const router = useRouter();
+  const t = useTranslations("console.members");
   const common = useTranslations("common");
   const workspaces = useTranslations("console.workspaces");
+  const [confirmKind, setConfirmKind] = useState<"remove" | "leave" | null>(
+    null,
+  );
+  const [busy, setBusy] = useState(false);
+
+  if (!removable && !leavable && !transferable) {
+    return <span aria-hidden className="size-8 shrink-0" />;
+  }
+
+  async function runConfirm() {
+    if (!confirmKind || busy) return;
+    setBusy(true);
+    const form = new FormData();
+    form.set("workspace", slug);
+    if (confirmKind === "remove") form.set("memberId", member.userId);
+    try {
+      const result =
+        confirmKind === "remove"
+          ? await removeWorkspaceMemberAction({}, form)
+          : await leaveWorkspaceAction({}, form);
+      if (result?.error) notify(result.error, { severity: "error" });
+      else if (confirmKind === "remove") {
+        notify(t("removed", { name: member.name }));
+      }
+      setConfirmKind(null);
+    } catch (error) {
+      if (isRedirect(error)) throw error;
+      notify(workspaces("errors.failed"), { severity: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <form
-      action={async (form) => {
-        try {
-          // Leaving redirects on success and never returns a state.
-          const result = await action({}, form);
-          if (result?.error) notify(result.error, { severity: "error" });
-          else if (success) notify(success);
-        } catch (error) {
-          if (isRedirect(error)) throw error;
-          notify(workspaces("errors.failed"), { severity: "error" });
-        }
-      }}
-    >
-      <input type="hidden" name="workspace" value={slug} />
-      {Object.entries(fields).map(([name, value]) => (
-        <input key={name} type="hidden" name={name} value={value} />
-      ))}
-      <ConfirmSubmitButton
-        triggerLabel={
-          <>
-            {icon}
-            {label}
-          </>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("actionsFor", { name: member.name })}
+            className="size-8 shrink-0"
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          {removable ? (
+            <DropdownMenuItem
+              tone="destructive"
+              onSelect={() => setConfirmKind("remove")}
+            >
+              <UserMinus className="size-3.5" aria-hidden />
+              {t("remove")}
+            </DropdownMenuItem>
+          ) : leavable ? (
+            <DropdownMenuItem
+              tone="destructive"
+              onSelect={() => setConfirmKind("leave")}
+            >
+              <LogOut className="size-3.5" aria-hidden />
+              {t("leave")}
+            </DropdownMenuItem>
+          ) : transferable ? (
+            <DropdownMenuItem
+              onSelect={() =>
+                router.push(
+                  `/app/${encodeURIComponent(slug)}/settings#danger-zone`,
+                )
+              }
+            >
+              <ArrowRightLeft className="size-3.5" aria-hidden />
+              {t("transferOwnership")}
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmActionDialog
+        open={confirmKind !== null}
+        title={confirmKind === "leave" ? t("leave") : t("remove")}
+        description={
+          confirmKind === "leave"
+            ? t("leavePrompt")
+            : t("removePrompt", { name: member.name })
         }
         confirmLabel={common("confirm")}
         cancelLabel={common("cancel")}
-        prompt={prompt}
-        pendingLabel={`${label}…`}
-        promptClassName="w-full break-words text-xs text-muted-foreground"
-        className="flex-wrap"
-        triggerClassName="w-full justify-start text-destructive hover:text-destructive"
-        triggerVariant="ghost"
-        triggerSize="sm"
-        confirmVariant="primary"
-        confirmSize="sm"
-        cancelVariant="ghost"
-        cancelSize="sm"
+        destructive
+        busy={busy}
+        onClose={() => setConfirmKind(null)}
+        onConfirm={runConfirm}
       />
-    </form>
+    </>
+  );
+}
+
+function InvitationRowMenu({
+  slug,
+  invitation,
+  onReinvite,
+}: {
+  slug: string;
+  invitation: WorkspaceInvitationItem;
+  onReinvite: () => void;
+}) {
+  const t = useTranslations("console.members");
+  const common = useTranslations("common");
+  const workspaces = useTranslations("console.workspaces");
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function runRevoke() {
+    if (busy) return;
+    setBusy(true);
+    const form = new FormData();
+    form.set("workspace", slug);
+    form.set("invitationId", invitation.id);
+    try {
+      const result = await revokeWorkspaceInvitationAction({}, form);
+      if (result?.error) notify(result.error, { severity: "error" });
+      else notify(t("revoked", { email: invitation.email }));
+      setConfirmRevoke(false);
+    } catch (error) {
+      if (isRedirect(error)) throw error;
+      notify(workspaces("errors.failed"), { severity: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("actionsFor", { name: invitation.email })}
+            className="size-8 shrink-0"
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={onReinvite}>
+            <Send className="size-3.5" aria-hidden />
+            {t("reinvite")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            tone="destructive"
+            onSelect={() => setConfirmRevoke(true)}
+          >
+            <Trash2 className="size-3.5" aria-hidden />
+            {t("revoke")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmActionDialog
+        open={confirmRevoke}
+        title={t("revoke")}
+        description={t("revokePrompt", { email: invitation.email })}
+        confirmLabel={common("confirm")}
+        cancelLabel={common("cancel")}
+        destructive
+        busy={busy}
+        onClose={() => setConfirmRevoke(false)}
+        onConfirm={runRevoke}
+      />
+    </>
   );
 }
 

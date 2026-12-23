@@ -1,4 +1,3 @@
-// asharca.github.io/ui/components/motion/button
 export type {
   ButtonLinkProps,
   ButtonProps,

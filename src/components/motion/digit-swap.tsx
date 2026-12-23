@@ -1,5 +1,4 @@
 "use client";
-// asharca.github.io/ui/components/motion/number
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { EASE_OUT } from "@/lib/ease";

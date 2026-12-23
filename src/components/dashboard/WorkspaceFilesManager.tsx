@@ -92,12 +92,11 @@ const DELETE_BATCH = 100;
 // syntax highlighting; larger files stay download-only.
 const PREVIEW_MAX_BYTES = { text: 2 * 1024 * 1024, other: 50 * 1024 * 1024 };
 // Column widths in px. Name and source share what the measured area leaves;
-// the table's filler column absorbs the scrollbar allowance.
+// Table overlay scrollbars sit above rows without reserving a fixed gutter.
 const CHECKBOX_COLUMN = 48;
 const SIZE_COLUMN = 96;
 const DATE_COLUMN = 176;
 const ACTIONS_COLUMN = 152;
-const SCROLLBAR_ALLOWANCE = 16;
 const COMPACT_BELOW = 680;
 
 const rowId = (file: { kind: FileKind; id: string }) =>
@@ -345,7 +344,6 @@ export function WorkspaceFilesManager({
   const flexibleWidth = Math.max(
     160,
     areaWidth -
-      SCROLLBAR_ALLOWANCE -
       ACTIONS_COLUMN -
       (selectable ? CHECKBOX_COLUMN : 0) -
       (compact ? 0 : SIZE_COLUMN + DATE_COLUMN),

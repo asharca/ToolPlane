@@ -1,4 +1,5 @@
 "use client";
+// asharca.github.io/ui/components/motion/center-morph-modal
 
 import { X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -19,6 +20,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { EASE_OUT } from "@/lib/ease";
+import { type Layer, openLayer, ownsEscape } from "@/lib/layers";
 import { PresenceGate } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
 
@@ -154,8 +156,14 @@ export interface CenterMorphModalContentProps {
   closeButtonLabel?: string;
   /** Accessible name of the backdrop dismiss control. */
   dismissLabel?: string;
-  /** Runs after the native exit finishes; defer navigation or parent removal here. */
+  /** Called after the exit animation finishes. */
   onExitComplete?: () => void;
+  /** Focus the panel itself or its first control when opening. Defaults to the first control. */
+  initialFocus?: "first-control" | "panel";
+  /** Surface and unfolding-clip corner radius in px. Defaults to 30. */
+  radius?: number;
+  /** Paint the panel's drop shadow. Defaults to true. */
+  shadow?: boolean;
   className?: string;
   backdropClassName?: string;
 }
@@ -163,15 +171,11 @@ export interface CenterMorphModalContentProps {
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
-  'input:not([disabled]):not([type="hidden"])',
+  "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
-
-// A zero-area endpoint avoids flashing a visible center tile on mount/unmount.
-const CENTER_FOLDED_CLIP = "inset(50% 50% 50% 50% round 30px)";
-const CENTER_OPEN_CLIP = "inset(0% 0% 0% 0% round 30px)";
 
 // Complex clip-path strings can snap when a spring resolves its final distance.
 // Keep the radius constant so the whole duration reads as surface unfolding,
@@ -202,6 +206,9 @@ export function CenterMorphModalContent({
   closeButtonLabel,
   dismissLabel,
   onExitComplete,
+  initialFocus = "first-control",
+  radius = 30,
+  shadow = true,
   className,
   backdropClassName,
 }: CenterMorphModalContentProps) {
@@ -215,36 +222,44 @@ export function CenterMorphModalContent({
     context.open,
   );
   const panelRef = useRef<HTMLDivElement>(null);
-  const exitCompleted = useRef(false);
-  useEffect(() => {
-    if (context.open) exitCompleted.current = false;
-  }, [context.open]);
+  // A zero-area endpoint avoids flashing a visible center tile on mount/unmount.
+  const [foldedClip, openClip] = useMemo(
+    () =>
+      [
+        `inset(50% 50% 50% 50% round ${radius}px)`,
+        `inset(0% 0% 0% 0% round ${radius}px)`,
+      ] as const,
+    [radius],
+  );
 
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
     if (!backgroundScrollLocked) return;
-    const previousBodyOverflow = document.body.style.overflow;
-    const previousHtmlOverflow = document.documentElement.style.overflow;
+
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
     return () => {
-      document.body.style.overflow = previousBodyOverflow;
-      document.documentElement.style.overflow = previousHtmlOverflow;
+      document.body.style.overflow = previousOverflow;
     };
   }, [backgroundScrollLocked]);
 
   useEffect(() => {
     if (!mounted || !context.open) return;
+
     setBackgroundScrollLocked(true);
     const previousActive =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
     const focusFrame = requestAnimationFrame(() => {
-      const [firstFocusable] = getFocusableElements(panelRef.current);
-      (firstFocusable ?? panelRef.current)?.focus({ preventScroll: true });
+      const target =
+        initialFocus === "panel"
+          ? panelRef.current
+          : (getFocusableElements(panelRef.current)[0] ?? panelRef.current);
+      target?.focus({ preventScroll: true });
     });
+
     return () => {
       cancelAnimationFrame(focusFrame);
       // Controlled modals have no trigger, so fall back to where focus was.
@@ -253,10 +268,18 @@ export function CenterMorphModalContent({
         (previousActive?.isConnected ? previousActive : null);
       target?.focus({ preventScroll: true });
     };
-  }, [mounted, context.open, context.triggerId]);
+  }, [mounted, context.open, context.triggerId, initialFocus]);
 
   useEffect(() => {
     if (!context.open) return;
+
+    const layer: Layer = {
+      contains: (target) => Boolean(panelRef.current?.contains(target)),
+      traps: true,
+      escape: dismissible,
+    };
+    const closeLayer = openLayer(layer);
+
     const onKeyDown = (event: KeyboardEvent) => {
       // Only the topmost dialog reacts, so Escape closes one layer at a time.
       const dialogs = document.querySelectorAll(
@@ -265,11 +288,13 @@ export function CenterMorphModalContent({
       const topmost = dialogs[dialogs.length - 1];
       if (topmost && panelRef.current && topmost !== panelRef.current) return;
       if (event.key === "Escape" && dismissible) {
+        if (!ownsEscape(layer, event)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         context.setOpen(false);
         return;
       }
+
       if (event.key !== "Tab") return;
       const focusable = getFocusableElements(panelRef.current);
       if (focusable.length === 0) {
@@ -277,28 +302,50 @@ export function CenterMorphModalContent({
         panelRef.current?.focus();
         return;
       }
+
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (
+        event.shiftKey &&
+        (document.activeElement === first ||
+          document.activeElement === panelRef.current)
+      ) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last ||
+          document.activeElement === panelRef.current)
+      ) {
         event.preventDefault();
         first.focus();
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      closeLayer();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [context.open, context.setOpen, dismissible]);
 
   if (!mounted) return null;
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence
+      onExitComplete={() => {
+        if (!context.open) {
+          setBackgroundScrollLocked(false);
+          onExitComplete?.();
+        }
+      }}
+    >
       {context.open ? (
         <PresenceGate>
           {({ isPresent, gate }) => (
             <>
+              {/* Animate CSS variables to avoid Motion 11's WAAPI cancellation
+                  exposing the pre-exit inline styles for one frame in Chrome. */}
               <motion.button
                 type="button"
                 aria-label={resolvedDismissLabel}
@@ -325,12 +372,14 @@ export function CenterMorphModalContent({
                   tests/fixed-overlay-edge-sampling.test.tsx. */}
               <div
                 inert={!isPresent}
-                className="pointer-events-none fixed inset-4 z-(--z-modal) flex items-center justify-center"
+                className="pointer-events-none fixed inset-4 z-(--z-modal) flex items-center justify-center overflow-y-auto"
               >
-                {/* Outer overlay never scrolls: the panel is bounded by
-                  `max-h-full` inside `inset-4` so only internal modal panes
-                  scroll when content overflows. */}
-                <div className="flex h-full max-h-full w-full items-center justify-center drop-shadow-2xl">
+                <div
+                  className={cn(
+                    "flex w-full flex-col items-center py-8",
+                    shadow && "drop-shadow-2xl",
+                  )}
+                >
                   <motion.div
                     ref={panelRef}
                     id={context.contentId}
@@ -341,46 +390,35 @@ export function CenterMorphModalContent({
                     tabIndex={-1}
                     initial={
                       reduce
-                        ? {
-                            "--modal-opacity": 0,
-                            "--modal-clip": CENTER_OPEN_CLIP,
-                          }
-                        : {
-                            "--modal-opacity": 1,
-                            "--modal-clip": CENTER_FOLDED_CLIP,
-                          }
+                        ? { "--modal-opacity": 0, "--modal-clip": openClip }
+                        : { "--modal-opacity": 1, "--modal-clip": foldedClip }
                     }
                     animate={{
                       "--modal-opacity": 1,
-                      "--modal-clip": CENTER_OPEN_CLIP,
+                      "--modal-clip": openClip,
                     }}
                     exit={
                       reduce
                         ? {
                             "--modal-opacity": 0,
-                            "--modal-clip": CENTER_OPEN_CLIP,
+                            "--modal-clip": openClip,
                           }
                         : {
                             "--modal-opacity": 1,
-                            "--modal-clip": CENTER_FOLDED_CLIP,
+                            "--modal-clip": foldedClip,
                           }
                     }
                     {...gate}
-                    onAnimationComplete={() => {
-                      if (isPresent || exitCompleted.current) return;
-                      exitCompleted.current = true;
-                      setBackgroundScrollLocked(false);
-                      onExitComplete?.();
-                    }}
                     transition={
                       reduce
                         ? { duration: 0.14, ease: EASE_OUT }
                         : CENTER_UNFOLD_TRANSITION
                     }
                     className={cn(
-                      "pointer-events-auto relative flex max-h-full w-full max-w-[26rem] origin-center flex-col overflow-hidden rounded-[30px] border border-border bg-popover [opacity:var(--modal-opacity)] [clip-path:var(--modal-clip)]",
+                      "pointer-events-auto relative w-full max-w-[26rem] origin-center overflow-hidden rounded-[30px] border border-border bg-popover [opacity:var(--modal-opacity)] [clip-path:var(--modal-clip)]",
                       className,
                     )}
+                    style={{ ...gate.style, borderRadius: radius }}
                   >
                     {children}
 
@@ -405,7 +443,7 @@ export function CenterMorphModalContent({
                           duration: reduce ? 0.12 : 0.2,
                           ease: EASE_OUT,
                         }}
-                        className="absolute right-4 top-4 z-20 inline-flex h-8 w-8 items-center justify-center rounded-lg bg-foreground/[0.05] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [opacity:var(--modal-opacity)]"
+                        className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full bg-foreground/[0.05] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [opacity:var(--modal-opacity)]"
                       >
                         <X className="h-4 w-4" aria-hidden="true" />
                       </motion.button>

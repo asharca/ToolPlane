@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
-import { Bell } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ButtonLink } from "@/components/motion/button/base";
+import { NotificationBell as MotionNotificationBell } from "@/components/motion/notification-bell";
 import { Tooltip } from "@/components/motion/tooltip";
 import { getUnreadNotificationCountAction } from "@/lib/notifications/actions";
+import { cn } from "@/lib/utils";
 
 export function NotificationBell({
   compact = false,
@@ -17,6 +17,7 @@ export function NotificationBell({
 }) {
   const t = useTranslations("console.notifications");
   const pathname = usePathname() ?? "";
+  const router = useRouter();
   const [count, setCount] = useState<number | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const statusId = useId();
@@ -72,47 +73,35 @@ export function NotificationBell({
   const tooltipLabel = unavailable
     ? `${label} — ${t("countUnavailable")}`
     : label;
+
   const trigger = (
-    <ButtonLink
-      href={href}
-      variant="ghost"
+    <MotionNotificationBell
+      count={count ?? 0}
+      max={99}
+      labels={{
+        notifications: t("title"),
+        unread: t.raw("bellUnread") as string,
+      }}
       aria-label={label}
       aria-current={isActive ? "page" : undefined}
       aria-describedby={unavailable ? statusId : undefined}
       title={compact ? undefined : tooltipLabel}
-      className={`relative h-9 w-full shrink-0 gap-2 rounded-lg px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      onClick={(event) => {
+        event.preventDefault();
+        router.push(href);
+      }}
+      className={cn(
+        "h-9 shrink-0 rounded-lg border-transparent text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-[18px] [&_svg]:shrink-0",
         isActive
           ? "bg-foreground/[0.08] font-medium hover:bg-foreground/[0.08]"
-          : "font-normal hover:bg-foreground/5"
-      } ${compact ? "w-9 justify-center" : "justify-start"}`}
-    >
-      <span
-        aria-hidden="true"
-        className="grid size-5 shrink-0 place-items-center"
-      >
-        <Bell className="size-[18px] shrink-0" />
-      </span>
-      {!compact && (
-        <span className="min-w-0 flex-1 truncate text-left">{t("title")}</span>
+          : "font-normal hover:bg-foreground/5",
+        compact ? "w-9 justify-center px-0" : "w-full justify-start gap-2 px-2",
       )}
-      {count !== null &&
-        count > 0 &&
-        (compact ? (
-          <span
-            aria-hidden="true"
-            className="absolute right-0.5 top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] font-semibold leading-4 text-primary-foreground tabular-nums"
-          >
-            {count > 99 ? "99+" : count}
-          </span>
-        ) : (
-          <span
-            aria-hidden="true"
-            className="ml-auto inline-flex rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums"
-          >
-            {count > 99 ? "99+" : count}
-          </span>
-        ))}
-    </ButtonLink>
+    >
+      {!compact ? (
+        <span className="min-w-0 flex-1 truncate text-left">{t("title")}</span>
+      ) : null}
+    </MotionNotificationBell>
   );
 
   return (
@@ -121,7 +110,6 @@ export function NotificationBell({
         content={tooltipLabel}
         open={compact ? undefined : false}
         side="right"
-        wrapperClassName={compact ? "flex" : "flex w-full"}
       >
         {trigger}
       </Tooltip>

@@ -1,5 +1,5 @@
 "use client";
-// asharca.github.io/ui/components/blocks/workspace-shell
+// asharca.github.io/ui/components/motion/animated-sidebar
 
 import { motion, useReducedMotion } from "motion/react";
 import { PanelLeft, X } from "lucide-react";
@@ -20,8 +20,9 @@ import {
   AnimatedSidebarTrigger,
   useAnimatedSidebar,
 } from "@/components/motion/animated-sidebar";
-import { Tooltip } from "@/components/motion/tooltip";
-import { SPRING_LAYOUT } from "@/lib/ease";
+import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
+import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
+import { useOnOpen } from "@/lib/hooks/use-on-open";
 import { cn } from "@/lib/utils";
 
 export interface WorkspaceSidebarItem {
@@ -31,8 +32,8 @@ export interface WorkspaceSidebarItem {
   badge?: ReactNode;
   href?: string;
   disabled?: boolean;
-  /** Exactly one nested level, label-only. Parents toggle their children instead of navigating. */
-  children?: Omit<WorkspaceSidebarItem, "children" | "icon">[];
+  /** Exactly one nested level. Parents toggle their children instead of navigating. */
+  children?: Omit<WorkspaceSidebarItem, "children">[];
 }
 export interface WorkspaceSidebarGroup {
   id: string;
@@ -50,6 +51,8 @@ export interface WorkspaceSidebarProps {
   activeId?: string;
   onSelect?: (id: string) => void;
   title?: string;
+  /** Brand mark rendered in the header instead of the plain title text. */
+  logo?: ReactNode;
   labels?: WorkspaceSidebarLabels;
   footer?: ReactNode;
   className?: string;
@@ -88,7 +91,10 @@ function WorkspaceNavigationItem({
         icon={item.icon}
         badge={item.badge}
         disabled={item.disabled}
-        className="min-h-9 gap-2 overflow-visible rounded-lg px-2 text-sm font-normal text-foreground hover:bg-foreground/5 [&>span:first-child:not([aria-hidden])]:rounded-lg [&_svg:not(.lucide-chevron-right)]:size-[18px] [&>span.absolute]:bg-foreground/[0.08]"
+        className={cn(
+          "min-h-9 gap-2 overflow-visible rounded-lg px-2 text-xs [&>span:first-child:not([aria-hidden])]:rounded-lg [&>span[aria-hidden=true]]:size-5 [&_svg]:size-[18px] [&>span.absolute]:bg-[var(--workspace-surface,var(--background))]",
+          activeChild && !compact && "bg-foreground/5 text-foreground",
+        )}
       >
         {item.label}
       </AnimatedSidebarMenuButton>
@@ -97,22 +103,24 @@ function WorkspaceNavigationItem({
           inert={compact || !expanded || item.disabled}
           aria-hidden={compact || !expanded || item.disabled}
         >
-          {/* Tree line sits under the parent icon; child labels align with the parent label. */}
           <AnimatedSidebarMenuSub
             open={expanded}
-            className="mt-0.5 ml-[17px] gap-0.5 border-foreground/10 pl-2.5"
+            className="ml-4 gap-1 border-foreground/10 pl-3"
           >
             {children.map((child) => (
               <AnimatedSidebarMenuSubItem key={child.id}>
                 <AnimatedSidebarMenuSubButton
                   href={child.href}
+                  icon={child.icon}
                   disabled={item.disabled || child.disabled}
                   isActive={activeId === child.id}
                   onSelect={() => onSelect?.(child.id)}
                   className={cn(
-                    "min-h-8 text-[13px]",
+                    "min-h-9 [&_svg]:size-3.5",
+                    !child.icon &&
+                      "[&>span[aria-hidden=true]:first-child]:hidden",
                     activeId === child.id &&
-                      "bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08]",
+                      "bg-[var(--workspace-surface,var(--background))] font-medium hover:bg-[var(--workspace-surface,var(--background))]",
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2">
@@ -141,6 +149,7 @@ export function WorkspaceSidebar({
   activeId,
   onSelect,
   title = "Workspace",
+  logo,
   labels,
   footer,
   className,
@@ -148,11 +157,16 @@ export function WorkspaceSidebar({
   const { open, isMobile } = useAnimatedSidebar();
   const reduced = useReducedMotion() ?? false;
   const compact = !open && !isMobile;
-  const toggleRef = useRef<HTMLButtonElement>(null);
   const navLabel = labels?.navigation ?? `${title} navigation`;
   const closeLabel = labels?.closeNavigation ?? "Close navigation";
   const expandLabel = labels?.expandSidebar ?? "Expand sidebar";
   const collapseLabel = labels?.collapseSidebar ?? "Collapse sidebar";
+  const canHover = useHoverCapable();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  useOnOpen(compact, () => setHovered(false));
+  const showToggle = !compact || !logo || (canHover && hovered) || focused;
+  const toggleRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (compact && document.activeElement instanceof HTMLElement) {
       const panel = toggleRef.current?.closest('[data-slot="sidebar"]');
@@ -171,7 +185,13 @@ export function WorkspaceSidebar({
       }
     }
   }, [compact]);
-  const transition = reduced ? { duration: 0 } : SPRING_LAYOUT;
+  // Opacity must not inherit spring velocity when hover reverses mid-flight.
+  const transition = reduced
+    ? { duration: 0 }
+    : {
+        ...SPRING_LAYOUT,
+        opacity: { type: "tween" as const, duration: 0.14, ease: EASE_OUT },
+      };
   return (
     <AnimatedSidebar
       ariaLabel={navLabel}
@@ -182,24 +202,49 @@ export function WorkspaceSidebar({
       <AnimatedSidebarHeader className="px-3.5 pt-2 pb-0">
         <motion.div
           initial={false}
-          animate={{ height: compact ? 36 : 52 }}
+          animate={{ height: compact ? 36 : 64 }}
           transition={transition}
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+          onFocusCapture={(event) =>
+            setFocused(event.target.matches(":focus-visible"))
+          }
+          onBlurCapture={() => setFocused(false)}
           className="relative flex w-full flex-row items-center"
         >
           {isMobile ? (
             <>
-              <span className="min-w-0 flex-1 truncate px-2 text-base font-semibold">
-                {title}
+              <span className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold">
+                {logo && (
+                  <span className="grid size-7 shrink-0 place-items-center">
+                    {logo}
+                  </span>
+                )}
+                <span className="truncate">{title}</span>
               </span>
               <AnimatedSidebarClose
                 aria-label={closeLabel}
                 className="size-9 shrink-0"
               >
-                <X aria-hidden="true" className="size-4" />
+                <X className="size-4" />
               </AnimatedSidebarClose>
             </>
           ) : (
             <>
+              {logo && (
+                <motion.span
+                  initial={false}
+                  animate={{
+                    y: compact && showToggle && !reduced ? 20 : 0,
+                    opacity: compact && showToggle ? 0 : 1,
+                  }}
+                  transition={transition}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 grid size-9 place-items-center"
+                >
+                  <span className="grid size-7 place-items-center">{logo}</span>
+                </motion.span>
+              )}
               {/* The reveal edge and trigger share the sidebar's actual width.
                 No measured-width spring chasing the sidebar's own spring. */}
               <div
@@ -208,35 +253,38 @@ export function WorkspaceSidebar({
               >
                 <motion.span
                   initial={false}
-                  animate={{
-                    x: compact && !reduced ? -8 : 0,
-                    opacity: compact ? 0 : 1,
-                  }}
+                  animate={{ x: compact && !reduced ? -8 : 0 }}
                   transition={transition}
-                  className="flex h-full items-center whitespace-nowrap px-2 text-base font-semibold"
+                  className={cn(
+                    "flex h-full items-center whitespace-nowrap text-xs font-semibold",
+                    logo ? "pl-11" : "pl-2",
+                  )}
                 >
                   {title}
                 </motion.span>
               </div>
-              <Tooltip
-                content={compact ? expandLabel : collapseLabel}
-                open={compact ? undefined : false}
-                side="right"
-                wrapperClassName="absolute right-0 z-10"
+              <AnimatedSidebarTrigger
+                ref={toggleRef}
+                aria-label={compact ? expandLabel : collapseLabel}
+                className="absolute right-0 z-10 size-9 overflow-hidden rounded-lg focus-visible:ring-inset"
               >
-                <AnimatedSidebarTrigger
-                  ref={toggleRef}
-                  aria-label={compact ? expandLabel : collapseLabel}
-                  className="grid size-9 place-items-center rounded-lg text-muted-foreground hover:text-foreground focus-visible:ring-inset"
+                <motion.span
+                  initial={false}
+                  animate={{
+                    x: showToggle || reduced ? 0 : 36,
+                    opacity: showToggle ? 1 : 0,
+                  }}
+                  transition={transition}
+                  className="grid size-9 shrink-0 place-items-center"
                 >
                   <PanelLeft className="size-[18px]" />
-                </AnimatedSidebarTrigger>
-              </Tooltip>
+                </motion.span>
+              </AnimatedSidebarTrigger>
             </>
           )}
         </motion.div>
       </AnimatedSidebarHeader>
-      <AnimatedSidebarContent className="gap-0.5 px-3.5 py-2 [scrollbar-width:none]">
+      <AnimatedSidebarContent className="gap-1 px-3.5 py-3 [scrollbar-width:none]">
         {groups.map((group) => (
           <AnimatedSidebarGroup
             key={group.id}
@@ -244,7 +292,7 @@ export function WorkspaceSidebar({
             aria-label={group.title}
             className="px-0 py-0"
           >
-            <AnimatedSidebarMenu className="gap-0.5">
+            <AnimatedSidebarMenu className="gap-1">
               {group.items.map((item) => (
                 <WorkspaceNavigationItem
                   key={item.id}

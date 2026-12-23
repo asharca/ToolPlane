@@ -49,12 +49,7 @@ export function FeedbackCaptureTrigger({
   }`;
 
   return (
-    <Tooltip
-      content={label}
-      open={compact ? undefined : false}
-      side="right"
-      wrapperClassName="flex w-full"
-    >
+    <Tooltip content={label} open={compact ? undefined : false} side="right">
       {active ? (
         <Link
           href={href}

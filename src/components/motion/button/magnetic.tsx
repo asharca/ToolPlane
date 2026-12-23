@@ -1,5 +1,4 @@
 "use client";
-// asharca.github.io/ui/components/motion/button
 
 import { forwardRef } from "react";
 import { Magnetic } from "../magnetic";

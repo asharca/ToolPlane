@@ -1,9 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Check, Copy, Eye, EyeOff, KeyRound, Trash2 } from "lucide-react";
-import { ActionSwapButton } from "@/components/motion/action-swap";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import {
   Alert,
   AlertContent,
@@ -12,12 +11,12 @@ import {
   AlertTitle,
 } from "@/components/motion/alert";
 import { Button } from "@/components/motion/button";
+import { DeleteButton } from "@/components/motion/delete-button";
 import { DigitSwap } from "@/components/motion/digit-swap";
 import { Input } from "@/components/motion/input";
 import { createTokenAction, revokeTokenAction } from "@/lib/auth/actions";
 import type { TokenState } from "@/lib/auth/actions";
-import { copyText } from "./CopyButton";
-import { ConfirmSubmitButton } from "./ConfirmSubmitButton";
+import { CopyButton } from "./CopyButton";
 import { DashboardEmptyState, DashboardPanel } from "./DashboardUI";
 import { SubmitButton } from "./SubmitButton";
 import { DialogField } from "./dialog";
@@ -53,21 +52,6 @@ function NewTokenReveal({ token }: { token: string }) {
   const t = useTranslations("console.tokens");
   const commonT = useTranslations("console.common");
   const [revealed, setRevealed] = useState(true);
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  async function handleCopy() {
-    if (!(await copyText(token))) return;
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setCopied(false), 1500);
-  }
 
   return (
     <Alert variant="success" className="border border-border">
@@ -105,28 +89,7 @@ function NewTokenReveal({ token }: { token: string }) {
               <Eye className="size-4" aria-hidden="true" />
             )}
           </Button>
-          <ActionSwapButton
-            type="button"
-            variant="secondary"
-            size="sm"
-            animation="blur"
-            cycle={false}
-            value={copied ? "copied" : "copy"}
-            onClick={() => void handleCopy()}
-            className="shrink-0"
-            items={[
-              {
-                id: "copy",
-                label: t("copy"),
-                icon: <Copy className="size-3.5" aria-hidden="true" />,
-              },
-              {
-                id: "copied",
-                label: t("copied"),
-                icon: <Check className="size-3.5" aria-hidden="true" />,
-              },
-            ]}
-          />
+          <CopyButton text={token} label={t("copy")} className="shrink-0" />
         </div>
       </AlertContent>
     </Alert>
@@ -141,19 +104,21 @@ export function TokenManager({
   workspaceSlug?: string;
 }) {
   const t = useTranslations("console.tokens");
-  const commonT = useTranslations("console.common");
+  const common = useTranslations("common");
   const [state, formAction] = useActionState<TokenState, FormData>(
     createTokenAction,
     {},
   );
   const [tokenName, setTokenName] = useState("");
-  const [savedName, setSavedName] = useState("");
   const [createdToken, setCreatedToken] = useState(state.token);
+  const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   if (createdToken !== state.token) {
-    // A newly created token commits the typed name as the clean baseline.
     setCreatedToken(state.token);
-    if (state.token) setSavedName(tokenName);
+    setDismissedToken(null);
+    if (state.token) setTokenName("");
   }
+  const activeNewToken =
+    state.token && state.token !== dismissedToken ? state.token : null;
 
   return (
     <DashboardPanel
@@ -163,8 +128,8 @@ export function TokenManager({
       )}
     >
       <div className="space-y-4">
-        {state.token ? (
-          <NewTokenReveal key={state.token} token={state.token} />
+        {activeNewToken ? (
+          <NewTokenReveal key={activeNewToken} token={activeNewToken} />
         ) : null}
 
         <form action={formAction} className="flex flex-wrap items-end gap-2">
@@ -172,7 +137,7 @@ export function TokenManager({
           <DialogField
             label={t("tokenName")}
             htmlFor="token-name"
-            dirty={tokenName !== savedName}
+            dirty={tokenName !== ""}
             className="min-w-0 flex-1 sm:max-w-sm"
           >
             <Input
@@ -223,22 +188,25 @@ export function TokenManager({
                     </p>
                   </div>
                 </div>
-                <form action={revokeTokenAction}>
-                  <input type="hidden" name="id" value={token.id} />
-                  <input type="hidden" name="workspace" value={workspaceSlug} />
-                  <ConfirmSubmitButton
-                    triggerLabel={
-                      <>
-                        <Trash2 className="h-3.5 w-3.5" /> {t("revoke")}
-                      </>
+                <DeleteButton
+                  labels={{
+                    delete: `${t("revoke")}: ${token.name || t("untitledToken")}`,
+                    cancel: common("cancel"),
+                    confirm: common("confirm"),
+                    deleting: common("loading"),
+                    deleted: t("revoke"),
+                  }}
+                  onDelete={async () => {
+                    const formData = new FormData();
+                    formData.set("id", token.id);
+                    formData.set("workspace", workspaceSlug);
+                    await revokeTokenAction(formData);
+                    if (state.token?.startsWith(token.prefix)) {
+                      setDismissedToken(state.token);
                     }
-                    confirmLabel={t("revoke")}
-                    cancelLabel={commonT("close")}
-                    prompt={`${t("revoke")}?`}
-                    triggerSize="sm"
-                    confirmClassName="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                  />
-                </form>
+                  }}
+                  className="shrink-0"
+                />
               </li>
             ))}
           </ul>

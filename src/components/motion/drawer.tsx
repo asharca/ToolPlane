@@ -3,8 +3,14 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTranslations } from "next-intl";
-import { useEffect, type KeyboardEventHandler, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  type KeyboardEventHandler,
+  type ReactNode,
+} from "react";
 import { EASE_OUT, SPRING_PANEL } from "@/lib/ease";
+import { useFocusTrap } from "@/lib/hooks/use-focus-trap";
 import { PresenceGate } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
 
@@ -20,7 +26,7 @@ export interface DrawerProps {
   ariaLabel?: string;
   /** Localized accessible label for the backdrop close action. */
   closeLabel?: string;
-  /** Close when the backdrop is clicked. Default true. */
+  /** Close when the backdrop is clicked or Escape is pressed. Default true. */
   dismissable?: boolean;
   /** Domain keyboard handling on the actual dialog boundary. */
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
@@ -41,36 +47,33 @@ export function Drawer({
   const common = useTranslations("common");
   const resolvedCloseLabel = closeLabel ?? common("close");
   const reduce = useReducedMotion();
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // Focus moves into the panel on open, Tab stays inside it, and focus returns
+  // to the opener on close.
+  useFocusTrap(open, panelRef, {
+    onEscape: dismissable
+      ? () => {
+          // Defer to a dialog opened on top of the drawer.
+          const dialogs = document.querySelectorAll(
+            '[role="dialog"][aria-modal="true"]',
+          );
+          const topmost = dialogs[dialogs.length - 1];
+          if (topmost && panelRef.current && topmost !== panelRef.current)
+            return;
+          onOpenChange(false);
+        }
+      : undefined,
+  });
 
   useEffect(() => {
     if (!open) return;
-    const previousActive =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // Defer to a dialog opened on top of the drawer.
-      const dialogs = document.querySelectorAll(
-        '[role="dialog"][aria-modal="true"]',
-      );
-      const topmost = dialogs[dialogs.length - 1];
-      if (topmost && !topmost.closest("[data-drawer-panel]")) return;
-      onOpenChange(false);
-    };
-    window.addEventListener("keydown", onKey);
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      if (previousActive?.isConnected)
-        previousActive.focus({ preventScroll: true });
+      document.body.style.overflow = prevOverflow;
     };
-  }, [open, onOpenChange]);
+  }, [open]);
 
   const offscreen = side === "right" ? "100%" : "-100%";
 
@@ -87,7 +90,9 @@ export function Drawer({
             <motion.button
               type="button"
               aria-label={resolvedCloseLabel}
-              tabIndex={dismissable ? 0 : -1}
+              // Outside the panel, so the focus trap never lands on it; it is
+              // a pointer target only.
+              tabIndex={-1}
               onClick={() => dismissable && onOpenChange(false)}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -105,10 +110,11 @@ export function Drawer({
       {open ? (
         <PresenceGate key="panel">
           {({ gate }) => (
-            <motion.aside
+            <motion.div
+              ref={panelRef}
+              tabIndex={-1}
               role="dialog"
               aria-modal="true"
-              data-drawer-panel=""
               aria-label={ariaLabel}
               onKeyDown={onKeyDown}
               initial={reduce ? { opacity: 0 } : { x: offscreen }}
@@ -119,7 +125,7 @@ export function Drawer({
               }
               {...gate}
               className={cn(
-                "fixed inset-y-0 z-(--z-drawer) flex w-80 max-w-[85vw] flex-col bg-popover shadow-2xl",
+                "fixed inset-y-0 z-(--z-drawer) flex w-80 max-w-[85vw] flex-col bg-popover shadow-2xl outline-none",
                 side === "right"
                   ? "right-0 border-l border-border"
                   : "left-0 border-r border-border",
@@ -127,7 +133,7 @@ export function Drawer({
               )}
             >
               {children}
-            </motion.aside>
+            </motion.div>
           )}
         </PresenceGate>
       ) : null}

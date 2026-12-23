@@ -424,7 +424,6 @@ export function SystemUpdateButton({
           content={triggerLabel}
           open={compact ? undefined : false}
           side="right"
-          wrapperClassName="flex w-full"
         >
           <MorphPopoverTrigger>
             <Button

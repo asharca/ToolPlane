@@ -1,8 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useMemo, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { ArrowUpRight } from "lucide-react";
+import {
+  BarChart,
+  BarChartLegend,
+  BarChartPlot,
+  BarChartTooltip,
+  type BarChartSeries,
+} from "@/components/charts/bar-chart";
 import { useUserTimeZone } from "@/components/timezone/UserTimeZoneContext";
 import { formatAdminUsd } from "@/lib/admin/format";
 import { formatInTimeZone } from "@/lib/timezone";
@@ -50,32 +58,17 @@ function formatRangeLabel(
   timeZone: string,
   locale: string,
 ): string {
-  const opts: Intl.DateTimeFormatOptions =
-    spanHours <= 24
-      ? {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        }
-      : {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        };
+  const opts: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  };
   const endOpts: Intl.DateTimeFormatOptions =
     spanHours <= 24
       ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
-      : {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        };
+      : opts;
   return `${formatInTimeZone(startIso, timeZone, opts, locale)} – ${formatInTimeZone(endIso, timeZone, endOpts, locale)}`;
 }
 
@@ -93,23 +86,82 @@ export function AdminHistogram({
   const t = useTranslations("admin");
   const locale = useLocale();
   const { timeZone } = useUserTimeZone();
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
-
-  if (buckets.length === 0) return null;
+  const [activeId, setActiveId] = useState<string | null>(null);
 
   const first = buckets[0];
   const last = buckets[buckets.length - 1];
-  const spanHours = Math.max(
-    1,
-    (Date.parse(last.end) - Date.parse(first.start)) / 3_600_000,
-  );
-  const maxValue = buckets.reduce(
-    (max, item) => (item.value > max ? item.value : max),
-    0,
-  );
+  const spanHours =
+    first && last
+      ? Math.max(
+          1,
+          (Date.parse(last.end) - Date.parse(first.start)) / 3_600_000,
+        )
+      : 1;
+
+  const { categories, byCategory, series, maxValue } = useMemo(() => {
+    const seen = new Map<string, number>();
+    const cats: string[] = [];
+    const lookup = new Map<string, HistogramBucketItem>();
+    for (const bucket of buckets) {
+      const base = formatAxisLabel(bucket.start, spanHours, timeZone, locale);
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      const key = count === 0 ? base : `${base} (${count + 1})`;
+      cats.push(key);
+      lookup.set(key, bucket);
+    }
+
+    const peak = buckets.reduce(
+      (max, item) => (item.value > max ? item.value : max),
+      0,
+    );
+
+    const chartSeries: BarChartSeries[] =
+      mode === "events"
+        ? [
+            {
+              id: "normal",
+              name: t("analyticsLegendNormal"),
+              color: "var(--primary)",
+              values: buckets.map((bucket) =>
+                Math.max(0, bucket.value - (bucket.errorValue ?? 0)),
+              ),
+            },
+            {
+              id: "errors",
+              name: t("analyticsLegendErrors"),
+              color: "var(--destructive)",
+              values: buckets.map((bucket) =>
+                Math.min(bucket.value, bucket.errorValue ?? 0),
+              ),
+            },
+          ]
+        : [
+            {
+              id: "cost",
+              name: t("analyticsLegendCost"),
+              color: "var(--primary)",
+              values: buckets.map((bucket) => bucket.value),
+            },
+          ];
+
+    return {
+      categories: cats,
+      byCategory: lookup,
+      series: chartSeries,
+      maxValue: peak,
+    };
+  }, [buckets, locale, mode, spanHours, t, timeZone]);
+
+  if (buckets.length === 0) return null;
+
   const hasData = maxValue > 0;
-  const active = activeIndex !== null ? buckets[activeIndex] : null;
-  const midIndex = Math.floor(buckets.length / 2);
+  const active = activeId ? (byCategory.get(activeId) ?? null) : null;
+  const chartHeight = heightClass.includes("36")
+    ? 176
+    : heightClass.includes("32")
+      ? 160
+      : 148;
 
   return (
     <section className="min-w-0 space-y-2" aria-label={ariaLabel}>
@@ -159,36 +211,19 @@ export function AdminHistogram({
                 ) : null}
               </>
             )}
+            {active.href ? (
+              <Link
+                href={active.href}
+                className="inline-flex items-center gap-0.5 text-primary hover:underline"
+              >
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            ) : null}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-            {mode === "events" ? (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="size-2 rounded-xs bg-foreground/30"
-                    aria-hidden="true"
-                  />
-                  {t("analyticsLegendNormal")}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="size-2 rounded-xs bg-destructive"
-                    aria-hidden="true"
-                  />
-                  {t("analyticsLegendErrors")}
-                </span>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="size-2 rounded-xs bg-foreground/65"
-                  aria-hidden="true"
-                />
-                {t("analyticsLegendCost")}
-              </span>
-            )}
-          </div>
+          <span className="text-muted-foreground">
+            {hasData ? "" : t("analyticsNoData")}
+          </span>
         )}
         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
           {hasData
@@ -201,125 +236,25 @@ export function AdminHistogram({
         </span>
       </div>
 
-      <div
-        className={`relative flex ${heightClass} items-end gap-[2px] border-b border-border pt-2`}
+      <BarChart
+        series={series}
+        categories={categories}
+        layout={mode === "events" ? "stacked" : "grouped"}
+        activeId={activeId}
+        onActiveChange={setActiveId}
+        formatValue={(val) =>
+          mode === "cost" ? formatAdminUsd(val) : val.toLocaleString(locale)
+        }
+        formatTick={(val) =>
+          mode === "cost" ? formatAdminUsd(val) : val.toLocaleString(locale)
+        }
+        label={ariaLabel}
+        className="space-y-2"
       >
-        {buckets.map((bucket, idx) => {
-          const totalPct =
-            maxValue > 0 ? Math.max(0, (bucket.value / maxValue) * 100) : 0;
-          const errorVal = Math.min(bucket.value, bucket.errorValue ?? 0);
-          const errorPct =
-            bucket.value > 0 ? (errorVal / bucket.value) * 100 : 0;
-          const isSelected = activeIndex === idx;
-          const barTitle = `${formatRangeLabel(
-            bucket.start,
-            bucket.end,
-            spanHours,
-            timeZone,
-            locale,
-          )}: ${mode === "cost" ? formatAdminUsd(bucket.value) : bucket.value.toLocaleString(locale)}`;
-
-          const barInner = (
-            <div className="relative flex h-full w-full items-end">
-              {bucket.value > 0 ? (
-                <div
-                  className={`flex w-full flex-col justify-end overflow-hidden rounded-t-[2px] transition-opacity ${
-                    isSelected ? "opacity-100" : "opacity-85 hover:opacity-100"
-                  }`}
-                  style={{
-                    height: `${Math.max(4, totalPct)}%`,
-                  }}
-                >
-                  {mode === "events" ? (
-                    <>
-                      <div
-                        className="w-full bg-foreground/25 dark:bg-foreground/30"
-                        style={{ height: `${Math.max(0, 100 - errorPct)}%` }}
-                      />
-                      {errorVal > 0 ? (
-                        <div
-                          className="w-full bg-destructive"
-                          style={{
-                            height: `${Math.max(errorPct, 14)}%`,
-                            minHeight: "3px",
-                          }}
-                        />
-                      ) : null}
-                    </>
-                  ) : (
-                    <div
-                      className={`h-full w-full ${
-                        bucket.failedTurns && bucket.failedTurns > 0
-                          ? "bg-amber-500/80 dark:bg-amber-400/75"
-                          : "bg-foreground/60 dark:bg-foreground/70"
-                      }`}
-                    />
-                  )}
-                </div>
-              ) : (
-                <div className="h-px w-full bg-border/60" />
-              )}
-            </div>
-          );
-
-          if (bucket.href) {
-            return (
-              <Link
-                key={bucket.start}
-                href={bucket.href}
-                title={barTitle}
-                aria-label={barTitle}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onMouseLeave={() =>
-                  setActiveIndex((cur) => (cur === idx ? null : cur))
-                }
-                onFocus={() => setActiveIndex(idx)}
-                onBlur={() => setActiveIndex(null)}
-                className={`group flex h-full min-w-0 flex-1 items-end rounded-t-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
-                  isSelected ? "bg-muted/60" : "hover:bg-muted/40"
-                }`}
-              >
-                {barInner}
-              </Link>
-            );
-          }
-
-          return (
-            <button
-              key={bucket.start}
-              type="button"
-              title={barTitle}
-              aria-label={barTitle}
-              onMouseEnter={() => setActiveIndex(idx)}
-              onMouseLeave={() =>
-                setActiveIndex((cur) => (cur === idx ? null : cur))
-              }
-              onFocus={() => setActiveIndex(idx)}
-              onBlur={() => setActiveIndex(null)}
-              className={`group flex h-full min-w-0 flex-1 items-end rounded-t-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
-                isSelected ? "bg-muted/60" : "hover:bg-muted/40"
-              }`}
-            >
-              {barInner}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground tabular-nums">
-        <span>{formatAxisLabel(first.start, spanHours, timeZone, locale)}</span>
-        {buckets[midIndex] ? (
-          <span className="hidden sm:inline">
-            {formatAxisLabel(
-              buckets[midIndex].start,
-              spanHours,
-              timeZone,
-              locale,
-            )}
-          </span>
-        ) : null}
-        <span>{formatAxisLabel(last.end, spanHours, timeZone, locale)}</span>
-      </div>
+        <BarChartPlot height={chartHeight} />
+        <BarChartTooltip />
+        {series.length > 1 ? <BarChartLegend /> : null}
+      </BarChart>
     </section>
   );
 }

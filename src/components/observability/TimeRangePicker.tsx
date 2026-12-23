@@ -3,10 +3,17 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { TimeFilter } from "@/lib/observability/views/types";
+import { DateTimePicker } from "@/components/motion/date-time-picker";
 import { FormSelect } from "@/components/ui/FormSelect";
 
-const fieldClass =
-  "h-9 rounded-md border border-input bg-background px-3 text-sm";
+function localDateTimeValue(value?: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
+}
 
 export function TimeRangePicker({
   filter,
@@ -26,16 +33,8 @@ export function TimeRangePicker({
     setRange(filter.range ?? "24h");
   }, [filter.range]);
   useEffect(() => {
-    function localInput(value?: string) {
-      if (!value) return "";
-      const date = new Date(value);
-      if (!Number.isFinite(date.getTime())) return "";
-      return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-        .toISOString()
-        .slice(0, 16);
-    }
-    setSince(localInput(filter.since));
-    setUntil(localInput(filter.until));
+    setSince(localDateTimeValue(filter.since));
+    setUntil(localDateTimeValue(filter.until));
   }, [filter.since, filter.until]);
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -64,28 +63,36 @@ export function TimeRangePicker({
       </div>
       {range === "custom" && (
         <>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            {t("since")}
-            <input
-              type="datetime-local"
-              required
+          <div
+            className={
+              compact ? "min-w-0" : "grid gap-1 text-xs text-muted-foreground"
+            }
+          >
+            {!compact && <span>{t("since")}</span>}
+            <DateTimePicker
+              label={t("since")}
               value={since}
-              max={until || undefined}
-              onChange={(event) => setSince(event.target.value)}
-              className={fieldClass}
+              onValueChange={(next) => {
+                setSince(next);
+                if (until && next > until) setUntil(next);
+              }}
             />
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            {t("until")}
-            <input
-              type="datetime-local"
-              required
+          </div>
+          <div
+            className={
+              compact ? "min-w-0" : "grid gap-1 text-xs text-muted-foreground"
+            }
+          >
+            {!compact && <span>{t("until")}</span>}
+            <DateTimePicker
+              label={t("until")}
               value={until}
-              min={since || undefined}
-              onChange={(event) => setUntil(event.target.value)}
-              className={fieldClass}
+              onValueChange={(next) => {
+                setUntil(next);
+                if (since && next < since) setSince(next);
+              }}
             />
-          </label>
+          </div>
           <input
             type="hidden"
             name="since"
