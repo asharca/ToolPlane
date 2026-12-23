@@ -592,13 +592,21 @@ export async function runPiSdk(
       const server = mcpServers.find(
         (item) => item.deploymentId === event.deploymentId,
       );
-      if (server)
-        mcpUnavailable = {
-          server,
-          reason: /^[A-Z][A-Z0-9_]{0,63}$/.test(String(event.reason))
-            ? String(event.reason)
-            : "MCP_UNREACHABLE",
-        };
+      if (server) {
+        const reason = /^[A-Z][A-Z0-9_]{0,63}$/.test(String(event.reason))
+          ? String(event.reason)
+          : "MCP_UNREACHABLE";
+        mcpUnavailable = { server, reason };
+        // The failure shown to the user cannot name the server; the log does.
+        void recordEvent({
+          domain: "agent",
+          eventName: "agent.tool_server.unavailable",
+          outcome: "error",
+          agentId: options.agentId,
+          deploymentId: server.deploymentId,
+          errorCode: reason,
+        });
+      }
       return;
     }
     if (event.type === "model_selected") {
