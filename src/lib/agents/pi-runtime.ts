@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  assertRuntimeOwner,
+  assertLocalRuntimeDaemon,
   runtimeAbortSignal,
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
@@ -46,7 +46,7 @@ const piRuntimeGlobal = globalThis as typeof globalThis & {
 };
 
 function guard() {
-  assertRuntimeOwner(true);
+  assertLocalRuntimeDaemon(true);
   runtimeAbortSignal()?.throwIfAborted();
 }
 function signal() {

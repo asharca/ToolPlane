@@ -163,6 +163,18 @@ function agentSecretObfuscation(formData: FormData): boolean | undefined {
   return value.data === "true";
 }
 
+function agentToolDiscoveryMode(
+  formData: FormData,
+): "eager" | "deferred" | undefined {
+  if (!formData.has("toolDiscoveryMode")) return undefined;
+  const value = z
+    .enum(["eager", "deferred"])
+    .safeParse(formData.get("toolDiscoveryMode"));
+  if (!value.success)
+    throw new AgentConfigurationError("Invalid tool discovery mode.");
+  return value.data;
+}
+
 /** Absent: unchanged; "": system default; otherwise whole seconds within bounds. */
 function agentTaskTimeoutSeconds(
   formData: FormData,
@@ -321,6 +333,7 @@ export async function createAgentAction(
               JSON.parse(String(formData.get("toolApproval"))),
             )
           : undefined,
+        toolDiscoveryMode: agentToolDiscoveryMode(formData),
         secretObfuscation: agentSecretObfuscation(formData),
         taskTimeoutSeconds: agentTaskTimeoutSeconds(formData),
         advisor: agentAdvisor(formData),
@@ -608,6 +621,7 @@ export async function updateAgentAction(
               JSON.parse(String(formData.get("toolApproval"))),
             )
           : undefined,
+        toolDiscoveryMode: agentToolDiscoveryMode(formData),
         secretObfuscation: agentSecretObfuscation(formData),
         taskTimeoutSeconds: agentTaskTimeoutSeconds(formData),
         mcpToolTimeoutSeconds,

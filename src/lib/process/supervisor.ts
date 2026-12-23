@@ -8,12 +8,14 @@ import { runMcpDeploymentOperation } from "@/lib/workspace/mcp-operation";
 import { remoteMcpConnectionIdentity } from "@/lib/remote-mcp/classification";
 import { resolveMcpConnectionSpawnSpec } from "./mcp-credentials";
 import {
-  assertRuntimeOwner,
+  assertLocalRuntimeDaemon,
+  assertRuntimeOwnerAsync,
   runtimeCanOperate,
   trackRuntimeOperation,
   runtimeAbortSignal,
   markRuntimeUncertain,
 } from "@/lib/runtime/ownership-state";
+import { isWebOnlyRole } from "@/lib/runtime/role";
 import { removeDeploymentConfigVolume } from "./deployment-config-volume";
 import {
   deploymentContainerName,
@@ -357,6 +359,16 @@ export async function getDeploymentContainerLogs(
   const containerName =
     options.containerName || deploymentContainerName(deploymentId);
   const limit = Math.min(1000, Math.max(1, Math.floor(options.limit ?? 500)));
+  if (isWebOnlyRole()) {
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    const remote = await daemonRpc.supervisorLogs(deploymentId, limit);
+    return {
+      containerName,
+      text: remote.text,
+      source: remote.text ? "captured" : "none",
+      error: null,
+    };
+  }
   const docker = await readDockerLogs(containerName, limit);
   if (docker.code === 0) {
     return { containerName, text: docker.text, source: "docker", error: null };
@@ -393,8 +405,8 @@ export function ensureSandboxNetwork(): Promise<void> {
       }, 30_000);
       const launch = (args: string[], done: (code: number | null) => void) => {
         try {
-          // Recheck ownership before the mutation, not just before async inspect.
-          assertRuntimeOwner();
+          // Recheck local daemon ownership before the mutation, not just before async inspect.
+          assertLocalRuntimeDaemon();
           child = spawn("docker", args, {
             stdio: "ignore",
             ...(runtimeAbortSignal() ? { signal: runtimeAbortSignal() } : {}),
@@ -430,6 +442,63 @@ export function ensureSandboxNetwork(): Promise<void> {
       });
     }).then(removeStaleSessionMcpCaptures),
   );
+}
+
+export async function liveStatusAsync(
+  deploymentId: string,
+): Promise<string | null> {
+  if (isWebOnlyRole()) {
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    const res = await daemonRpc.supervisorStatus(deploymentId);
+    return res.status;
+  }
+  return liveStatus(deploymentId);
+}
+
+export async function effectiveStatusAsync(
+  deploymentId: string,
+  dbStatus: string,
+): Promise<string> {
+  if (isWebOnlyRole()) {
+    const live = await liveStatusAsync(deploymentId);
+    if (live) return live;
+    return ACTIVE_STATES.has(dbStatus) ? "stopped" : dbStatus;
+  }
+  return effectiveStatus(deploymentId, dbStatus);
+}
+
+export async function effectiveStatusesAsync(
+  deployments: ReadonlyArray<{ id: string; status: string }>,
+): Promise<Map<string, string>> {
+  if (isWebOnlyRole()) {
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    const record = await daemonRpc.supervisorEffectiveStatuses(
+      deployments.map((d) => ({ id: d.id, status: d.status })),
+    );
+    return new Map(Object.entries(record));
+  }
+  return effectiveStatuses(deployments);
+}
+
+export async function getDeploymentRuntimeSnapshotAsync(
+  deploymentId: string,
+): Promise<DeploymentRuntimeSnapshot | null> {
+  if (isWebOnlyRole()) {
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    return daemonRpc.supervisorSnapshot(deploymentId);
+  }
+  return getDeploymentRuntimeSnapshot(deploymentId);
+}
+
+export async function getDeploymentRuntimeLogChunkAsync(
+  deploymentId: string,
+  options: { generation?: string; cursor?: number; limit?: number } = {},
+): Promise<DeploymentRuntimeLogChunk> {
+  if (isWebOnlyRole()) {
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    return daemonRpc.supervisorLogChunk(deploymentId, options);
+  }
+  return getDeploymentRuntimeLogChunk(deploymentId, options);
 }
 
 export function liveStatus(deploymentId: string): string | null {
@@ -644,7 +713,7 @@ async function launchOwnedProcess(
   )
     return { ready: null };
   // Admission can await the workspace lookup, so recheck the lease before launch.
-  assertRuntimeOwner();
+  assertLocalRuntimeDaemon();
   if (spec.kind === "remote" && spec.requiresOAuth) {
     if (!spec.oauth || !spec.headers.authorization)
       throw new Error("MCP_CREDENTIAL_REQUIRED");
@@ -655,7 +724,7 @@ async function launchOwnedProcess(
         existing.remoteConnectionIdentity !== remoteMcpConnectionIdentity(spec))
     ) {
       await stopProcessUnlocked(deploymentId);
-      assertRuntimeOwner();
+      assertLocalRuntimeDaemon();
     }
   }
   return launchProcess(
@@ -673,7 +742,17 @@ export async function startProcess(
   spec: SpawnSpec,
   options: StartProcessOptions = {},
 ): Promise<void> {
-  assertRuntimeOwner();
+  if (isWebOnlyRole()) {
+    await assertRuntimeOwnerAsync();
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    await daemonRpc.deploymentStart(
+      deploymentId,
+      options.workspaceId,
+      options.awaitReady,
+    );
+    return;
+  }
+  assertLocalRuntimeDaemon();
   rememberProcessSource(deploymentId, options, spec);
   const { ready } = await enqueueLifecycle(deploymentId, () => {
     rememberProcessSource(deploymentId, options, spec);
@@ -729,7 +808,13 @@ async function stopProcessUnlocked(
 }
 
 export async function stopProcess(deploymentId: string): Promise<void> {
-  assertRuntimeOwner(true);
+  if (isWebOnlyRole()) {
+    await assertRuntimeOwnerAsync(true);
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    await daemonRpc.deploymentStop(deploymentId);
+    return;
+  }
+  assertLocalRuntimeDaemon(true);
   // Enqueue our own signal immediately, without awaiting child cleanup or DB
   // persistence. Still drain every associated stop before returning to writers.
   const results = await Promise.allSettled([
@@ -744,7 +829,13 @@ export async function restartProcess(
   spec: SpawnSpec,
   options: StartProcessOptions = {},
 ): Promise<void> {
-  assertRuntimeOwner();
+  if (isWebOnlyRole()) {
+    await assertRuntimeOwnerAsync();
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    await daemonRpc.deploymentRestart(deploymentId, options.workspaceId);
+    return;
+  }
+  assertLocalRuntimeDaemon();
   const sources = Promise.allSettled(sourceStopOperations(deploymentId));
   rememberProcessSource(deploymentId, options, spec);
   const { ready } = await enqueueLifecycle(deploymentId, async () => {
@@ -772,7 +863,13 @@ export async function killProcess(
   deploymentId: string,
   options: KillProcessOptions = {},
 ): Promise<void> {
-  assertRuntimeOwner(true);
+  if (isWebOnlyRole()) {
+    await assertRuntimeOwnerAsync(true);
+    const { daemonRpc } = await import("@/lib/runtime/daemon-client");
+    await daemonRpc.deploymentKill(deploymentId, options);
+    return;
+  }
+  assertLocalRuntimeDaemon(true);
   if (options.preventRestart) tombstones().add(deploymentId);
   const results = await Promise.allSettled([
     ...sourceStopOperations(deploymentId, options),
@@ -817,7 +914,7 @@ export async function shutdownOwnedProcesses(): Promise<void> {
  * A failed stop leaves only that deployment blocked.
  */
 export async function reapOrphanedProcesses(): Promise<void> {
-  assertRuntimeOwner();
+  assertLocalRuntimeDaemon();
   const orphans = orphanedRegistries();
   if (!orphans.length) return;
   const results = await Promise.allSettled(

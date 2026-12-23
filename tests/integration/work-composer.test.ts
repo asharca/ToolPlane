@@ -25,6 +25,11 @@ const identity = vi.hoisted(() => ({ id: "" }));
 const transport = vi.hoisted(() => ({ resource: vi.fn() }));
 vi.mock("@/lib/auth/request-user", () => ({
   resolveRequestUser: async () => ({ id: identity.id }),
+  resolveRequestPrincipal: async () => ({
+    user: { id: identity.id },
+    credential: "session",
+    token: null,
+  }),
 }));
 vi.mock("@/lib/process/mcp-client", () => ({ mcpRpc: vi.fn() }));
 // Composer fixtures need real revision authority, not Docker SDK export or native preflight.

@@ -151,6 +151,7 @@ Global options:
 Setup & Discovery:
   tp login --url <url> --token <token> [--workspace <slug>]
   tp config show | set [--url ...] [--token ...] [--workspace ...] | clear
+  tp doctor                Check URL, health, readiness, auth, and workspace connectivity
   tp workspaces
   tp catalog [domain]      List all backend actions + JSON schemas
   tp call <action> [--input '<json>' | --file <path>]
@@ -158,6 +159,10 @@ Setup & Discovery:
 
 Domain shortcuts:
   tp workspace get | resources | update [--name ...] [--default-provider ...] [--default-model ...]
+  tp tokens list [--scope personal|scoped] [--include-revoked]
+            create --name <n> [--scope personal|scoped] [--deployments id1,id2] [--agents id1,id2]
+                   [--tool-mode all|readonly|allowlist] [--allowed-tools t1,t2] [--rpm <n>] [--expires-days <n>]
+            revoke <tokenId>
   tp agents list | get <id> | create --name <n> [--provider <id>] [--model <m>] [--prompt <p>] [--publish]
             update <id> [--name ...] [--provider ...] [--model ...] [--prompt ...] [--publish]
             clone <id> [--name ...] | delete <id>
@@ -533,6 +538,55 @@ async function dispatchDomain(client, domain, sub, rest, flags) {
     }
   }
 
+  if (domain === "tokens") {
+    const id = rest[0];
+    switch (sub) {
+      case "list": {
+        const res = await client.listTokens(
+          {
+            scopeKind: flagString(flags, "scope"),
+            includeRevoked: flagBoolean(flags, "include-revoked") ?? false,
+          },
+          flagString(flags, "workspace"),
+        );
+        printJson(res);
+        return;
+      }
+      case "create": {
+        const payload = buildInputWithJsonFallback(flags, {
+          name: flagString(flags, "name"),
+          scopeKind: flagString(flags, "scope"),
+          deploymentIds: flagList(flags, "deployments"),
+          agentIds: flagList(flags, "agents"),
+          toolMode: flagString(flags, "tool-mode"),
+          allowedTools: flagList(flags, "allowed-tools"),
+          rpmLimit: flagNumber(flags, "rpm"),
+          expiresInDays: flagNumber(flags, "expires-days"),
+          expiresAt: flagString(flags, "expires-at"),
+        });
+        const res = await client.createToken(
+          payload,
+          flagString(flags, "workspace"),
+        );
+        printJson(res);
+        return;
+      }
+      case "revoke": {
+        const tokenId = id || flagString(flags, "id");
+        const res = await client.revokeToken(
+          tokenId,
+          flagString(flags, "workspace"),
+        );
+        printJson(res);
+        return;
+      }
+      default:
+        throw new ToolPlaneCliError(
+          `Unknown tokens subcommand: ${sub || "(missing)"}`,
+        );
+    }
+  }
+
   if (domain === "logs") {
     switch (sub) {
       case "runs":
@@ -559,6 +613,127 @@ async function dispatchDomain(client, domain, sub, rest, flags) {
   throw new ToolPlaneCliError(
     `Unknown command: ${domain}. Run \`tp --help\` or \`tp catalog\`.`,
   );
+}
+
+async function runDoctor(client, config) {
+  const checks = [];
+  checks.push({
+    name: "config",
+    ok: Boolean(config.url),
+    url: config.url || null,
+    tokenConfigured: Boolean(config.token),
+    tokenPreview: maskToken(config.token),
+    workspace: config.workspace || null,
+    ...(config.url ? {} : { message: "Missing ToolPlane URL." }),
+  });
+
+  let healthOk = false;
+  if (config.url) {
+    try {
+      const health = await client.probePublicJson("/api/v1/health");
+      healthOk = health.ok;
+      checks.push({
+        name: "health",
+        ok: health.ok,
+        status: health.status,
+        detail: health.body,
+      });
+    } catch (error) {
+      checks.push({
+        name: "health",
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      const readiness = await client.probePublicJson("/api/v1/readiness");
+      checks.push({
+        name: "readiness",
+        ok: readiness.ok,
+        status: readiness.status,
+        detail: readiness.body,
+      });
+    } catch (error) {
+      checks.push({
+        name: "readiness",
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  let authOk = false;
+  if (config.url && config.token && healthOk) {
+    try {
+      const workspacesRes = await client.listWorkspaces();
+      const workspaces = workspacesRes?.workspaces ?? [];
+      authOk = true;
+      checks.push({
+        name: "auth",
+        ok: true,
+        workspaceCount: workspaces.length,
+        workspaces: workspaces.map((w) => ({
+          id: w.id,
+          slug: w.slug,
+          name: w.name,
+        })),
+      });
+    } catch (error) {
+      checks.push({
+        name: "auth",
+        ok: false,
+        code: error instanceof ToolPlaneCliError ? error.code : "auth_error",
+        status: error instanceof ToolPlaneCliError ? error.status : 0,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } else {
+    checks.push({
+      name: "auth",
+      ok: false,
+      skipped: true,
+      message: !config.token
+        ? "Missing TOOLPLANE_TOKEN."
+        : "Skipped because server health check failed.",
+    });
+  }
+
+  if (authOk && config.workspace) {
+    try {
+      const wsRes = await client.execute("workspace.get");
+      const ws = wsRes?.result ?? wsRes;
+      checks.push({
+        name: "workspace",
+        ok: true,
+        slug: ws?.slug ?? config.workspace,
+        workspaceName: ws?.name ?? null,
+        counts: ws?._count ?? null,
+      });
+    } catch (error) {
+      checks.push({
+        name: "workspace",
+        ok: false,
+        code:
+          error instanceof ToolPlaneCliError ? error.code : "workspace_error",
+        status: error instanceof ToolPlaneCliError ? error.status : 0,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } else if (config.workspace) {
+    checks.push({
+      name: "workspace",
+      ok: false,
+      skipped: true,
+      message: "Skipped because authentication failed.",
+    });
+  }
+
+  const ok = checks.every((c) => c.ok);
+  printJson({ ok, checks });
+  if (!ok) {
+    process.exitCode = 1;
+  }
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -617,6 +792,11 @@ export async function runCli(argv = process.argv.slice(2)) {
     workspace: flagString(flags, "workspace"),
   });
   const client = new ToolPlaneClient(resolvedConfig);
+
+  if (cmd === "doctor") {
+    await runDoctor(client, resolvedConfig);
+    return;
+  }
 
   if (cmd === "login") {
     const data = await client.listWorkspaces();

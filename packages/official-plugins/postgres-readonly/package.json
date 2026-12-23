@@ -1,0 +1,41 @@
+{
+  "name": "@toolplane-official/postgres-readonly",
+  "version": "1.0.0",
+  "displayName": "Postgres Read-Only",
+  "description": "Safe read-only SQL inspection, schema discovery, and query plan diagnostics for PostgreSQL.",
+  "keywords": [
+    "postgres",
+    "sql",
+    "readonly",
+    "official"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/postgres-readonly"
+    ]
+  },
+  "toolplane": {
+    "schemaVersion": 1,
+    "mcp": [
+      {
+        "key": "postgres",
+        "name": "PostgreSQL Read-Only MCP",
+        "tools": [
+          "list_tables",
+          "describe_table",
+          "run_readonly_query",
+          "explain_query"
+        ]
+      }
+    ],
+    "env": [
+      {
+        "name": "POSTGRES_READONLY_DSN",
+        "required": true,
+        "secret": true,
+        "kind": "string",
+        "description": "Read-only PostgreSQL connection URI."
+      }
+    ]
+  }
+}

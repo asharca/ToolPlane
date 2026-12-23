@@ -1,35 +1,5 @@
 import { z } from "zod";
-
-// Conservative save-time heuristic, not a proof of linear execution. Reject
-// repeated groups containing repetition/alternation and backreferences.
-function unsafePattern(pattern: string): boolean {
-  const groups: Array<{ repeated: boolean; alternate: boolean }> = [];
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i];
-    if (char === "\\") {
-      if (!inClass && /[1-9]/.test(pattern[i + 1] ?? "")) return true;
-      i++;
-      continue;
-    }
-    if (char === "[") inClass = true;
-    if (char === "]") inClass = false;
-    if (inClass) continue;
-    if (char === "(") groups.push({ repeated: false, alternate: false });
-    else if (char === "|") {
-      for (const group of groups) group.alternate = true;
-    } else if (char === ")") {
-      const group = groups.pop();
-      if (group && /^(?:[+*]|\{\d+(?:,\d*)?\})/.test(pattern.slice(i + 1))) {
-        if (group.repeated || group.alternate) return true;
-        for (const parent of groups) parent.repeated = true;
-      }
-    } else if (char === "*" || char === "+" || char === "{") {
-      for (const group of groups) group.repeated = true;
-    }
-  }
-  return /(?:\.\*|\.\+)[\s\S]*(?:\.\*|\.\+)/.test(pattern);
-}
+import { isSafeGovernancePattern } from "@/lib/governance/contract";
 
 export const StreamRuleSchema = z
   .object({
@@ -51,7 +21,7 @@ export const StreamRuleSchema = z
           });
           return;
         }
-        if (unsafePattern(pattern))
+        if (!isSafeGovernancePattern(pattern))
           ctx.addIssue({
             code: "custom",
             message: "STREAM_RULE_PATTERN_UNSAFE",

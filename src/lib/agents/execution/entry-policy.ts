@@ -9,6 +9,7 @@ import { workSessionWorkingDirectory } from "@/lib/work/sessions";
 import { isWorkSessionReadOnly } from "@/lib/work/state-machine";
 import type { LocalA2AGrant } from "@/lib/a2a/principal";
 import type { EntryKind } from "@/lib/agents/entry-kinds";
+import { workspaceAccessWhere } from "@/lib/workspace/scope";
 
 type Tx = Prisma.TransactionClient;
 export type EntryIdentity = {
@@ -18,6 +19,7 @@ export type EntryIdentity = {
   channelId?: string;
   channelSource?: NonNullable<LocalA2AGrant["entryPolicy"]>["channelSource"];
   externalAppId?: string;
+  scopedTokenId?: string;
 };
 const missing = () => new TaskNotFoundError();
 /** Never infer a platform user from a channel sender or workspace owner. */
@@ -142,8 +144,12 @@ export async function createEntryPolicy(
       ];
     }
   }
-  // Routing belongs to this turn, not the stable session authorization identity.
-  const { channelSource: _channelSource, ...identity } = source;
+  // Routing and per-request scoped token narrowing belong to this turn, not the stable session authorization identity.
+  const {
+    channelSource: _channelSource,
+    scopedTokenId: _scopedTokenId,
+    ...identity
+  } = source;
   return {
     ...source,
     sourceAgentId: grant.agentId,
@@ -163,6 +169,34 @@ export async function createEntryPolicy(
 export async function assertEntryPolicy(tx: Tx, grant: LocalA2AGrant) {
   const entry = grant.entryPolicy;
   if (!entry) return;
+  if (entry.scopedTokenId) {
+    const scopedToken = await tx.apiToken.findFirst({
+      where: {
+        id: entry.scopedTokenId,
+        scopeKind: "scoped",
+        workspaceId: grant.workspaceId,
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        user: { status: "active" },
+      },
+      select: { id: true, userId: true, agentIds: true },
+    });
+    if (
+      !scopedToken ||
+      (scopedToken.agentIds.length > 0 &&
+        !scopedToken.agentIds.includes(grant.agentId))
+    ) {
+      throw missing();
+    }
+    const ws = await tx.workspace.findFirst({
+      where: {
+        id: grant.workspaceId,
+        ...workspaceAccessWhere(scopedToken.userId),
+      },
+      select: { id: true },
+    });
+    if (!ws) throw missing();
+  }
   const current = await createEntryPolicy(
     tx,
     { ...grant, agentId: entry.sourceAgentId },
@@ -173,6 +207,7 @@ export async function assertEntryPolicy(tx: Tx, grant: LocalA2AGrant) {
       ...(entry.channelId ? { channelId: entry.channelId } : {}),
       ...(entry.channelSource ? { channelSource: entry.channelSource } : {}),
       ...(entry.externalAppId ? { externalAppId: entry.externalAppId } : {}),
+      ...(entry.scopedTokenId ? { scopedTokenId: entry.scopedTokenId } : {}),
     },
   );
   if (

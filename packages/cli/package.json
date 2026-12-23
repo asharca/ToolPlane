@@ -2,7 +2,28 @@
   "name": "@toolplane/cli",
   "version": "0.1.0",
   "description": "CLI and stdio MCP server for full ToolPlane workspace & agent control.",
+  "license": "MIT",
+  "keywords": [
+    "toolplane",
+    "cli",
+    "mcp",
+    "agents",
+    "ai"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/asharca/ToolPlane.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
+  "exports": {
+    ".": "./src/cli.mjs",
+    "./client": "./src/client.mjs",
+    "./mcp-server": "./src/mcp-server.mjs"
+  },
   "bin": {
     "tp": "./bin/tp.mjs"
   },

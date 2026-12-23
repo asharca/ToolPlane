@@ -75,6 +75,7 @@ import {
   type PluginSelectionResult,
 } from "../plugins/usePluginAgentFlow";
 import { apiRequest } from "@/lib/client/api";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import {
   AgentModelRoutingSettings,
   type AgentRoleModels,
@@ -175,6 +176,7 @@ type Props = {
   model: string | null;
   reasoningEffort: ReasoningLevel | null;
   toolApproval?: ToolApprovalPolicy;
+  toolDiscoveryMode?: "eager" | "deferred";
   secretObfuscation: boolean;
   advisor?: AgentRevisionConfig["advisor"] | null;
   maxSteps: number;
@@ -239,7 +241,6 @@ export function AgentSettingsForm(props: Props) {
   } = props;
   const t = useTranslations("console.agents");
   const r = useTranslations("console.agents.revisions");
-  const approvalT = useTranslations("console.toolApproval");
   const streamRules = useStreamRulesDraft(
     slug,
     agentId,
@@ -267,7 +268,7 @@ export function AgentSettingsForm(props: Props) {
   const [model, setModel] = useState(props.model ?? "");
   const [fallbackModels, setFallbackModels] = useState<FallbackModelRow[]>(() =>
     (publishedRevision?.config.fallbackModels ?? []).map((selection) => ({
-      id: crypto.randomUUID(),
+      id: safeRandomUUID(),
       selection,
     })),
   );
@@ -298,6 +299,14 @@ export function AgentSettingsForm(props: Props) {
   const [toolApproval, setToolApproval] = useState<ToolApprovalPolicy>(
     props.toolApproval ?? { mode: "off" },
   );
+  const initialToolDiscoveryMode: "eager" | "deferred" =
+    props.toolDiscoveryMode ??
+    publishedRevision?.config.toolDiscoveryMode ??
+    "eager";
+  const [toolDiscoveryMode, setToolDiscoveryMode] = useState<
+    "eager" | "deferred"
+  >(initialToolDiscoveryMode);
+  const toolDiscoveryModeDirty = toolDiscoveryMode !== initialToolDiscoveryMode;
   const [secretObfuscation, setSecretObfuscation] = useState(
     props.secretObfuscation,
   );
@@ -446,7 +455,10 @@ export function AgentSettingsForm(props: Props) {
       JSON.stringify(props.toolApproval ?? { mode: "off" }),
     secretObfuscation: secretObfuscation !== props.secretObfuscation,
     advisor: JSON.stringify(advisor) !== JSON.stringify(props.advisor ?? null),
-    mcp: !sameSet(deploymentIds, selected(deployments)) || mcpToolTimeoutDirty,
+    mcp:
+      !sameSet(deploymentIds, selected(deployments)) ||
+      mcpToolTimeoutDirty ||
+      toolDiscoveryModeDirty,
     skills: !sameSet(skillIds, selected(skills)),
     sandboxes:
       attachmentsDirty ||
@@ -528,6 +540,8 @@ export function AgentSettingsForm(props: Props) {
       JSON.stringify(appliedConfig.advisor ?? null) ||
     JSON.stringify(props.toolApproval ?? { mode: "off" }) !==
       JSON.stringify(appliedConfig.toolApproval ?? { mode: "off" }) ||
+    (props.toolDiscoveryMode ?? "eager") !==
+      (appliedConfig.toolDiscoveryMode ?? "eager") ||
     !sameSet(
       new Set(props.disabledBuiltinTools ?? []),
       new Set(appliedConfig.disabledBuiltinTools),
@@ -797,7 +811,7 @@ export function AgentSettingsForm(props: Props) {
         diff,
         fallbackRows: {
           before: (appliedConfig?.fallbackModels ?? []).map((selection) => ({
-            id: crypto.randomUUID(),
+            id: safeRandomUUID(),
             selection,
           })),
           after: fallbackModels,
@@ -912,6 +926,11 @@ export function AgentSettingsForm(props: Props) {
                 type="hidden"
                 name="toolApproval"
                 value={JSON.stringify(toolApproval)}
+              />
+              <input
+                type="hidden"
+                name="toolDiscoveryMode"
+                value={toolDiscoveryMode}
               />
               <input
                 type="hidden"
@@ -1158,29 +1177,62 @@ export function AgentSettingsForm(props: Props) {
                         />
                       )}
                       footer={
-                        <DialogField
-                          label={t("mcpToolTimeout")}
-                          description={t("mcpToolTimeoutDescription")}
-                          htmlFor={`${formId}-mcp-tool-timeout`}
-                          dirty={mcpToolTimeoutDefaultDirty}
-                          layout="row"
-                        >
-                          <Input
-                            id={`${formId}-mcp-tool-timeout`}
-                            aria-label={t("mcpToolTimeout")}
-                            name="mcpToolTimeoutSeconds"
-                            type="number"
-                            step={1}
-                            min={AGENT_MCP_TOOL_TIMEOUT_BOUNDS.min}
-                            max={AGENT_MCP_TOOL_TIMEOUT_BOUNDS.max}
-                            placeholder={String(
-                              AGENT_MCP_TOOL_TIMEOUT_BOUNDS.default,
-                            )}
-                            value={mcpToolTimeout}
-                            onChange={setMcpToolTimeout}
-                            className="w-24"
-                          />
-                        </DialogField>
+                        <div className="space-y-4">
+                          <DialogField
+                            label={t("mcpToolTimeout")}
+                            description={t("mcpToolTimeoutDescription")}
+                            htmlFor={`${formId}-mcp-tool-timeout`}
+                            dirty={mcpToolTimeoutDefaultDirty}
+                            layout="row"
+                          >
+                            <Input
+                              id={`${formId}-mcp-tool-timeout`}
+                              aria-label={t("mcpToolTimeout")}
+                              name="mcpToolTimeoutSeconds"
+                              type="number"
+                              step={1}
+                              min={AGENT_MCP_TOOL_TIMEOUT_BOUNDS.min}
+                              max={AGENT_MCP_TOOL_TIMEOUT_BOUNDS.max}
+                              placeholder={String(
+                                AGENT_MCP_TOOL_TIMEOUT_BOUNDS.default,
+                              )}
+                              value={mcpToolTimeout}
+                              onChange={setMcpToolTimeout}
+                              className="w-24"
+                            />
+                          </DialogField>
+                          <DialogField
+                            label={t("toolDiscoveryMode")}
+                            description={t("toolDiscoveryModeDescription")}
+                            htmlFor={`${formId}-tool-discovery-mode`}
+                            dirty={toolDiscoveryModeDirty}
+                            layout="row"
+                          >
+                            <FormSelect
+                              className="w-48"
+                              id={`${formId}-tool-discovery-mode`}
+                              label={t("toolDiscoveryMode")}
+                              value={toolDiscoveryMode}
+                              disabled={pending}
+                              options={[
+                                {
+                                  value: "eager",
+                                  label: t("toolDiscoveryEager"),
+                                },
+                                {
+                                  value: "deferred",
+                                  label: t("toolDiscoveryDeferred"),
+                                },
+                              ]}
+                              onValueChange={(value) => {
+                                setToolDiscoveryMode(
+                                  value === "deferred" ? "deferred" : "eager",
+                                );
+                                changed();
+                              }}
+                            />
+                          </DialogField>
+                        </div>
                       }
                     />
                   </div>
@@ -1251,9 +1303,15 @@ export function AgentSettingsForm(props: Props) {
                 <div hidden={page !== "execution"} className="space-y-8">
                   <SettingsSection
                     id="toolApproval"
-                    title={approvalT("title")}
-                    hidden={!showSection("toolApproval")}
+                    title={t("toolGovernance.title")}
+                    hidden={
+                      !showSection("toolApproval") &&
+                      !showSection("streamRules")
+                    }
                   >
+                    <p className="text-xs text-muted-foreground">
+                      {t("toolGovernance.description")}
+                    </p>
                     <ToolApprovalSettings
                       value={toolApproval}
                       disabled={pending}
@@ -1263,17 +1321,18 @@ export function AgentSettingsForm(props: Props) {
                         changed();
                       }}
                     />
-                  </SettingsSection>
-                  <SettingsSection
-                    id="streamRules"
-                    title={t("streamRules.title")}
-                    hidden={!showSection("streamRules")}
-                  >
-                    <AgentStreamRulesEditor
-                      draft={streamRules}
-                      disabled={pending}
-                      onChange={changed}
-                    />
+                    {runtimeKind === "pi-sdk" ? (
+                      <div className="space-y-4 border-t border-border pt-5">
+                        <h4 className="text-sm font-medium text-foreground">
+                          {t("streamRules.title")}
+                        </h4>
+                        <AgentStreamRulesEditor
+                          draft={streamRules}
+                          disabled={pending}
+                          onChange={changed}
+                        />
+                      </div>
+                    ) : null}
                   </SettingsSection>
                   <AgentModelRoutingSettings
                     hidden={!showSection("advanced")}

@@ -23,6 +23,7 @@ import {
 } from "./runtime-kind";
 
 import { ToolApprovalPolicySchema } from "./tool-approval-policy";
+import { GovernanceRulesSchema } from "@/lib/governance/contract";
 const reference = z.string().trim().min(1).max(240);
 const references = z.array(reference).max(1_000);
 export const OptionalBuiltinToolsSchema = references
@@ -214,6 +215,10 @@ const PiRevisionConfigSchema = z
     reasoningEffort: z.enum(REASONING_LEVELS).optional(),
     streamRules: StreamRulesSchema.optional(),
     toolApproval: ToolApprovalPolicySchema.optional(),
+    // Omitted when null/empty so historical revision JSON and checksums remain unchanged.
+    governanceRules: GovernanceRulesSchema.optional(),
+    // Omitted when "eager" so historical revision JSON and checksums remain unchanged.
+    toolDiscoveryMode: z.enum(["eager", "deferred"]).optional(),
     // No defaults: historical revision JSON and checksums remain unchanged.
     secretObfuscation: z.boolean().optional(),
     advisor: AgentAdvisorSchema.optional(),

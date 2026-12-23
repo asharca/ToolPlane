@@ -2,10 +2,9 @@ import "server-only";
 import { db } from "@/lib/db";
 import { getTransportSettings } from "@/lib/admin/transport-settings";
 import { randomUUID } from "node:crypto";
-import {
-  assertRuntimeOwner,
-  runtimeAbortSignal,
-} from "@/lib/runtime/ownership-state";
+import * as ownershipState from "@/lib/runtime/ownership-state";
+import { isWebOnlyRole } from "@/lib/runtime/role";
+import { callDaemonRpc, daemonRpc } from "@/lib/runtime/daemon-client";
 import {
   liveMcpRuntimeSnapshot,
   livePort,
@@ -23,6 +22,12 @@ import { recordEvent } from "@/lib/observability/events";
 import { getLogContext, withLogContext } from "@/lib/observability/context";
 import type { McpCallbackContext } from "./mcp-callbacks";
 import { callWithCallbacks } from "./mcp-session-client";
+import {
+  consumeMcpSseStream,
+  createCallWatchdog,
+  extractMcpProgressNotification,
+  type McpProgressParams,
+} from "./call-watchdog";
 
 export type McpTool = McpToolDefinition;
 
@@ -80,6 +85,12 @@ export type McpRpcOptions = {
    * remote connection is configured with. Requires `callbackContext`.
    */
   upstreamHeaders?: Readonly<Record<string, string>>;
+  /** Optional ceiling for progress-renewed calls; defaults to max(6 * timeoutMs, 30m). */
+  maxTimeoutMs?: number;
+  /** Explicitly request progress token/SSE streaming for long calls. */
+  streamProgress?: boolean;
+  /** Invoked when upstream emits notifications/progress frames. */
+  onProgress?: (progress: McpProgressParams) => void;
 };
 
 export type McpToolCatalogOptions = McpRpcOptions & {
@@ -227,7 +238,36 @@ async function mcpRpcAtPort(
   options: McpRpcOptions = {},
   internalToken?: string | null,
 ): Promise<Record<string, unknown> | null> {
-  assertRuntimeOwner();
+  if (isWebOnlyRole()) {
+    return callDaemonRpc<Record<string, unknown> | null>(
+      "mcp.rpcAtPort",
+      {
+        port,
+        method,
+        ...(params === undefined ? {} : { params }),
+        timeoutMs,
+        ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+        ...(options.internal !== undefined
+          ? { internal: options.internal }
+          : {}),
+        ...(options.maxRequestBytes !== undefined
+          ? { maxRequestBytes: options.maxRequestBytes }
+          : {}),
+        ...(options.maxResponseBytes !== undefined
+          ? { maxResponseBytes: options.maxResponseBytes }
+          : {}),
+        ...(options.maxTimeoutMs !== undefined
+          ? { maxTimeoutMs: options.maxTimeoutMs }
+          : {}),
+      },
+      { timeoutMs, signal: options.signal },
+    );
+  }
+  if (Object.keys(ownershipState).includes("assertLocalRuntimeDaemon")) {
+    ownershipState.assertLocalRuntimeDaemon();
+  } else {
+    ownershipState.assertRuntimeOwner();
+  }
   const actorId = await sessionActorId();
   const caller = actorId ? { actorId } : {};
   const extraSecrets = Object.values(options.extraSandboxEnv ?? {}).filter(
@@ -235,13 +275,52 @@ async function mcpRpcAtPort(
   );
   const start = performance.now();
   let httpStatus: number | undefined;
+  const hasCallerProgressToken =
+    params !== undefined &&
+    typeof params._meta === "object" &&
+    params._meta !== null &&
+    "progressToken" in params._meta;
+  const enableProgressTracking = Boolean(
+    options.onProgress || options.streamProgress,
+  );
+  const effectiveParams =
+    enableProgressTracking &&
+    method === "tools/call" &&
+    params &&
+    !hasCallerProgressToken
+      ? {
+          ...params,
+          _meta: {
+            ...(typeof params._meta === "object" && params._meta !== null
+              ? (params._meta as Record<string, unknown>)
+              : {}),
+            progressToken: `tp_${randomUUID()}`,
+          },
+        }
+      : params;
   const request = {
     jsonrpc: "2.0",
     id: Date.now(),
     method,
-    ...(params === undefined ? {} : { params }),
+    ...(effectiveParams === undefined ? {} : { params: effectiveParams }),
   };
   let response: unknown;
+  const maxTimeoutMs =
+    options.maxTimeoutMs ?? Math.max(timeoutMs * 6, 30 * 60_000);
+  const ownerSignal = ownershipState.runtimeAbortSignal();
+  const parentSignals = [
+    ...(options.signal ? [options.signal] : []),
+    ...(ownerSignal ? [ownerSignal] : []),
+  ];
+  const parentSignal = parentSignals.length
+    ? AbortSignal.any(parentSignals)
+    : undefined;
+  const watchdog = createCallWatchdog({
+    idleTimeoutMs: timeoutMs,
+    maxTimeoutMs,
+    signal: parentSignal,
+    label: method,
+  });
   try {
     const body = JSON.stringify(request);
     if (
@@ -250,13 +329,7 @@ async function mcpRpcAtPort(
     ) {
       throw new McpPayloadTooLargeError();
     }
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const ownerSignal = runtimeAbortSignal();
-    const signal = AbortSignal.any([
-      timeoutSignal,
-      ...(options.signal ? [options.signal] : []),
-      ...(ownerSignal ? [ownerSignal] : []),
-    ]);
+    const signal = watchdog.signal;
     let json: {
       result?: Record<string, unknown>;
       error?: { code?: number; message?: string };
@@ -266,12 +339,22 @@ async function mcpRpcAtPort(
         port,
         options.callbackContext,
         method,
-        params,
+        effectiveParams,
         timeoutMs,
         signal,
         options.maxResponseBytes ?? 16_777_216,
         () => new McpPayloadTooLargeError(),
         options.upstreamHeaders,
+        enableProgressTracking
+          ? {
+              resetTimeoutOnProgress: true,
+              maxTotalTimeout: maxTimeoutMs,
+              onProgress: (progress) => {
+                watchdog.progress();
+                options.onProgress?.(progress);
+              },
+            }
+          : undefined,
       );
       options.onResponseBytes?.(reply.bytes);
       json = { result: reply.result };
@@ -280,8 +363,17 @@ async function mcpRpcAtPort(
       const hasExtraEnv =
         options.extraSandboxEnv &&
         Object.keys(options.extraSandboxEnv).length > 0;
+      const wantsProgressStream = Boolean(
+        enableProgressTracking || hasCallerProgressToken,
+      );
       const headers: Record<string, string> = {
         "content-type": "application/json",
+        ...(wantsProgressStream
+          ? {
+              accept: "application/json, text/event-stream",
+              "x-toolplane-stream-progress": "true",
+            }
+          : {}),
       };
       if (hasExtraEnv && internalToken) {
         headers["x-toolplane-internal-token"] = internalToken;
@@ -298,11 +390,41 @@ async function mcpRpcAtPort(
         cache: "no-store",
       });
       httpStatus = res.status;
-      json = (await readJsonResponse(
-        res,
-        options.maxResponseBytes,
-        options.onResponseBytes,
-      )) as typeof json;
+      if (
+        res.body &&
+        res.headers.get("content-type")?.includes("text/event-stream")
+      ) {
+        let terminalJson: typeof json = null;
+        await consumeMcpSseStream(res.body, {
+          maxBytes: options.maxResponseBytes,
+          onBytes: options.onResponseBytes,
+          onTooLarge: () => new McpPayloadTooLargeError(),
+          onMessage: (msg) => {
+            const progress = extractMcpProgressNotification(msg);
+            if (progress) {
+              watchdog.progress();
+              options.onProgress?.(progress);
+              return;
+            }
+            if (
+              msg &&
+              typeof msg === "object" &&
+              !Array.isArray(msg) &&
+              !("method" in msg) &&
+              ("result" in msg || "error" in msg)
+            ) {
+              terminalJson = msg as typeof json;
+            }
+          },
+        });
+        json = terminalJson;
+      } else {
+        json = (await readJsonResponse(
+          res,
+          options.maxResponseBytes,
+          options.onResponseBytes,
+        )) as typeof json;
+      }
     }
     response = json;
     if (httpStatus >= 400 || json?.error) {
@@ -340,6 +462,8 @@ async function mcpRpcAtPort(
     });
     if (error instanceof McpPayloadTooLargeError) throw error;
     return null;
+  } finally {
+    watchdog.complete();
   }
 }
 
@@ -400,6 +524,23 @@ export async function mcpRpc(
   timeoutMs = 30000,
   options: McpRpcOptions = {},
 ): Promise<Record<string, unknown> | null> {
+  if (
+    isWebOnlyRole() &&
+    !options.callbackContext &&
+    !options.upstreamHeaders &&
+    !options.extraSandboxEnv &&
+    !options.onProgress
+  ) {
+    return callDaemonRpc<Record<string, unknown> | null>(
+      "mcp.rpc",
+      {
+        deploymentId,
+        rpcMethod: method,
+        params: params ?? {},
+      },
+      { timeoutMs, signal: options.signal },
+    );
+  }
   const oauth = await assertCurrentRemoteTransport(deploymentId, true);
   const port = oauth?.port ?? livePort(deploymentId);
   const hasExtraEnv =
@@ -471,6 +612,11 @@ export async function listMcpTools(
   deploymentId: string,
   options: McpToolCatalogOptions = {},
 ): Promise<McpTool[]> {
+  if (isWebOnlyRole()) {
+    const remoteTools = await daemonRpc.mcpListTools(deploymentId);
+    const parsed = parseMcpToolCatalogResult(remoteTools);
+    return parsed.ok ? parsed.tools : invalidToolCatalog(options);
+  }
   const oauth = await assertCurrentRemoteTransport(deploymentId);
   let tools: McpTool[] = [];
   let cursor: string | undefined;

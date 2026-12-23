@@ -3,6 +3,14 @@ import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { withRequestLogging } from "@/lib/observability/http";
 import { NextResponse } from "next/server";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import {
+  assertScopedTokenAccess,
+  extractBearerSecret,
+  logScopedTokenDenied,
+  ScopedTokenError,
+  scopedTokenErrorResponse,
+  takeScopedTokenRpm,
+} from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { proxyMcpRpcRequest } from "@/lib/process/mcp-gateway";
 
@@ -34,6 +42,7 @@ const handle = withRequestLogging(
         installCfg: true,
         mcpToolExposure: true,
         mcpAllowedTools: true,
+        governancePolicy: true,
         sandbox: {
           select: {
             id: true,
@@ -44,6 +53,43 @@ const handle = withRequestLogging(
     });
     if (!deployment) {
       return NextResponse.json({ error: "not found" }, { status: 404 });
+    }
+    const secrets = extractBearerSecret(req);
+    const scopedToken =
+      principal.credential === "scoped-token" ? principal.token : null;
+    if (scopedToken) {
+      try {
+        assertScopedTokenAccess(
+          { credential: "scoped-token", token: scopedToken },
+          { workspaceId: deployment.workspaceId, deploymentId: deployment.id },
+        );
+      } catch (error) {
+        if (error instanceof ScopedTokenError) {
+          await logScopedTokenDenied({
+            workspaceId: deployment.workspaceId,
+            deploymentId: deployment.id,
+            actorId: principal.user.id,
+            tokenId: scopedToken.id,
+            route: "/api/v1/mcp/[deploymentId]/rpc",
+            method: req.method,
+            errorCode: error.code,
+            secrets,
+          });
+          return scopedTokenErrorResponse(error);
+        }
+        throw error;
+      }
+      const rpm = await takeScopedTokenRpm(scopedToken, {
+        route: "/api/v1/mcp/[deploymentId]/rpc",
+        deploymentId: deployment.id,
+        secrets,
+      });
+      if (!rpm.ok) {
+        return NextResponse.json(
+          { error: rpm.errorCode, errorCode: rpm.errorCode },
+          { status: rpm.status, headers: rpm.headers },
+        );
+      }
     }
     const config = deployment.sandbox?.config;
     if (
@@ -59,13 +105,19 @@ const handle = withRequestLogging(
         },
         { status: 410 },
       );
-    const { installCfg, ...gateway } = deployment;
+    const { installCfg, governancePolicy, ...gateway } = deployment;
     const timeoutMs =
       installCfg && typeof installCfg === "object" && !Array.isArray(installCfg)
         ? installCfg.timeoutMs
         : undefined;
     return proxyMcpRpcRequest(req, {
       ...gateway,
+      installCfg,
+      governancePolicy,
+      scopedToken,
+      actorId: principal.user.id,
+      tokenId: principal.token?.id ?? null,
+      redactionSecrets: secrets,
       principalKey: JSON.stringify([
         principal.user.id,
         principal.token?.id ?? "session",

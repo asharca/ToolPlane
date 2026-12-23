@@ -12,9 +12,12 @@ import {
   type StreamRule,
 } from "@/lib/agents/stream-rules";
 import { apiRequest } from "@/lib/client/api";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import { DashboardEmptyState } from "../DashboardUI";
 import { DialogField } from "../dialog";
 import { DisplayError } from "../display-error";
+
+export { safeRandomUUID };
 
 export type StreamRulesDraft = {
   rules: StreamRule[] | null;
@@ -149,7 +152,7 @@ export function AgentStreamRulesEditor({
         update([
           ...rules,
           {
-            id: crypto.randomUUID(),
+            id: safeRandomUUID(),
             name: "",
             target: "assistant_text",
             pattern: "",

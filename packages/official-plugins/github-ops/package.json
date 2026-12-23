@@ -1,0 +1,61 @@
+{
+  "name": "@toolplane-official/github-ops",
+  "version": "1.0.0",
+  "displayName": "GitHub Ops",
+  "description": "Issue triage, PR inspection, and release readiness workflows via GitHub MCP and curated ops skills.",
+  "keywords": [
+    "github",
+    "ops",
+    "pr",
+    "issues",
+    "official"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/github-ops"
+    ]
+  },
+  "toolplane": {
+    "schemaVersion": 1,
+    "mcp": [
+      {
+        "key": "github",
+        "name": "GitHub MCP",
+        "tools": [
+          "get_issue",
+          "list_issues",
+          "get_pull_request",
+          "list_pull_requests",
+          "create_issue_comment"
+        ]
+      }
+    ],
+    "env": [
+      {
+        "name": "GITHUB_API_URL",
+        "required": true,
+        "secret": false,
+        "kind": "url",
+        "description": "GitHub REST API base URL."
+      },
+      {
+        "name": "GITHUB_TOKEN",
+        "required": true,
+        "secret": true,
+        "kind": "string",
+        "description": "Scoped GitHub token used by the ToolPlane HTTP proxy."
+      }
+    ],
+    "httpProxies": [
+      {
+        "key": "github",
+        "baseUrlEnv": "GITHUB_API_URL",
+        "defaultUpstreamUrl": "https://api.github.com",
+        "auth": {
+          "type": "bearer",
+          "secretEnv": "GITHUB_TOKEN"
+        }
+      }
+    ]
+  }
+}

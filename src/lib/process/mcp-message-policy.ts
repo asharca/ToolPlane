@@ -8,6 +8,13 @@ import {
   filterMcpToolsForAi,
   isMcpToolExposedToAi,
 } from "@/lib/workspace/mcp-tool-exposure";
+import { isReadOnlyToolCandidate } from "@/lib/auth/scoped-token";
+import type { McpToolDefinition } from "./mcp-tool-catalog";
+
+export type GatewayPolicyOptions = {
+  readonlyMode?: boolean;
+  catalogTools?: readonly McpToolDefinition[];
+};
 
 const granted = [
   "initialize",
@@ -21,6 +28,7 @@ export function gatewayDenial(
   msg: JSONRPCMessage,
   toolsOnly: boolean,
   policy: McpToolPolicy,
+  options?: GatewayPolicyOptions,
 ) {
   if (!("method" in msg)) return null;
   if (toolsOnly && !granted.includes(msg.method))
@@ -30,15 +38,25 @@ export function gatewayDenial(
       data: { reason: "MCP_METHOD_FORBIDDEN" },
     };
   const name = msg.params?.name;
-  if (
-    msg.method === "tools/call" &&
-    (typeof name !== "string" || !isMcpToolExposedToAi(policy, name))
-  )
-    return {
-      code: -32602,
-      message: `Unknown tool: ${typeof name === "string" ? name : ""}`,
-      data: { reason: "MCP_TOOL_FORBIDDEN" },
-    };
+  if (msg.method === "tools/call") {
+    if (typeof name !== "string" || !isMcpToolExposedToAi(policy, name)) {
+      return {
+        code: -32602,
+        message: `Unknown tool: ${typeof name === "string" ? name : ""}`,
+        data: { reason: "MCP_TOOL_FORBIDDEN" },
+      };
+    }
+    if (options?.readonlyMode) {
+      const catalogTool = options.catalogTools?.find((t) => t.name === name);
+      if (!isReadOnlyToolCandidate(catalogTool ?? { name })) {
+        return {
+          code: -32602,
+          message: `Tool is not permitted in readonly mode: ${name}`,
+          data: { reason: "MCP_TOOL_FORBIDDEN" },
+        };
+      }
+    }
+  }
   return null;
 }
 export function filterGatewayReply(
@@ -46,6 +64,7 @@ export function filterGatewayReply(
   calls: Map<string | number, string>,
   toolsOnly: boolean,
   policy: McpToolPolicy,
+  options?: Pick<GatewayPolicyOptions, "readonlyMode">,
 ): JSONRPCMessage | null {
   const m = JSONRPCMessageSchema.parse(message);
   if ("method" in m) {
@@ -68,18 +87,21 @@ export function filterGatewayReply(
     return { ...m, result: { ...m.result, capabilities: { tools: {} } } };
   if (method === "tools/list") {
     const tools = m.result.tools;
+    const exposed = Array.isArray(tools)
+      ? filterMcpToolsForAi(
+          tools.filter(
+            (t): t is McpToolDefinition => typeof t?.name === "string",
+          ),
+          policy,
+        )
+      : [];
     return {
       ...m,
       result: {
         ...m.result,
-        tools: Array.isArray(tools)
-          ? filterMcpToolsForAi(
-              tools.filter(
-                (t): t is { name: string } => typeof t?.name === "string",
-              ),
-              policy,
-            )
-          : [],
+        tools: options?.readonlyMode
+          ? exposed.filter((t) => isReadOnlyToolCandidate(t))
+          : exposed,
       },
     };
   }

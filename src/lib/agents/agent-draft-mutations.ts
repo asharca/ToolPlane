@@ -1,4 +1,8 @@
 import type { ToolApprovalPolicy } from "./tool-approval-policy";
+import {
+  GovernanceRulesSchema,
+  type GovernanceRuleInput,
+} from "@/lib/governance/contract";
 import "server-only";
 import type { ReasoningLevel } from "./constants";
 import { Prisma } from "@prisma/client";
@@ -103,6 +107,8 @@ export type AgentConfig = {
   maxSteps: number;
   reasoningEffort?: ReasoningLevel | null;
   toolApproval?: ToolApprovalPolicy;
+  governanceRules?: GovernanceRuleInput[] | null;
+  toolDiscoveryMode?: "eager" | "deferred";
   secretObfuscation?: boolean;
   /** Seconds; null resets to the system default, undefined leaves it unchanged. */
   taskTimeoutSeconds?: number | null;
@@ -515,6 +521,32 @@ export async function updateAgent(
         cfg.model,
       );
       await validateAdvisor(tx, workspaceId, cfg.advisor);
+      let validatedGovernanceRules:
+        | Prisma.InputJsonValue
+        | typeof Prisma.DbNull
+        | undefined;
+      if (cfg.governanceRules === null) {
+        validatedGovernanceRules = Prisma.DbNull;
+      } else if (cfg.governanceRules !== undefined) {
+        const parsed = GovernanceRulesSchema.safeParse(cfg.governanceRules);
+        if (!parsed.success) {
+          throw new AgentConfigurationError(
+            "Invalid tool governance rules.",
+            "GOVERNANCE_RULES_INVALID",
+          );
+        }
+        validatedGovernanceRules =
+          parsed.data.length > 0
+            ? (parsed.data as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull;
+      }
+      if (
+        cfg.toolDiscoveryMode !== undefined &&
+        cfg.toolDiscoveryMode !== "eager" &&
+        cfg.toolDiscoveryMode !== "deferred"
+      ) {
+        throw new AgentConfigurationError("Invalid tool discovery mode.");
+      }
       await tx.agent.updateMany({
         where: { id: agentId, workspaceId },
         data: {
@@ -549,6 +581,12 @@ export async function updateAgent(
             : {}),
           ...(cfg.toolApproval !== undefined
             ? { toolApproval: cfg.toolApproval }
+            : {}),
+          ...(validatedGovernanceRules !== undefined
+            ? { governanceRules: validatedGovernanceRules }
+            : {}),
+          ...(cfg.toolDiscoveryMode !== undefined
+            ? { toolDiscoveryMode: cfg.toolDiscoveryMode }
             : {}),
           ...(cfg.secretObfuscation === undefined
             ? {}

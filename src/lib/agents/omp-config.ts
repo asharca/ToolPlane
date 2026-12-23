@@ -1,9 +1,15 @@
 import { z } from "zod";
 import { PrivatePluginInputSchema } from "./capability-contracts";
 
+/**
+ * @deprecated Read-only historical parser for retired OMP agent snapshots.
+ * OMP execution and runtime materialization are retired; only Pi (`pi-sdk`) is executable.
+ */
 export const OMP_VERSION = "18.14.0";
+/** @deprecated Read-only historical parser constant. */
 export const OMP_CONFIG_MAX_BYTES = 4 * 1024 * 1024;
 
+/** @deprecated Read-only historical parser helper. */
 // Routing, credentials and ambient discovery are not snapshot preferences.
 // New executable resources come from platform bindings; legacy snapshots remain readable.
 export function isOmpPrivateSetting(key: string): boolean {
@@ -155,6 +161,7 @@ export const OmpConfigSnapshotSchema = z
 
 export type OmpConfigSnapshot = z.infer<typeof OmpConfigSnapshotSchema>;
 
+/** @deprecated Read-only historical parser empty snapshot helper. */
 export function emptyOmpConfig(): OmpConfigSnapshot {
   return {
     schemaVersion: 1,
@@ -163,4 +170,12 @@ export function emptyOmpConfig(): OmpConfigSnapshot {
     disabledPlugins: [],
     omissions: [],
   };
+}
+
+/** @deprecated Read-only historical parser for inspecting stored `Agent.ompConfig` records. */
+export function parseHistoricalOmpConfig(
+  value: unknown,
+): OmpConfigSnapshot | null {
+  const parsed = OmpConfigSnapshotSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }

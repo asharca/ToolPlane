@@ -39,6 +39,8 @@ export type LocalA2AGrant = {
     sourceAgentId: string;
     /** Set when an external app's end user owns this conversation. */
     externalAppId?: string;
+    /** Set when execution was admitted using a scoped capability token. */
+    scopedTokenId?: string;
     channelId?: string;
     channelSource?: {
       platform: string;

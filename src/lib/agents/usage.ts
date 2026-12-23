@@ -11,6 +11,7 @@ import {
 } from "@/lib/a2a/principal";
 import { parseRuntimeUsage, type RuntimeUsage } from "./runtime-commands";
 import { recordEvent } from "@/lib/observability/events";
+import { getOtlpExporter } from "@/lib/observability/otel";
 import type { AgentRuntimeTokenPayload } from "./runtime-access";
 import type { BudgetWarning } from "./budget-warning";
 
@@ -231,6 +232,11 @@ export async function recordAgentModelUsage(
     }
     return recordBudgetCrossing(tx, grant, row.id, costMicros);
   });
+  getOtlpExporter().recordAgentUsage({
+    inputTokens: Math.round(metering.usage.inputTokens),
+    outputTokens: Math.round(metering.usage.outputTokens),
+    costMicros: Number(costMicros),
+  });
   await logBudgetWarning(grant, warning);
 }
 
@@ -265,7 +271,7 @@ export async function recordAgentTaskUsage(row: A2ATask, metering?: TaskUsage) {
   const succeeded = current.state === TaskState.TASK_STATE_COMPLETED;
   const conversationId = await agentTaskConversationId(grant);
   const costUsd = metering ? await usageCostUsd(metering.usage, metering) : 0;
-  const warning = await db.$transaction(async (tx) => {
+  const outcome = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id=${grant.workspaceId} FOR UPDATE`;
     const previous = await tx.agentUsage.findUnique({
       where: { taskId: row.id },
@@ -290,6 +296,20 @@ export async function recordAgentTaskUsage(row: A2ATask, metering?: TaskUsage) {
           cacheWriteTokens: previous?.cacheWriteTokens ?? 0,
           costMicros: previous?.costMicros ?? BigInt(0),
         };
+    const delta = {
+      inputTokens: Math.max(
+        0,
+        values.inputTokens - (previous?.inputTokens ?? 0),
+      ),
+      outputTokens: Math.max(
+        0,
+        values.outputTokens - (previous?.outputTokens ?? 0),
+      ),
+      costMicros: Math.max(
+        0,
+        Number(values.costMicros - (previous?.costMicros ?? BigInt(0))),
+      ),
+    };
     await tx.agentUsage.upsert({
       where: { taskId: row.id },
       create: {
@@ -321,7 +341,7 @@ export async function recordAgentTaskUsage(row: A2ATask, metering?: TaskUsage) {
     const agent = await tx.agent.findUniqueOrThrow({
       where: { id: grant.agentId },
     });
-    if (agent.monthlyBudgetMicros === null) return crossed;
+    if (agent.monthlyBudgetMicros === null) return { crossed, delta };
     const month = utcMonth().toISOString().slice(0, 7);
     const sum = await tx.agentUsage.aggregate({
       where: { agentId: grant.agentId, createdAt: { gte: utcMonth() } },
@@ -332,7 +352,7 @@ export async function recordAgentTaskUsage(row: A2ATask, metering?: TaskUsage) {
         agent.monthlyBudgetMicros * BigInt(4) ||
       agent.budgetAlertedMonth === month
     )
-      return crossed;
+      return { crossed, delta };
     await tx.agent.update({
       where: { id: agent.id },
       data: { budgetAlertedMonth: month },
@@ -357,9 +377,12 @@ export async function recordAgentTaskUsage(row: A2ATask, metering?: TaskUsage) {
         recipients: { create: recipients.map((userId) => ({ userId })) },
       },
     });
-    return crossed;
+    return { crossed, delta };
   });
-  await logBudgetWarning(grant, warning);
+  if (outcome?.delta) {
+    getOtlpExporter().recordAgentUsage(outcome.delta);
+  }
+  await logBudgetWarning(grant, outcome?.crossed);
 }
 export function usageTotals(rows: AgentUsage[]) {
   return rows.reduce(

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 3,
+  "plugins": [
+    {
+      "id": "github-ops",
+      "path": "github-ops"
+    },
+    {
+      "id": "postgres-readonly",
+      "path": "postgres-readonly"
+    },
+    {
+      "id": "docs-researcher",
+      "path": "docs-researcher"
+    },
+    {
+      "id": "modalplane-cli",
+      "path": "modalplane-cli"
+    }
+  ]
+}

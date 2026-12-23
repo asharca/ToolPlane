@@ -100,6 +100,8 @@ model ExternalApp {
   widgetVisitorRpm     Int                 @default(10)
   widgetVisitorDaily   Int                 @default(50)
   widgetMaxConcurrent  Int                 @default(2)
+  approvalWebhookUrl    String?
+  approvalWebhookSecret Json?
   keys           ExternalAppKey[]
   conversations  ExternalAppConversation[]
   files          ExternalAppFile[]
@@ -280,11 +282,21 @@ model ApiToken {
   name       String
   prefix     String
   tokenHash  String    @unique
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  scopeKind     String     @default("personal")
+  deploymentIds String[]   @default([])
+  agentIds      String[]   @default([])
+  toolMode      String     @default("all")
+  allowedTools  String[]   @default([])
+  rpmLimit      Int?
+  revokedAt     DateTime?
   lastUsedAt DateTime?
   createdAt  DateTime  @default(now())
 
   @@index([userId])
   @@index([toolkitId])
+  @@index([workspaceId, scopeKind])
 }
 
 model SystemSetting {
@@ -390,6 +402,8 @@ model Workspace {
   marketInstalls         MarketInstall[]          @relation("MarketInstallWorkspace")
   agentEndpoints         AgentEndpoint[]
   feedbacks              Feedback[]
+  apiTokens              ApiToken[]
+  alertRules             AlertRule[]
   createdAt              DateTime                 @default(now())
   updatedAt              DateTime                 @updatedAt
 
@@ -545,6 +559,10 @@ model Deployment {
   runtimeSandbox      Sandbox?                @relation("McpRuntimeSandbox", fields: [runtimeSandboxId], references: [id], onDelete: SetNull)
   /// Manage-only opt-in: the MCP may ask the workspace model provider to sample.
   samplingEnabled     Boolean                 @default(false)
+  governancePolicy    Json?
+  gatewayApprovals    McpGatewayApproval[]
+  asyncTasks          McpAsyncTask[]
+  toolEmbeddings      McpToolEmbedding[]
 
   @@unique([workspaceId, serverId])
 }
@@ -957,6 +975,8 @@ model Agent {
   reasoningEffort         String?
   streamRules             Json?
   toolApproval            Json?
+  governanceRules         Json?
+  toolDiscoveryMode       String                   @default("eager")
   secretObfuscation       Boolean                  @default(true)
   // Total task deadline in seconds; null uses the system default.
   taskTimeoutSeconds      Int?
@@ -2681,4 +2701,133 @@ model MarketInstallEnvConfig {
   updatedAt       DateTime      @updatedAt
 
   @@index([workspaceId])
+}
+
+model McpGatewayApproval {
+  id              String     @id @default(uuid())
+  workspaceId     String
+  deploymentId    String
+  deployment      Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  tokenId         String?
+  actorId         String?
+  toolName        String
+  argumentHash    String
+  argumentSummary String
+  shortCode       String     @unique
+  status          String     @default("pending")
+  expiresAt       DateTime
+  decidedAt       DateTime?
+  decidedBy       String?
+  consumedAt      DateTime?
+  createdAt       DateTime   @default(now())
+
+  @@index([workspaceId, status, expiresAt])
+  @@index([deploymentId, status, createdAt])
+}
+
+model McpAsyncTask {
+  id                String              @id @default(cuid())
+  workspaceId       String
+  deploymentId      String
+  deployment        Deployment          @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  principalKey      String
+  tokenId           String?
+  toolName          String
+  argumentHash      String
+  status            String              @default("working")
+  progress          Float?
+  progressTotal     Float?
+  progressMessage   String?
+  result            Json?
+  errorCode         String?
+  errorMessage      String?
+  lastEventSequence Int                 @default(0)
+  expiresAt         DateTime
+  completedAt       DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  events            McpAsyncTaskEvent[]
+
+  @@index([deploymentId, principalKey, createdAt])
+  @@index([status, expiresAt])
+}
+
+model McpAsyncTaskEvent {
+  taskId    String
+  task      McpAsyncTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  sequence  Int
+  eventType String
+  payload   Json
+  createdAt DateTime     @default(now())
+
+  @@id([taskId, sequence])
+}
+
+model McpToolEmbedding {
+  id             String                 @id @default(cuid())
+  catalogKey     String
+  deploymentId   String
+  deployment     Deployment             @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  toolName       String
+  schemaHash     String
+  description    String
+  compactSummary String
+  embedding      Unsupported("vector")?
+  updatedAt      DateTime               @updatedAt
+
+  @@unique([catalogKey, toolName])
+  @@index([deploymentId])
+}
+
+model RuntimeNode {
+  id               String   @id @default(cuid())
+  nodeId           String   @unique
+  role             String
+  domain           String   @default("default")
+  endpointUrl      String?
+  capabilities     Json     @default("{}")
+  status           String   @default("ready")
+  activeOperations Int      @default(0)
+  lastHeartbeatAt  DateTime @default(now())
+  startedAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([domain, status, lastHeartbeatAt])
+}
+
+model AlertRule {
+  id              String          @id @default(cuid())
+  workspaceId     String?
+  workspace       Workspace?      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name            String
+  kind            String
+  enabled         Boolean         @default(true)
+  webhookUrl      String
+  encryptedSecret Json?
+  threshold       Int             @default(3)
+  windowSeconds   Int             @default(300)
+  cooldownSeconds Int             @default(900)
+  lastTriggeredAt DateTime?
+  deliveries      AlertDelivery[]
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([workspaceId, kind, enabled])
+}
+
+model AlertDelivery {
+  id          String    @id @default(cuid())
+  ruleId      String
+  rule        AlertRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  kind        String
+  fingerprint String
+  status      String
+  httpStatus  Int?
+  error       String?
+  payload     Json
+  createdAt   DateTime  @default(now())
+
+  @@index([ruleId, createdAt])
+  @@index([workspaceId, createdAt])
 }

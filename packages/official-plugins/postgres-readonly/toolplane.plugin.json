@@ -1,0 +1,5 @@
+{
+  "name": "Postgres Read-Only",
+  "summary": "Official read-only PostgreSQL schema and query diagnostics pack.",
+  "tags": ["postgres", "database", "readonly", "official"]
+}

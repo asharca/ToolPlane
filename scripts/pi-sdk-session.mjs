@@ -161,6 +161,7 @@ const TRANSIENT_STREAM =
   /empty_stream|empty .{0,40}stream|without finish_reason/i;
 const MAX_MODEL_RETRIES = 10;
 const toolSources = new AsyncLocalStorage();
+const childSessions = new AsyncLocalStorage();
 const emit = (event) => writeFileSync(3, `${JSON.stringify(event)}\n`);
 const within = (root, path) => {
   const rel = relative(root, path);
@@ -171,12 +172,71 @@ const within = (root, path) => {
       !isAbsolute(rel))
   );
 };
+const getActiveToolNames = () => {
+  const session = childSessions.getStore() ?? runtime?.session;
+  return session && typeof session.getActiveToolNames === "function"
+    ? session.getActiveToolNames()
+    : [];
+};
+const activateTools = (names, hydratedTools) => {
+  const session = childSessions.getStore() ?? runtime?.session;
+  if (!session || typeof session.setActiveToolsByName !== "function") return [];
+  if (Array.isArray(hydratedTools)) {
+    for (const entry of hydratedTools) {
+      if (!entry || typeof entry.name !== "string") continue;
+      const mapped = toolMap.get(entry.name);
+      if (mapped) {
+        if (typeof entry.description === "string")
+          mapped.description = entry.description;
+        if (entry.parameters && typeof entry.parameters === "object")
+          mapped.parameters = entry.parameters;
+      }
+      const regTool = session._toolRegistry?.get?.(entry.name);
+      if (regTool) {
+        if (typeof entry.description === "string")
+          regTool.description = entry.description;
+        if (entry.parameters && typeof entry.parameters === "object")
+          regTool.parameters = entry.parameters;
+      }
+      const defEntry = session._toolDefinitions?.get?.(entry.name);
+      if (defEntry?.definition) {
+        if (typeof entry.description === "string")
+          defEntry.definition.description = entry.description;
+        if (entry.parameters && typeof entry.parameters === "object")
+          defEntry.definition.parameters = entry.parameters;
+      }
+    }
+  }
+  const allNames =
+    typeof session.getAllTools === "function"
+      ? new Set(session.getAllTools().map((tool) => tool.name))
+      : null;
+  const current =
+    typeof session.getActiveToolNames === "function"
+      ? session.getActiveToolNames()
+      : [];
+  const requested = Array.isArray(names)
+    ? names.filter(
+        (name) =>
+          typeof name === "string" &&
+          (allNames ? allNames.has(name) : toolMap.has(name)),
+      )
+    : [];
+  const next = [...new Set([...current, ...requested])];
+  session.setActiveToolsByName(next);
+  return typeof session.getActiveToolNames === "function"
+    ? session.getActiveToolNames()
+    : next;
+};
 // Generated MCP adapters reuse platform customTools here; external Pi connects through its own installation.
 globalThis[Symbol.for("toolplane.pi.host-context.v1")] = {
   kind: "toolplane-sdk",
   platformMcp: true,
   runTasks,
   getEventSource: () => toolSources.getStore(),
+  getActiveToolNames,
+  activateTools,
+  enableTools: activateTools,
   lsp: {
     packageRoot: config.lspPackageRoot,
     cwd: resolve(config.cwd),
@@ -1380,6 +1440,10 @@ async function approveToolCall(event) {
     const args = JSON.parse(argumentsJson);
     const toolName = event.toolName,
       toolCallId = event.toolCallId;
+    const mcpMatch = /^mcp__s(\d+)_t\d+__/.exec(toolName);
+    const deploymentId = mcpMatch
+      ? admitted.mcpConfig?.servers?.[Number(mcpMatch[1]) - 1]?.deploymentId
+      : undefined;
     const post = async (action) => {
       if (aborted || admitted !== context)
         throw new Error("TOOL_APPROVAL_DENIED");
@@ -1390,13 +1454,22 @@ async function approveToolCall(event) {
           authorization: `Bearer ${admitted.runtimeToken}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ action, toolCallId, toolName, arguments: args }),
+        body: JSON.stringify({
+          action,
+          toolCallId,
+          toolName,
+          ...(typeof deploymentId === "string" && deploymentId
+            ? { deploymentId }
+            : {}),
+          arguments: args,
+        }),
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error("TOOL_APPROVAL_DENIED");
       return response.json();
     };
-    let result = await post("request");
+    const requestResult = await post("request");
+    let result = requestResult;
     const deadline = Math.min(
       Date.now() + 120_000,
       Date.parse(result.expiresAt) || Date.now() + 120_000,
@@ -1406,12 +1479,59 @@ async function approveToolCall(event) {
       result = await post("poll");
     }
     if (!["approved", "allowed"].includes(result.status) || aborted) {
-      await post("consume").catch(() => {});
+      if (!(requestResult.status === "denied" && requestResult.blockReason)) {
+        await post("consume").catch(() => {});
+      }
+      if (requestResult.blockReason && !aborted) {
+        if (requestResult.matchedRule) {
+          triggerRule(
+            {
+              id: requestResult.matchedRule.ruleId,
+              name: requestResult.matchedRule.ruleName,
+              target: "tool_call",
+              action: "block",
+              message: requestResult.blockReason,
+            },
+            { toolName, toolCallId },
+          );
+        }
+        return { block: true, reason: requestResult.blockReason };
+      }
       return approvalDenied();
     }
     result = await post("consume");
     if (result.allowed !== true || admitted !== context || aborted)
       return approvalDenied();
+    if (requestResult.reminderMessage) {
+      const remindRules =
+        Array.isArray(requestResult.matchedRemindRules) &&
+        requestResult.matchedRemindRules.length > 0
+          ? requestResult.matchedRemindRules
+          : [
+              {
+                ruleId:
+                  requestResult.matchedRule?.ruleId ?? "governance:tool_call",
+                ruleName:
+                  requestResult.matchedRule?.ruleName ??
+                  "Tool Governance Reminder",
+                message: requestResult.reminderMessage,
+              },
+            ];
+      for (const remindRule of remindRules) {
+        if (!remindedRules.has(remindRule.ruleId)) {
+          await triggerRule(
+            {
+              id: remindRule.ruleId,
+              name: remindRule.ruleName,
+              target: "tool_call",
+              action: "remind",
+              message: remindRule.message ?? requestResult.reminderMessage,
+            },
+            { toolName, toolCallId },
+          );
+        }
+      }
+    }
     approvedToolArguments.set(event.input, {
       argumentsJson,
       toolName,
@@ -1526,6 +1646,9 @@ async function factory(
           factory: (pi) => {
             pi.on("tool_call", async (call) => {
               if (!active) return;
+              // When toolApprovalBridge is active, tool_call rules are evaluated
+              // once server-side in runtimeToolApproval to avoid double-firing.
+              if (context?.toolApprovalBridge) return;
               const input = JSON.stringify(call.input);
               const blocked = [];
               for (const rule of streamRules) {
@@ -1605,7 +1728,9 @@ async function factory(
       ? customTools.map((tool) => ({
           ...tool,
           execute: (...args) =>
-            toolSources.run(child.source, () => tool.execute(...args)),
+            toolSources.run(child.source, () =>
+              childSessions.run(result.session, () => tool.execute(...args)),
+            ),
         }))
       : customTools,
   });

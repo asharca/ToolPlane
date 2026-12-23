@@ -21,6 +21,7 @@ import {
   createRecord,
   mutatePlaybook,
   ownedRecord,
+  payload,
   recordDto,
   reviewProposal,
   settings,
@@ -35,7 +36,17 @@ import {
   enqueueReflection,
   tickEvolutionJobs,
 } from "./jobs";
-import { privateSkillSchema, recordedToolSchema } from "./schemas";
+import {
+  candidateModelOverrideSchema,
+  privateSkillSchema,
+  recordedToolSchema,
+} from "./schemas";
+import {
+  EVAL_SIGNAL_SOURCE_KINDS,
+  ingestAgentEvalSignals,
+  promoteToEvalCase,
+} from "@/lib/feedback/eval-promotion";
+import { FeedbackServiceError } from "@/lib/feedback/service";
 import { getConsoleTaskTree } from "@/lib/a2a/console-tasks";
 import { isLocalGrant, type TaskGrant } from "@/lib/a2a/principal";
 import { isAdvisorOnlyMessage } from "@/lib/agents/advisor";
@@ -99,11 +110,17 @@ function safeFailure(error: unknown) {
   const code =
     error instanceof EvolutionError
       ? error.code
-      : error instanceof z.ZodError
-        ? "INVALID_REQUEST"
-        : error instanceof Error && /REVISION_CONFLICT/.test(error.message)
-          ? "CONFLICT"
-          : "EVOLUTION_FAILED";
+      : error instanceof FeedbackServiceError
+        ? error.status === 404
+          ? "NOT_FOUND"
+          : error.status === 403
+            ? "FORBIDDEN"
+            : "INVALID_REQUEST"
+        : error instanceof z.ZodError
+          ? "INVALID_REQUEST"
+          : error instanceof Error && /REVISION_CONFLICT/.test(error.message)
+            ? "CONFLICT"
+            : "EVOLUTION_FAILED";
   return Response.json(
     { error: evolutionFailures.text(code), code },
     { status: evolutionErrorStatus[code] },
@@ -230,6 +247,7 @@ export async function handleEvolution(
       if (section === "evaluations") {
         const items = [];
         for (const row of page.items) {
+          const evalPayload = payload(row);
           const results = await db.agentEvolutionRecord.findMany({
             where: {
               agentId,
@@ -239,7 +257,23 @@ export async function handleEvolution(
             },
             orderBy: { createdAt: "asc" },
           });
-          items.push({ ...recordDto(row), results: results.map(recordDto) });
+          items.push({
+            ...recordDto(row),
+            candidateModelOverride: evalPayload.candidateModelOverride ?? null,
+            migrationSummary: evalPayload.migrationSummary ?? null,
+            results: results.map((resultRow) => {
+              const resPayload = payload(resultRow);
+              return {
+                ...recordDto(resultRow),
+                ...(resPayload.toolErrorRate !== undefined
+                  ? { toolErrorRate: resPayload.toolErrorRate }
+                  : {}),
+                ...(resPayload.modelOverride !== undefined
+                  ? { modelOverride: resPayload.modelOverride }
+                  : {}),
+              };
+            }),
+          });
         }
         return success(items, { nextCursor: page.nextCursor });
       }
@@ -317,6 +351,43 @@ export async function handleEvolution(
       });
       return success({ deleted: true });
     }
+    if (section === "cases-from-feedback") {
+      if (req.method !== "POST") throw new EvolutionError("NOT_FOUND");
+      const input = await body(
+        req,
+        z.union([
+          z
+            .object({
+              sourceKind: z.enum(EVAL_SIGNAL_SOURCE_KINDS),
+              sourceId: id,
+            })
+            .strict(),
+          z
+            .object({
+              mode: z.literal("ingest").optional(),
+              limit: z.number().int().min(1).max(100).optional(),
+            })
+            .strict(),
+        ]),
+      );
+      if ("sourceKind" in input) {
+        const promoted = await promoteToEvalCase({
+          workspaceId: scope.workspaceId,
+          agentId: scope.agentId,
+          actorId: scope.actorId,
+          sourceKind: input.sourceKind,
+          sourceId: input.sourceId,
+        });
+        return success({ case: promoted, created: promoted.created });
+      }
+      const ingested = await ingestAgentEvalSignals(
+        scope.workspaceId,
+        scope.agentId,
+        scope.actorId,
+        { limit: input.limit },
+      );
+      return success(ingested);
+    }
     // These actions publish or execute code and must stay under the existing owner domain.
     if (!runtimeCanOperate()) throw new EvolutionError("RUNTIME_UNAVAILABLE");
     assertRuntimeOwner();
@@ -380,16 +451,28 @@ export async function handleEvolution(
       const input = await body(
         req,
         z
-          .object({ proposalId: id, caseIds: z.array(id).min(1).max(20) })
-          .strict(),
+          .object({
+            proposalId: id.nullable().optional(),
+            baselineRevisionId: id.optional(),
+            candidateModelOverride: candidateModelOverrideSchema.optional(),
+            caseIds: z.array(id).min(1).max(20),
+            key: id.optional(),
+          })
+          .strict()
+          .refine(
+            (val) => Boolean(val.proposalId || val.candidateModelOverride),
+            "Either proposalId or candidateModelOverride is required.",
+          ),
       );
-      const job = await enqueueEvaluation(
-        scope,
-        input.proposalId,
-        input.caseIds,
-      );
+      const job = await enqueueEvaluation(scope, input);
+      const jobPayload = payload(job);
       void tickEvolutionJobs();
-      return success({ ...recordDto(job), results: [] });
+      return success({
+        ...recordDto(job),
+        candidateModelOverride: jobPayload.candidateModelOverride ?? null,
+        migrationSummary: jobPayload.migrationSummary ?? null,
+        results: [],
+      });
     }
     if (section === "rollout") {
       if (req.method === "POST") {

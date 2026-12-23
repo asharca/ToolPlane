@@ -6,6 +6,7 @@ import {
   Cpu,
   Flag,
   FolderOpen,
+  KeyRound,
   LibraryBig,
   MessageSquare,
   Plug,
@@ -16,7 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-type WorkspaceNavItem = {
+export type WorkspaceNavItem = {
   labelKey: string;
   segment: string;
   icon: LucideIcon;
@@ -35,41 +36,40 @@ export const FEEDBACK_NAV_ITEM = {
   icon: Flag,
 } as const;
 
+export const WORKSPACE_CORE_NAV_ITEMS: WorkspaceNavItem[] = [
+  { labelKey: "chat", segment: "chat", icon: MessageSquare },
+  { labelKey: "agents", segment: "work", icon: Bot },
+  { labelKey: "mcpServers", segment: "mcp", icon: Plug },
+  { labelKey: "plugins", segment: "plugins", icon: Store },
+  { labelKey: "settings", segment: "settings", icon: Settings },
+];
+
+export const WORKSPACE_MORE_NAV_ITEMS: WorkspaceNavItem[] = [
+  { labelKey: "skills", segment: "skills", icon: Brain },
+  {
+    labelKey: "knowledge",
+    segment: "knowledge",
+    icon: LibraryBig,
+    badgeKey: "inDevelopment",
+  },
+  { labelKey: "modelProviders", segment: "providers", icon: Cpu },
+  { labelKey: "sandboxes", segment: "sandboxes", icon: Boxes },
+  { labelKey: "externalApps", segment: "external-apps", icon: Blocks },
+  { labelKey: "observability", segment: "observability", icon: ScrollText },
+  { labelKey: "members", segment: "members", icon: Users },
+  { labelKey: "files", segment: "files", icon: FolderOpen },
+  { labelKey: "accessKeys", segment: "settings/tokens", icon: KeyRound },
+];
+
 export const WORKSPACE_NAV_GROUPS: WorkspaceNavGroup[] = [
   {
     id: "workspace",
     labelKey: "run",
-    items: [
-      { labelKey: "chat", segment: "chat", icon: MessageSquare },
-      { labelKey: "agents", segment: "work", icon: Bot },
-    ],
-  },
-  {
-    id: "build",
-    labelKey: "build",
-    items: [
-      { labelKey: "mcpServers", segment: "mcp", icon: Plug },
-      { labelKey: "skills", segment: "skills", icon: Brain },
-      { labelKey: "plugins", segment: "plugins", icon: Store },
-      {
-        labelKey: "knowledge",
-        segment: "knowledge",
-        icon: LibraryBig,
-        badgeKey: "inDevelopment",
-      },
-    ],
+    items: WORKSPACE_CORE_NAV_ITEMS,
   },
   {
     id: "manage",
     labelKey: "manage",
-    items: [
-      { labelKey: "modelProviders", segment: "providers", icon: Cpu },
-      { labelKey: "sandboxes", segment: "sandboxes", icon: Boxes },
-      { labelKey: "externalApps", segment: "external-apps", icon: Blocks },
-      { labelKey: "observability", segment: "observability", icon: ScrollText },
-      { labelKey: "members", segment: "members", icon: Users },
-      { labelKey: "files", segment: "files", icon: FolderOpen },
-      { labelKey: "settings", segment: "settings", icon: Settings },
-    ],
+    items: WORKSPACE_MORE_NAV_ITEMS,
   },
 ];

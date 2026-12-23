@@ -23,7 +23,15 @@ import {
   AgentModelOverrideError,
   resolveAgentModelOverride,
 } from "@/lib/agents/turn-model";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import {
+  assertScopedTokenAccess,
+  extractBearerSecret,
+  logScopedTokenDenied,
+  ScopedTokenError,
+  scopedTokenErrorResponse,
+  takeScopedTokenRpm,
+} from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { enrichLogContext } from "@/lib/observability/context";
 import { withRequestLogging } from "@/lib/observability/http";
@@ -38,11 +46,51 @@ export const POST = withRequestLogging(
     req: Request,
     { params }: { params: Promise<{ agentId: string }> },
   ) {
-    const user = await resolveRequestUser(req);
-    if (!user) return new Response("Unauthorized", { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token") {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    const user = principal.user;
     const { agentId } = await params;
     const liveAgent = await getAgentForRequest(agentId, user.id);
     if (!liveAgent) return new Response("Not found", { status: 404 });
+    const scopedToken =
+      principal.credential === "scoped-token" ? principal.token : null;
+    if (scopedToken) {
+      const secrets = extractBearerSecret(req);
+      try {
+        assertScopedTokenAccess(
+          { credential: "scoped-token", token: scopedToken },
+          { workspaceId: liveAgent.workspaceId, agentId },
+        );
+      } catch (error) {
+        if (error instanceof ScopedTokenError) {
+          await logScopedTokenDenied({
+            workspaceId: liveAgent.workspaceId,
+            agentId,
+            actorId: user.id,
+            tokenId: scopedToken.id,
+            route: "/api/v1/agents/[agentId]/chat",
+            method: req.method,
+            errorCode: error.code,
+            secrets,
+          });
+          return scopedTokenErrorResponse(error);
+        }
+        throw error;
+      }
+      const rpm = await takeScopedTokenRpm(scopedToken, {
+        route: "/api/v1/agents/[agentId]/chat",
+        agentId,
+        secrets,
+      });
+      if (!rpm.ok) {
+        return Response.json(
+          { error: rpm.errorCode, errorCode: rpm.errorCode },
+          { status: rpm.status, headers: rpm.headers },
+        );
+      }
+    }
     if (liveAgent.runtimeKind !== "pi-sdk" || liveAgent.retiredAt)
       return new Response("Historical Agent sessions are read-only.", {
         status: 409,
@@ -174,6 +222,7 @@ export const POST = withRequestLogging(
               workspaceId: liveAgent.workspaceId,
               agentId,
               actorId: user.id,
+              ...(scopedToken ? { scopedTokenId: scopedToken.id } : {}),
               messageId: userMessageId,
               text,
               chatTextParts: (last.parts as Array<{ text: string }>).map(

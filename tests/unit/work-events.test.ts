@@ -2,7 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ user: vi.fn(), work: vi.fn() }));
-vi.mock("@/lib/auth/request-user", () => ({ resolveRequestUser: mocks.user }));
+vi.mock("@/lib/auth/request-user", () => ({
+  resolveRequestUser: mocks.user,
+  resolveRequestPrincipal: async (req: Request) => {
+    const user = await mocks.user(req);
+    return user ? { user, credential: "session", token: null } : null;
+  },
+}));
 vi.mock("@/lib/work/sessions", () => ({ getWorkSessionForUser: mocks.work }));
 vi.mock("@/lib/workspace/scope", () => ({
   resolveWorkspaceScope: async () => ({ id: "workspace-events" }),

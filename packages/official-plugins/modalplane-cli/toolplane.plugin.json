@@ -1,0 +1,5 @@
+{
+  "name": "ModalPlane CLI",
+  "summary": "Official ModalPlane document parsing pack with platform preset support for scans, Excel, and PowerPoint.",
+  "tags": ["modalplane", "documents", "ocr", "official"]
+}

@@ -4,8 +4,12 @@ import {
   type WorkspaceScope,
 } from "@/lib/workspace/scope";
 import { db } from "@/lib/db";
-import { buildToolSet } from "@/lib/agents/tools";
 import type { AgentToolSet } from "@/lib/agents/agent-tool";
+import {
+  compileDeploymentGovernancePolicy,
+  discoverAndBuildAdapterToolSet,
+} from "@/lib/execution/shared-tool-adapter";
+import type { CompiledGovernancePolicy } from "@/lib/governance/contract";
 import { mcpDefinitionChecksum } from "@/lib/process/mcp-definition";
 import {
   callPinnedRemoteMcpTool,
@@ -87,7 +91,14 @@ export async function buildChatToolSet(scope: {
         return grants.filter((grant) => allowedIds.has(grant.deploymentId));
       })(scope.endUser)
     : grants;
-  const tools = await buildToolSet(
+  const governancePolicies = new Map<string, CompiledGovernancePolicy>();
+  for (const grant of activeGrants) {
+    const compiled = compileDeploymentGovernancePolicy(
+      grant.deployment.governancePolicy,
+    );
+    if (compiled) governancePolicies.set(grant.deploymentId, compiled);
+  }
+  const tools = await discoverAndBuildAdapterToolSet(
     activeGrants.map((grant) => grant.deploymentId),
     scope.workspace.id,
     {
@@ -96,6 +107,14 @@ export async function buildChatToolSet(scope: {
       requireRunning: false,
       loadMcpToolPolicies,
       logRequest,
+      governancePolicies,
+      entryKind: scope.endUser ? "external_app" : "chat",
+      getSecrets: () =>
+        scope.endUser
+          ? Object.values(scope.endUser.credentials).flatMap((headers) =>
+              Object.values(headers),
+            )
+          : [],
       onToolExposureDenied: (_deploymentId, toolName) => {
         throw new McpToolNotDispatchedError(
           new ChatServiceError(

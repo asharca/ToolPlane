@@ -5,10 +5,23 @@ import {
   JSONRPCMessageSchema,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
+import { createDualClockWatchdog } from "./mcp-common-watchdog.mjs";
 
 const sessions = new Map();
 const limit = 64;
 const lifetime = 10 * 60_000;
+function positiveTimeout(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+const DEFAULT_IDLE_TIMEOUT_MS = positiveTimeout(
+  "MCP_SESSION_IDLE_TIMEOUT_MS",
+  lifetime,
+);
+const DEFAULT_MAX_CALL_LIFETIME_MS = positiveTimeout(
+  "MCP_SESSION_MAX_CALL_TIMEOUT_MS",
+  30 * 60_000,
+);
 const request = (m) => typeof m.method === "string" && m.id !== undefined;
 const reply = (res, status, message, id = null, code = -32600) => {
   res.writeHead(status, { "content-type": "application/json" });
@@ -24,14 +37,20 @@ function emit(stream, msg) {
 }
 function touch(s) {
   clearTimeout(s.timer);
-  s.timer = setTimeout(() => void close(s), lifetime).unref();
+  s.timer = setTimeout(() => {
+    if (s.calls.size > 0) {
+      touch(s);
+      return;
+    }
+    void close(s);
+  }, s.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS).unref();
 }
 async function close(s) {
   if (!sessions.delete(s.id)) return;
   clearTimeout(s.timer);
   s.get?.end();
-  for (const { stream, timer } of s.calls.values()) {
-    clearTimeout(timer);
+  for (const { stream, watchdog } of s.calls.values()) {
+    watchdog.complete();
     stream.end();
   }
   s.calls.clear();
@@ -61,8 +80,9 @@ function deliver(s, m) {
       }
     }
     emit(call.stream, m);
-    clearTimeout(call.timer);
+    call.watchdog.complete();
     s.calls.delete(m.id);
+    touch(s);
     if (![...s.calls.values()].some((c) => c.stream === call.stream))
       call.stream.end();
     return;
@@ -86,13 +106,23 @@ function deliver(s, m) {
   // Explicit progress correlation takes precedence. Unrelated notifications use
   // the standalone GET; a single outstanding POST can host nested requests.
   const calls = [...s.calls.values()];
-  const progress =
-    m.method === "notifications/progress" &&
-    calls.find(
-      (c) => c.progress !== undefined && c.progress === m.params?.progressToken,
-    );
+  const progressToken = m.params?.progressToken;
+  const progressCall =
+    m.method === "notifications/progress"
+      ? progressToken !== undefined
+        ? calls.find(
+            (c) => c.progress !== undefined && c.progress === progressToken,
+          )
+        : calls.length === 1 && calls[0].progress === undefined
+          ? calls[0]
+          : undefined
+      : undefined;
+  if (progressCall && m.method === "notifications/progress") {
+    progressCall.watchdog.progress();
+    touch(s);
+  }
   const stream =
-    progress?.stream ??
+    progressCall?.stream ??
     (request(m) && calls.length === 1
       ? calls[0].stream
       : (s.get ?? (calls.length === 1 ? calls[0].stream : null)));
@@ -119,7 +149,16 @@ function upstreamCredentials(req) {
     : undefined;
 }
 
-export async function sessionHttp(req, res, open) {
+export async function sessionHttp(req, res, open, options = {}) {
+  const idleTimeoutMs =
+    typeof options.idleTimeoutMs === "number" && options.idleTimeoutMs > 0
+      ? options.idleTimeoutMs
+      : DEFAULT_IDLE_TIMEOUT_MS;
+  const maxCallLifetimeMs =
+    typeof options.maxCallLifetimeMs === "number" &&
+    options.maxCallLifetimeMs > 0
+      ? Math.max(idleTimeoutMs, options.maxCallLifetimeMs)
+      : Math.max(idleTimeoutMs, DEFAULT_MAX_CALL_LIFETIME_MS);
   let created;
   try {
     const key = req.headers["mcp-session-id"];
@@ -183,6 +222,8 @@ export async function sessionHttp(req, res, open) {
       s = {
         id: randomUUID(),
         owner,
+        idleTimeoutMs,
+        maxCallLifetimeMs,
         capabilities: body.params?.capabilities ?? {},
         calls: new Map(),
         reverse: new Set(),
@@ -229,17 +270,25 @@ export async function sessionHttp(req, res, open) {
           })
           .catch(() => close(s));
       for (const m of calls) {
-        const timer = setTimeout(() => {
-          void cancel(m.id);
-          deliver(s, {
-            jsonrpc: "2.0",
-            id: m.id,
-            error: { code: -32000, message: "MCP_REQUEST_TIMEOUT" },
-          });
-        }, lifetime).unref();
+        const watchdog = createDualClockWatchdog(
+          s.idleTimeoutMs ?? idleTimeoutMs,
+          s.maxCallLifetimeMs ?? maxCallLifetimeMs,
+          {
+            label: m.method,
+            unref: true,
+            onTimeout: () => {
+              void cancel(m.id);
+              deliver(s, {
+                jsonrpc: "2.0",
+                id: m.id,
+                error: { code: -32000, message: "MCP_REQUEST_TIMEOUT" },
+              });
+            },
+          },
+        );
         s.calls.set(m.id, {
           stream: res,
-          timer,
+          watchdog,
           method: m.method,
           progress: m.params?._meta?.progressToken,
         });
@@ -248,7 +297,7 @@ export async function sessionHttp(req, res, open) {
         for (const m of calls) {
           const c = s.calls.get(m.id);
           if (c?.stream === res) {
-            clearTimeout(c.timer);
+            c.watchdog.complete();
             s.calls.delete(m.id);
             void cancel(m.id);
           }

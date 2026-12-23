@@ -44,7 +44,9 @@ export const GET = withRequestLogging(
     const principal = await resolveRequestPrincipal(req, {
       allowSession: false,
     });
-    if (!principal) return json({ error: "unauthorized" }, 401);
+    if (!principal || principal.credential === "scoped-token") {
+      return json({ error: "unauthorized" }, 401);
+    }
     if (!workspaceSlug || !toolkitSlug) {
       return json({ error: "workspace and toolkit are required" }, 400);
     }

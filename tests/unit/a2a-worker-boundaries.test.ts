@@ -90,6 +90,12 @@ vi.mock("@/lib/runtime/ownership-state", () => ({
   assertRuntimeOwner: () => {
     if (!state.owner) throw new Error("not owner");
   },
+  assertLocalRuntimeDaemon: () => {
+    if (!state.owner) throw new Error("not owner");
+  },
+  assertRuntimeOwnerAsync: async () => {
+    if (!state.owner) throw new Error("not owner");
+  },
   runtimeCanOperate: () => state.owner,
   runtimeAbortSignal: () => undefined,
   trackRuntimeOperation: (run: () => Promise<unknown>) => run(),

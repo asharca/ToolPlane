@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Button, ButtonLink } from "@/components/motion/button";
 import { FormSelect } from "@/components/ui/FormSelect";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import type { PluginSelectionResult } from "./usePluginAgentFlow";
 
 type Candidate = {
@@ -86,7 +87,7 @@ export function PluginAgentChooser({
       return;
     }
     const channel = new BroadcastChannel(`toolplane-plugin-${pluginChannel}`);
-    const requestId = crypto.randomUUID();
+    const requestId = safeRandomUUID();
     setStatus("waiting");
     const timer = window.setTimeout(() => {
       channel.close();

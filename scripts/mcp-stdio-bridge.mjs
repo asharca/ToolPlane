@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { spawnWorkspaceProcess } from "./mcp-workspace-stdio.mjs";
 import { closeSessions, sessionHttp } from "./mcp-session-http.mjs";
 import { buildBridgeChildEnv } from "./bridge-env.mjs";
+import { createDualClockWatchdog } from "./mcp-common-watchdog.mjs";
 import {
   expandMcpArguments,
   secretEnvironmentLine,
@@ -45,6 +46,14 @@ function positiveTimeout(name, fallback) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
+const CALL_IDLE_TIMEOUT_MS = positiveTimeout(
+  "MCP_CALL_IDLE_TIMEOUT_MS",
+  CALL_TIMEOUT_MS,
+);
+const CALL_MAX_TIMEOUT_MS = positiveTimeout(
+  "MCP_CALL_MAX_TIMEOUT_MS",
+  1_800_000,
+);
 const STARTUP_IDLE_TIMEOUT_MS = positiveTimeout(
   "MCP_STARTUP_IDLE_TIMEOUT_MS",
   DEFAULT_STARTUP_IDLE_TIMEOUT_MS,
@@ -121,84 +130,16 @@ function detailsFor(error) {
   return {};
 }
 
-// Startup has both a hard ceiling and an inactivity deadline. Docker pull
-// output, image/container state changes, and the transition into initialize
-// refresh the inactivity deadline. This prevents a slow but progressing pull
-// from being treated as a fixed initialize timeout, while still guaranteeing a
-// finite failure when Docker or the MCP gets stuck.
 function createStartupWatchdog(idleTimeoutMs, maxTimeoutMs) {
-  let done = false;
-  let failure = null;
-  let idleTimer = null;
-  let maxTimer = null;
-  const failureListeners = new Set();
-  let rejectAborted;
-  const aborted = new Promise((_resolve, reject) => {
-    rejectAborted = reject;
+  return createDualClockWatchdog(idleTimeoutMs, maxTimeoutMs, {
+    label: "startup",
+    createError: (kind, ms) =>
+      startupFailure(
+        kind === "idle"
+          ? `startup idle timeout after ${ms}ms without progress`
+          : `startup maximum timeout after ${ms}ms`,
+      ),
   });
-  // A timer may fire between awaits. Keep the rejection observed until the
-  // active startup operation races it.
-  void aborted.catch(() => {});
-
-  const clearTimers = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (maxTimer) clearTimeout(maxTimer);
-    idleTimer = null;
-    maxTimer = null;
-  };
-
-  const fail = (error) => {
-    if (done) return false;
-    done = true;
-    failure = error;
-    clearTimers();
-    for (const listener of failureListeners) listener(error);
-    failureListeners.clear();
-    rejectAborted(error);
-    return true;
-  };
-
-  const progress = () => {
-    if (done) return;
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      fail(
-        startupFailure(
-          `startup idle timeout after ${idleTimeoutMs}ms without progress`,
-        ),
-      );
-    }, idleTimeoutMs);
-  };
-
-  maxTimer = setTimeout(() => {
-    fail(startupFailure(`startup maximum timeout after ${maxTimeoutMs}ms`));
-  }, maxTimeoutMs);
-  progress();
-
-  return {
-    progress,
-    fail,
-    abort() {
-      fail(startupFailure("startup cancelled"));
-    },
-    complete() {
-      if (done) return;
-      done = true;
-      clearTimers();
-      failureListeners.clear();
-    },
-    race(promise) {
-      return Promise.race([promise, aborted]);
-    },
-    onFailure(listener) {
-      if (failure) {
-        queueMicrotask(() => listener(failure));
-        return () => {};
-      }
-      failureListeners.add(listener);
-      return () => failureListeners.delete(listener);
-    },
-  };
 }
 
 function runDockerCli(
@@ -294,22 +235,50 @@ let exitRequested = false;
 function rejectPending(error) {
   for (const [id, request] of pending) {
     pending.delete(id);
-    if (request.timer) clearTimeout(request.timer);
+    request.watchdog?.complete();
     request.reject(error);
   }
 }
 
-function callChild(method, params, timeoutMs = CALL_TIMEOUT_MS) {
+function callChild(
+  method,
+  params,
+  timeoutMs = CALL_IDLE_TIMEOUT_MS,
+  options = {},
+) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    let timer = null;
-    if (typeof timeoutMs === "number" && timeoutMs > 0) {
-      timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`timeout: ${method}`));
-      }, timeoutMs);
-    }
-    pending.set(id, { resolve, reject, timer });
+    const progressToken =
+      params &&
+      typeof params === "object" &&
+      params._meta &&
+      typeof params._meta === "object"
+        ? params._meta.progressToken
+        : undefined;
+    const idleMs =
+      typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : null;
+    const maxMs = idleMs
+      ? Math.max(idleMs, options.maxTimeoutMs ?? CALL_MAX_TIMEOUT_MS)
+      : null;
+    const watchdog = idleMs
+      ? createDualClockWatchdog(idleMs, maxMs, {
+          label: method,
+          createError: () => new Error(`timeout: ${method}`),
+          onTimeout: (error) => {
+            if (pending.delete(id)) {
+              reject(error);
+            }
+          },
+        })
+      : null;
+    pending.set(id, {
+      resolve,
+      reject,
+      watchdog,
+      progressToken,
+      onProgress:
+        typeof options.onProgress === "function" ? options.onProgress : null,
+    });
     try {
       if (!child?.stdin?.writable) {
         throw new Error("MCP child stdin is unavailable");
@@ -319,7 +288,7 @@ function callChild(method, params, timeoutMs = CALL_TIMEOUT_MS) {
       );
     } catch (error) {
       pending.delete(id);
-      if (timer) clearTimeout(timer);
+      watchdog?.complete();
       reject(error);
     }
   });
@@ -391,8 +360,32 @@ function attachChildListeners(watchdog) {
       if (msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
         const request = pending.get(msg.id);
         pending.delete(msg.id);
-        if (request.timer) clearTimeout(request.timer);
+        request.watchdog?.complete();
         request.resolve(msg);
+      } else if (msg.method === "notifications/progress") {
+        const token = msg.params?.progressToken;
+        let matched = [];
+        if (token !== undefined && token !== null) {
+          for (const request of pending.values()) {
+            if (request.progressToken === token) matched.push(request);
+          }
+        }
+        if (matched.length === 0 && pending.size === 1) {
+          const single = pending.values().next().value;
+          if (
+            single &&
+            (single.progressToken === undefined ||
+              single.progressToken === null ||
+              token === undefined ||
+              token === null)
+          ) {
+            matched = [single];
+          }
+        }
+        for (const request of matched) {
+          request.watchdog?.progress();
+          request.onProgress?.(msg);
+        }
       }
     }
   });
@@ -735,6 +728,45 @@ const server = http.createServer((req, res) => {
       res.end(
         JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: initResult }),
       );
+      return;
+    }
+    const wantsSseProgress =
+      req.headers["x-toolplane-stream-progress"] === "true" ||
+      (String(req.headers.accept || "").includes("text/event-stream") &&
+        msg.params &&
+        typeof msg.params === "object" &&
+        msg.params._meta?.progressToken !== undefined);
+    if (wantsSseProgress) {
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+      });
+      res.flushHeaders?.();
+      let closed = false;
+      res.once("close", () => {
+        closed = true;
+      });
+      const emitSse = (payload) => {
+        if (closed || res.destroyed) return;
+        res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+      try {
+        const reply = await callChild(
+          msg.method,
+          msg.params,
+          CALL_IDLE_TIMEOUT_MS,
+          { onProgress: emitSse },
+        );
+        emitSse({ ...reply, id: msg.id });
+      } catch (error) {
+        emitSse({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: messageFor(error) },
+        });
+      } finally {
+        if (!closed && !res.destroyed) res.end();
+      }
       return;
     }
     try {

@@ -32,7 +32,13 @@ const CreateToken = z
 // for every credential. Explicit invalid Bearer credentials never fall back.
 export async function sandboxManagementUser(req: Request) {
   const principal = await resolveRequestPrincipal(req);
-  if (!principal || principal.credential === "toolkit-token") return null;
+  if (
+    !principal ||
+    principal.credential === "toolkit-token" ||
+    principal.credential === "scoped-token"
+  ) {
+    return null;
+  }
   if (req.headers.get("origin") !== null && !isSameOriginRequest(req))
     return null;
   return principal.user;

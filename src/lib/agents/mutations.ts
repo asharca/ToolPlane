@@ -32,6 +32,7 @@ import {
   validatedOptionalBuiltinTools,
 } from "./agent-draft-mutations";
 import { AgentConfigurationError, uniqueIds } from "./agent-mutation-guards";
+import { GovernanceRulesSchema } from "@/lib/governance/contract";
 import { lockProvider } from "./provider-mutations";
 import { stopAgentChannelRunner } from "./channel-runtime";
 
@@ -261,6 +262,8 @@ export async function cloneAgent(
           reasoningEffort: true,
           streamRules: true,
           toolApproval: true,
+          governanceRules: true,
+          toolDiscoveryMode: true,
           taskTimeoutSeconds: true,
           mcpToolTimeoutSeconds: true,
           servers: {
@@ -306,6 +309,14 @@ export async function cloneAgent(
             ? { streamRules: source.streamRules as Prisma.InputJsonValue }
             : {}),
           ...(source.toolApproval ? { toolApproval: source.toolApproval } : {}),
+          ...(source.governanceRules != null
+            ? {
+                governanceRules:
+                  source.governanceRules as Prisma.InputJsonValue,
+              }
+            : {}),
+          toolDiscoveryMode:
+            source.toolDiscoveryMode === "deferred" ? "deferred" : "eager",
           taskTimeoutSeconds: source.taskTimeoutSeconds,
           mcpToolTimeoutSeconds: source.mcpToolTimeoutSeconds,
         },
@@ -576,6 +587,21 @@ export async function createConfiguredAgent(
         options,
         sandboxSlug,
       );
+      const governanceRules =
+        cfg.governanceRules && cfg.governanceRules.length > 0
+          ? (() => {
+              const parsed = GovernanceRulesSchema.safeParse(
+                cfg.governanceRules,
+              );
+              if (!parsed.success) {
+                throw new AgentConfigurationError(
+                  "Invalid tool governance rules.",
+                  "GOVERNANCE_RULES_INVALID",
+                );
+              }
+              return parsed.data as unknown as Prisma.InputJsonValue;
+            })()
+          : undefined;
       await tx.agent.update({
         where: { id: agent.id },
         data: {
@@ -595,6 +621,10 @@ export async function createConfiguredAgent(
           maxSteps: cfg.maxSteps,
           reasoningEffort: cfg.reasoningEffort ?? null,
           toolApproval: cfg.toolApproval ?? { mode: "off" },
+          ...(governanceRules ? { governanceRules } : {}),
+          ...(cfg.toolDiscoveryMode
+            ? { toolDiscoveryMode: cfg.toolDiscoveryMode }
+            : {}),
           secretObfuscation: cfg.secretObfuscation ?? true,
           taskTimeoutSeconds: cfg.taskTimeoutSeconds ?? null,
           mcpToolTimeoutSeconds: cfg.mcpToolTimeoutSeconds ?? null,

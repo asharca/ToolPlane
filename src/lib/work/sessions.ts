@@ -64,9 +64,26 @@ type CreateWorkSessionInput = {
   references?: ComposerReference[];
   reasoningEffort?: ReasoningEffort;
   modelOverride?: AgentModelOverride;
+  scopedTokenId?: string;
   /** A conversation this user prewarmed from the composer; reused only if still claimable. */
   prewarmedConversationId?: string;
 };
+
+function withSnapshotScopedToken(
+  snapshot: unknown,
+  scopedTokenId: string | null | undefined,
+): Prisma.InputJsonValue {
+  const base =
+    snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)
+      ? { ...(snapshot as Record<string, unknown>) }
+      : {};
+  if (scopedTokenId) {
+    base.scopedTokenId = scopedTokenId;
+  } else {
+    delete base.scopedTokenId;
+  }
+  return base as Prisma.InputJsonValue;
+}
 
 /** A prewarmed draft is reused while fresh; older drafts are only reaped. */
 const PREWARM_REUSE_MS = 10 * 60_000;
@@ -732,6 +749,7 @@ export async function createWorkSession(input: CreateWorkSessionInput) {
         knowledgeBaseIds: config.knowledgeBaseIds,
         sandboxId,
         workingDirectory,
+        ...(input.scopedTokenId ? { scopedTokenId: input.scopedTokenId } : {}),
       },
     });
   });
@@ -847,6 +865,7 @@ async function withWorkSessionInputLease(
 export async function resumeWorkSession(
   scope: WorkspaceScope,
   workSessionId: string,
+  options?: { scopedTokenId?: string | null },
 ): Promise<WorkSessionTransitionResult> {
   return withWorkSessionInputLease(scope.id, workSessionId, async (tx) => {
     const work = await tx.workSession.findFirst({
@@ -860,6 +879,15 @@ export async function resumeWorkSession(
         reason: "invalid_transition",
         status: work.status,
       } as const;
+    const prevSnapshot =
+      options?.scopedTokenId !== undefined
+        ? (
+            await tx.workSession.findUnique({
+              where: { id: workSessionId },
+              select: { runtimeSnapshot: true },
+            })
+          )?.runtimeSnapshot
+        : undefined;
     const updated = await updateWorkSessionStatus(
       tx,
       {
@@ -883,6 +911,14 @@ export async function resumeWorkSession(
         waitingQuestion: null,
         completedAt: null,
         cancelRequestedAt: null,
+        ...(options?.scopedTokenId !== undefined
+          ? {
+              runtimeSnapshot: withSnapshotScopedToken(
+                prevSnapshot,
+                options.scopedTokenId,
+              ),
+            }
+          : {}),
       },
     );
     return updated.count === 1
@@ -906,6 +942,7 @@ export async function appendWorkSessionInput(
     references?: ComposerReference[];
     reasoningEffort?: ReasoningEffort;
     modelOverride?: AgentModelOverride;
+    scopedTokenId?: string | null;
   } = {},
 ): Promise<WorkSessionTransitionResult> {
   const text = input.trim();
@@ -955,6 +992,15 @@ export async function appendWorkSessionInput(
       options.references,
     );
 
+    const prevSnapshot =
+      options.scopedTokenId !== undefined
+        ? (
+            await tx.workSession.findUnique({
+              where: { id: workSessionId },
+              select: { runtimeSnapshot: true },
+            })
+          )?.runtimeSnapshot
+        : undefined;
     const updated = await updateWorkSessionStatus(
       tx,
       { id: workSessionId, workspaceId, status: work.status },
@@ -967,6 +1013,14 @@ export async function appendWorkSessionInput(
         waitingQuestion: null,
         completedAt: null,
         cancelRequestedAt: null,
+        ...(options.scopedTokenId !== undefined
+          ? {
+              runtimeSnapshot: withSnapshotScopedToken(
+                prevSnapshot,
+                options.scopedTokenId,
+              ),
+            }
+          : {}),
       },
     );
     if (updated.count !== 1) {

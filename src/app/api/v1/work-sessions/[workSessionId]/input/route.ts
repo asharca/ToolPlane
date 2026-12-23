@@ -1,5 +1,6 @@
 import { withRequestLogging } from "@/lib/observability/http";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { normalizeReasoningEffort } from "@/lib/agents/constants";
 import { AgentModelOverrideSchema } from "@/lib/agents/chat-body";
 import { AgentModelOverrideError } from "@/lib/agents/turn-model";
@@ -32,8 +33,10 @@ export const POST = withRequestLogging(
     req: Request,
     { params }: { params: Promise<{ workSessionId: string }> },
   ) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     let body: {
       input?: unknown;
       attachmentIds?: unknown;
@@ -78,6 +81,12 @@ export const POST = withRequestLogging(
     const { workSessionId } = await params;
     const work = await getWorkSessionForUser(user.id, workSessionId);
     if (!work) return Response.json({ error: "Not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      route: "/api/v1/work-sessions/[workSessionId]/input",
+    });
+    if (denied) return denied;
     if (work.readOnly)
       return Response.json(
         { error: "Historical Agent sessions are read-only." },
@@ -136,6 +145,10 @@ export const POST = withRequestLogging(
         body.input,
         {
           a2aActorId: user.id,
+          scopedTokenId:
+            principal.credential === "scoped-token" && principal.token
+              ? principal.token.id
+              : null,
           ...(references.data.length ? { references: references.data } : {}),
           ...(attachments.length ? { uploadedById: user.id, attachments } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),

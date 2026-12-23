@@ -60,6 +60,7 @@ import {
 } from "@/lib/a2a/store";
 
 const LOCAL_FILE_INSTRUCTIONS = `Files: for large MCP results use mcp_result_to_file with the authorized tool name and its unchanged arguments. It saves the complete result (up to the administrator-configured file limit) and returns only a local path; normal MCP calls are unchanged. When publishing deliverable files with a2a_publish_artifact, use parts:[{path,mediaType}] or [{fileId}], not pasted bytes or private URLs. Never replay a tool after an unknown outcome or a result-save failure.`;
+const DEFERRED_DISCOVERY_INSTRUCTIONS = `Deferred Tool Discovery: external MCP tools are initially deferred to keep context compact. Call search_tools({ query, deploymentId?, limit? }) to find relevant MCP tools by intent or keyword, then call enable_tools({ names }) to activate their full schemas in the current turn before invoking them.`;
 const TASK_WORKFLOW_INSTRUCTIONS = [
   "Task execution workflow:",
   "- For quick questions or 1–2 step requests, respond or act directly without creating a todo list.",
@@ -424,6 +425,12 @@ export async function localTaskOptions(
     modelProxyBase: runtimeModelProxyBase(provider.id),
     runtimeAccessToken: token,
     nativeUiUrl: `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/tasks/${row.id}/ui`,
+    toolDiscoveryMode: agent.toolDiscoveryMode,
+    ...(agent.toolDiscoveryMode === "deferred"
+      ? {
+          toolDiscoveryUrl: `${sandboxRuntimeOrigin()}/api/v1/agent-runtime/tasks/${row.id}/tools/discover`,
+        }
+      : {}),
     workingDirectory: work ? grant.entryPolicy?.workingDirectory : undefined,
     contextFiles: agent.contextFiles,
     systemPrompt: [
@@ -444,6 +451,9 @@ export async function localTaskOptions(
         ? TASK_WORKFLOW_INSTRUCTIONS
         : undefined,
       LOCAL_FILE_INSTRUCTIONS,
+      agent.toolDiscoveryMode === "deferred"
+        ? DEFERRED_DISCOVERY_INSTRUCTIONS
+        : undefined,
       externalSandboxes.length || computer
         ? "Use sandbox_file_transfer to push one local workspace file to an attached external sandbox or pull one file back."
         : undefined,

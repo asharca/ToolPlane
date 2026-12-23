@@ -1,6 +1,7 @@
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { withRequestLogging } from "@/lib/observability/http";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { livePort } from "@/lib/process/supervisor";
 import { findAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
@@ -21,8 +22,10 @@ type Params = { params: Promise<{ workSessionId: string; path?: string[] }> };
 
 async function proxy(req: Request, { params }: Params) {
   const { workSessionId, path = [] } = await params;
-  const user = await resolveRequestUser(req);
-  if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const principal = await resolveRequestPrincipal(req);
+  if (!principal || principal.credential === "toolkit-token")
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const user = principal.user;
   const work = await db.workSession.findFirst({
     where: {
       id: workSessionId,
@@ -35,6 +38,12 @@ async function proxy(req: Request, { params }: Params) {
     },
   });
   if (!work) return Response.json({ error: "Not found" }, { status: 404 });
+  const denied = await enforceScopedPrincipal(req, principal, {
+    workspaceId: work.workspaceId,
+    agentId: work.agentId,
+    route: "/api/v1/work-sessions/[workSessionId]/sandbox/[[...path]]",
+  });
+  if (denied) return denied;
   const historical =
     work.runtimeKind !== "pi-sdk" ||
     work.agent.runtimeKind !== "pi-sdk" ||

@@ -163,6 +163,16 @@ export async function startRuntimeOwner(recover: () => Promise<void>) {
     ownership.status = "recovering";
     await ownership.maintenance.run(true, recover);
     ownership.ready();
+    try {
+      const { registerRuntimeNode } = await import("./nodes");
+      await registerRuntimeNode({ activeOperations: ownership.pending });
+    } catch (error) {
+      logSystemEvent("runtime.node.register_failed", {
+        domain: "runtime",
+        level: "warn",
+        error,
+      });
+    }
     logSystemEvent("runtime.owner.recovered", {
       domain: "runtime",
       durationMs: Date.now() - started,
@@ -182,6 +192,15 @@ export function shutdownRuntimeOwner(): Promise<boolean> {
   shutdownPromise = (async () => {
     const lost = ownership.status === "lost";
     if (!lost) ownership.status = "draining";
+    try {
+      const { setRuntimeNodeStatus, stopRuntimeNodeHeartbeat } = await import(
+        "./nodes"
+      );
+      stopRuntimeNodeHeartbeat();
+      await setRuntimeNodeStatus("draining", undefined, ownership.pending);
+    } catch {
+      /* best effort node draining marker */
+    }
     g.__toolplaneStopTimers?.();
     const stop = async () => {
       const work = await import("@/lib/work/coordinator");
@@ -245,6 +264,14 @@ export function shutdownRuntimeOwner(): Promise<boolean> {
         },
       });
     const clean = !lost && stopped && drained;
+    try {
+      const { setRuntimeNodeStatus } = await import("./nodes");
+      await setRuntimeNodeStatus("offline", undefined, 0, {
+        gracefulShutdown: clean,
+      });
+    } catch {
+      /* best effort node offline marker */
+    }
     await g.__toolplaneOwnerLease?.release(clean);
     ownership.status = "stopped";
     return clean;

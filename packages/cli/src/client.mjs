@@ -172,4 +172,63 @@ export class ToolPlaneClient {
       input,
     });
   }
+
+  listTokens(options = {}, workspaceOverride) {
+    const slug = encodeURIComponent(this.requireWorkspace(workspaceOverride));
+    const params = new URLSearchParams();
+    if (options.scopeKind) params.set("scopeKind", options.scopeKind);
+    if (options.includeRevoked) params.set("includeRevoked", "true");
+    const qs = params.toString();
+    return this.request(
+      "GET",
+      `/api/v1/workspaces/${slug}/tokens${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  createToken(input = {}, workspaceOverride) {
+    const slug = encodeURIComponent(this.requireWorkspace(workspaceOverride));
+    return this.request("POST", `/api/v1/workspaces/${slug}/tokens`, input);
+  }
+
+  revokeToken(tokenId, workspaceOverride) {
+    if (!tokenId) {
+      throw new ToolPlaneCliError("Missing tokenId.", {
+        code: "invalid_arguments",
+      });
+    }
+    const slug = encodeURIComponent(this.requireWorkspace(workspaceOverride));
+    return this.request(
+      "DELETE",
+      `/api/v1/workspaces/${slug}/tokens/${encodeURIComponent(tokenId)}`,
+    );
+  }
+
+  async probePublicJson(path) {
+    if (!this.url) {
+      throw new ToolPlaneCliError(
+        "Missing ToolPlane URL. Set TOOLPLANE_URL, pass --url, or run `tp login`.",
+        { code: "missing_url" },
+      );
+    }
+    const endpoint = `${this.url}${path}`;
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const text = await response.text();
+    let body = null;
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = { raw: text };
+      }
+    }
+    return {
+      ok: response.ok,
+      status: response.status,
+      body,
+    };
+  }
 }

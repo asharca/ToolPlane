@@ -370,10 +370,15 @@ export async function runNativeSessionExec(
             optionalBuiltinTools: options.optionalBuiltinTools ?? [],
             nativeSubagentPolicy: options.nativeSubagentPolicy,
             nativeUi: Boolean(options.nativeUiUrl),
+            toolDiscoveryMode: options.toolDiscoveryMode ?? "eager",
             workdir: exec.workdir,
             system: options.systemPrompt,
             skills: options.skills,
             streamRules: options.streamRules,
+            governanceRules:
+              routing?.runtimeKind === "pi-sdk"
+                ? routing.governanceRules
+                : undefined,
             pluginEnvSignature: sdk.pluginEnv?.signature ?? "",
           }),
         )

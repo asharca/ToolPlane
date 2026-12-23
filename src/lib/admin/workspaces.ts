@@ -2,7 +2,7 @@ import "server-only";
 import { Prisma, WorkspaceStatus } from "@prisma/client";
 import { db } from "@/lib/db";
 import { normalizeAdminPage } from "@/lib/admin/pagination";
-import { effectiveStatuses } from "@/lib/process/supervisor";
+import { effectiveStatusesAsync } from "@/lib/process/supervisor";
 import { killWorkspaceProcesses } from "@/lib/workspace/teardown";
 import { writeAudit } from "@/lib/observability/audit";
 
@@ -97,7 +97,7 @@ export async function getWorkspaceDetail(id: string) {
   });
   if (!workspace) return null;
 
-  const statuses = effectiveStatuses(workspace.deployments);
+  const statuses = await effectiveStatusesAsync(workspace.deployments);
   const now = new Date();
   const since24h = new Date(now.getTime() - 86_400_000);
   const since7d = new Date(now.getTime() - 7 * 86_400_000);

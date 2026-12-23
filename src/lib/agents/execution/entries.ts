@@ -166,6 +166,7 @@ export async function submitAgentEntry(
         : {}),
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(input.externalAppId ? { externalAppId: input.externalAppId } : {}),
+      ...(input.scopedTokenId ? { scopedTokenId: input.scopedTokenId } : {}),
     });
     const grant = await createLocalEntryGrant(
       tx,

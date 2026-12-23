@@ -33,6 +33,7 @@ import {
   configureTaskOutput,
   publishTaskText,
   publishTaskActivity,
+  publishTaskMcpProgress,
   publishTaskStage,
   publishTaskModel,
   publishTaskMessageQueue,
@@ -226,6 +227,24 @@ export const executeLocalTask: TaskExecutor = async (row, signal, lease) => {
           await recordTaskToolActivity(db, grant, row.id, activity);
         }
         await observer?.onActivity?.(activity);
+      },
+      onMcpProgress: async (progress) => {
+        publishTaskMcpProgress(row.id, progress);
+        await observer?.onActivity?.({
+          type: "tool",
+          status: "running",
+          toolCallId: progress.toolCallId,
+          deploymentId: progress.deploymentId,
+          ...(progress.progress !== undefined
+            ? { progress: progress.progress }
+            : {}),
+          ...(progress.total !== undefined
+            ? { progressTotal: progress.total }
+            : {}),
+          ...(progress.message !== undefined
+            ? { progressMessage: progress.message }
+            : {}),
+        });
       },
       onExecutionStage,
       onModelSelected: ({ model }) => publishTaskModel(row.id, model),

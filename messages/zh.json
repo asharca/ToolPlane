@@ -334,7 +334,31 @@
         "rotate": "重置公开 ID",
         "rotatePrompt": "重置公开 ID？现有嵌入代码与访客会话将立即失效。",
         "rotated": "公开 ID 已重置"
-      }
+      },
+      "manageAllKeys": "前往访问与密钥中心管理",
+      "rateLimitsAndPolicy": "速率限制与权限",
+      "approvalWebhookTitle": "审批回调 Webhook",
+      "approvalWebhookDescription": "当智能体工具需要人工审批时接收带签名的 HTTP 回调。",
+      "approvalWebhookUrl": "回调地址",
+      "approvalWebhookSecret": "签名密钥",
+      "approvalWebhookSecretSet": "已配置",
+      "approvalWebhookSecretPlaceholder": "留空以保留现有密钥",
+      "clearApprovalWebhookSecret": "清除签名密钥",
+      "saveWebhook": "保存回调配置",
+      "usageReportTitle": "用量与成本报表",
+      "usageRange7d": "近 7 天",
+      "usageRange30d": "近 30 天",
+      "usageLoad": "加载报表",
+      "usageLoading": "正在加载用量报表…",
+      "usageLoadFailed": "无法加载用量报表。",
+      "usageTotalTurns": "总回合数",
+      "usageCompleted": "已完成",
+      "usageFailed": "失败",
+      "usageAvgLatency": "平均延迟",
+      "usageCost": "总费用",
+      "usageTokens": "Token（输入 / 输出）",
+      "usageNoData": "该时间段内暂无调用记录。",
+      "usageByEndUser": "终端用户分布"
     },
     "messageQueue": {
       "steer": "插话",
@@ -704,7 +728,10 @@
       "sellSkills": "出售技能",
       "sourceCode": "源码仓库",
       "version": "版本",
-      "accountMenu": "账户菜单"
+      "accountMenu": "账户菜单",
+      "accessKeys": "访问与密钥",
+      "more": "更多",
+      "less": "收起"
     },
     "plugins": {
       "catalog": {
@@ -2200,7 +2227,16 @@
         "configureEnv": "配置环境变量"
       },
       "filterByProvider": "按提供商筛选",
-      "allProviders": "全部提供商"
+      "allProviders": "全部提供商",
+      "advancedGovernanceOps": "高级治理与运维",
+      "toolGovernance": {
+        "title": "工具治理与审批",
+        "description": "统一配置工具审批策略（允许、询问、阻止）与基于规则的提醒或拦截。"
+      },
+      "toolDiscoveryMode": "工具发现模式",
+      "toolDiscoveryModeDescription": "延迟发现仅在需要时通过 search_tools 与 enable_tools 按需加载完整工具 Schema。",
+      "toolDiscoveryEager": "即时加载（全部工具）",
+      "toolDiscoveryDeferred": "延迟发现（按需加载）"
     },
     "conversationOperations": {
       "channelCommandOnly": "/new 仅用于消息频道。",
@@ -3131,7 +3167,19 @@
         "samplingQuotaWarning": "开启后，此 MCP 发起的采样请求将调用工作区配置的模型提供商并消耗工作区模型配额。请仅对受信任的 MCP 开启。",
         "samplingManageOnly": "需要工作区管理权限才能更改采样设置。",
         "samplingSaved": "采样设置已更新。"
-      }
+      },
+      "configRevisionsCollapse": "配置修订历史",
+      "resolvedConfigCollapse": "解析后的运行配置",
+      "runtimeFilesCollapse": "配置与运行时文件",
+      "placementCollapse": "智能体沙箱放置",
+      "runtimeTargetCollapse": "运行目标",
+      "samplingCollapse": "MCP 采样",
+      "governancePolicyCollapse": "网关治理策略",
+      "governancePolicyDefault": "默认动作",
+      "governancePolicyRules": "{count} 条规则",
+      "governancePolicyEmpty": "尚未配置网关治理规则，默认允许工具调用。",
+      "cloneCollapse": "克隆 MCP",
+      "maintenanceCollapse": "维护操作"
     },
     "skills": {
       "title": "技能",
@@ -4092,7 +4140,19 @@
         "FORBIDDEN": "发起人已没有权限",
         "CONFLICT": "任务已被接管或版本已变化",
         "INVALID_REQUEST": "模型配置无效，或返回内容不符合要求"
-      }
+      },
+      "promoteFeedbackButton": "将反馈与故障沉淀为评测用例",
+      "promoteFeedbackResult": "已沉淀 {created} 条新用例，跳过 {skipped} 条已有记录。",
+      "modelMigrationTitle": "跨模型迁移回归评测",
+      "modelMigrationHelp": "使用选中的评测用例对比当前修订与目标模型的质量、费用及工具错误率变化。",
+      "targetModel": "目标模型",
+      "selectTargetModel": "选择目标模型",
+      "baselineVersion": "基线版本",
+      "runMigrationEval": "运行迁移回归",
+      "migrationSummaryLabel": "模型迁移",
+      "qualityDelta": "质量变化",
+      "costDelta": "费用变化",
+      "toolErrorDelta": "工具错误率变化"
     },
     "revisionUpdate": {
       "title": "此会话使用 v{from}，默认配置已更新到 v{to}。",
@@ -4899,7 +4959,49 @@
       "createOneAboveToConnectAnAgentOrCli": "在上方创建一个以连接智能体或 CLI。",
       "untitledToken": "未命名令牌",
       "neverUsed": "从未使用",
-      "created": "创建于"
+      "created": "创建于",
+      "hubTitle": "访问与密钥",
+      "hubDescription": "统一管理个人令牌、受限能力令牌、外部应用密钥与沙箱 MCP 授权。",
+      "manageAllInHub": "前往工作区访问与密钥中心",
+      "tabApiTokens": "API 与受限令牌",
+      "tabExternalAppKeys": "外部应用密钥",
+      "tabSandboxGrants": "沙箱 MCP 授权",
+      "accessPreset": "访问预设",
+      "presetPersonal": "个人账户",
+      "presetScoped": "工作区受限能力",
+      "presetPersonalHint": "拥有你账户在所属工作区下的完整访问权限。",
+      "presetScopedHint": "限定特定 MCP 服务、智能体、工具权限、有效期与速率限制。",
+      "scopeAndQuotas": "权限范围与配额",
+      "deployments": "MCP 服务",
+      "deploymentsAll": "全部工作区 MCP 服务（不选则不限制）",
+      "agents": "智能体",
+      "agentsAll": "全部工作区智能体（不选则不限制）",
+      "toolMode": "工具权限",
+      "toolModeAll": "全部允许的工具",
+      "toolModeReadonly": "仅只读工具",
+      "toolModeAllowlist": "指定工具白名单",
+      "allowedTools": "允许的工具名称",
+      "allowedToolsPlaceholder": "read_file, list_dir（逗号或换行分隔）",
+      "expiresInDays": "有效期（天）",
+      "expiresNever": "永不过期",
+      "rpmLimit": "速率限制（次/分钟）",
+      "rpmUnlimited": "不限",
+      "scopeBadgePersonal": "个人",
+      "scopeBadgeScoped": "受限",
+      "expiresAt": "过期时间 {date}",
+      "rpmBadge": "{rpm} 次/分钟",
+      "allDeployments": "全部 MCP",
+      "allAgents": "全部智能体",
+      "createFailed": "创建令牌失败。",
+      "revokeFailed": "撤销凭据失败。",
+      "noExternalAppKeys": "暂无外部应用密钥",
+      "noExternalAppKeysDesc": "在外部应用详情中创建密钥，即可通过兼容 OpenAI 的接口调用 ToolPlane。",
+      "externalAppNoAccess": "需要智能体管理权限才能查看外部应用密钥。",
+      "openApp": "打开应用",
+      "noSandboxGrants": "暂无沙箱 MCP 授权",
+      "noSandboxGrantsDesc": "为可导出的沙箱创建 MCP 授权后将显示在此处。",
+      "openSandbox": "打开沙箱",
+      "allowedToolsRequired": "白名单模式至少需要填写一个允许的工具名称。"
     },
     "sandboxes": {
       "image": "镜像",
@@ -5465,7 +5567,8 @@
         "VM_EGRESS_PROXY_UNAVAILABLE": "此服务器未启用出站代理，暂不能限制访问。",
         "VM_DESKTOP_UNAVAILABLE": "这台电脑还没有桌面环境。",
         "VM_NOT_RUNNING": "电脑未运行，请先启动。"
-      }
+      },
+      "mcpManageAllGrants": "前往访问与密钥中心管理"
     },
     "modelProviderNotice": {
       "title": "先添加模型提供商",

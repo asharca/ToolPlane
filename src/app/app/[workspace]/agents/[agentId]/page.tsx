@@ -190,6 +190,8 @@ export default async function AgentDetailPage({
           toolApproval: ToolApprovalPolicySchema.parse(
             agent.toolApproval ?? { mode: "off" },
           ),
+          toolDiscoveryMode:
+            agent.toolDiscoveryMode === "deferred" ? "deferred" : "eager",
           secretObfuscation: agent.secretObfuscation,
           providers: providers.map((provider) => ({
             id: provider.id,

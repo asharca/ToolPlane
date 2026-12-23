@@ -29,6 +29,15 @@ process.env.NODE_ENV = "production";
 process.env.NEXT_MANUAL_SIG_HANDLE = "1";
 process.chdir(appRoot);
 
+const processRole = (process.env.TOOLPLANE_PROCESS_ROLE || "all")
+  .trim()
+  .toLowerCase();
+if (!["all", "web", "runtime"].includes(processRole)) {
+  throw new Error(
+    `Invalid TOOLPLANE_PROCESS_ROLE: ${process.env.TOOLPLANE_PROCESS_ROLE}`,
+  );
+}
+
 const requiredFiles = JSON.parse(
   fs.readFileSync(
     path.join(appRoot, ".next", "required-server-files.json"),
@@ -98,7 +107,8 @@ async function shutdown() {
   for (const server of servers) server.close();
   const timeout = setTimeout(() => process.exit(1), 50_000);
   try {
-    const clean = await globalThis.__toolplaneShutdown?.();
+    const clean =
+      processRole === "web" ? true : await globalThis.__toolplaneShutdown?.();
     for (const server of servers) server.closeAllConnections?.();
     clearTimeout(timeout);
     process.exit(clean === false ? 1 : 0);
