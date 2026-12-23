@@ -366,7 +366,8 @@ export function McpIntakeDraftCard({
             className={jsonEditor ? "grid gap-5 lg:grid-cols-2" : "space-y-4"}
           >
             <div className="min-w-0 space-y-4">
-              {draft.reachability === "unreachable" ? (
+              {draft.reachability === "unreachable" ||
+              draft.reachability === "notMcp" ? (
                 <p
                   role="status"
                   className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400"
@@ -375,7 +376,13 @@ export function McpIntakeDraftCard({
                     className="size-3.5 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>{t("intake.unreachableWarning")}</span>
+                  <span>
+                    {t(
+                      draft.reachability === "notMcp"
+                        ? "intake.notMcpWarning"
+                        : "intake.unreachableWarning",
+                    )}
+                  </span>
                 </p>
               ) : null}
 

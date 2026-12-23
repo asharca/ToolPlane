@@ -2651,6 +2651,7 @@
         "showSecret": "显示",
         "hideSecret": "隐藏",
         "unreachableWarning": "暂时无法访问此端点，仍可先保存配置。",
+        "notMcpWarning": "地址有响应，但不像 MCP 端点。请检查路径（常见为 /mcp），仍可先保存配置。",
         "setupRequiredNote": "留空必填项将以「{status}」状态保存，补齐后再启动。",
         "signInWith": "使用 {name} 登录",
         "signingIn": "正在跳转登录…",

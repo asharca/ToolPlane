@@ -53,13 +53,18 @@ async function readProbeReply(
     session: typeof session === "string" ? session : undefined,
     version: typeof version === "string" ? version : undefined,
   };
-  if (reply.status < 200 || reply.status >= 300 || notification) {
+  const contentType = response.headers["content-type"]?.toLowerCase();
+  // A web page is never an MCP reply; do not spend the body budget on it.
+  if (
+    reply.status < 200 ||
+    reply.status >= 300 ||
+    notification ||
+    contentType?.startsWith("text/html")
+  ) {
     response.destroy();
     return reply;
   }
-  const stream = response.headers["content-type"]
-    ?.toLowerCase()
-    .startsWith("text/event-stream");
+  const stream = contentType?.startsWith("text/event-stream");
   const decoder = new TextDecoder();
   let pending = "";
   for await (const chunk of response) {
@@ -185,7 +190,12 @@ async function probe(
     {},
     1,
   );
-  if (reply.status >= 200 && reply.status < 300) {
+  const initialized = reply.status >= 200 && reply.status < 300;
+  if (initialized) {
+    if (property(reply.data, "jsonrpc") !== "2.0") {
+      entry.draft.reachability = "notMcp";
+      return;
+    }
     const version =
       reply.version ??
       property(property(reply.data, "result"), "protocolVersion") ??
@@ -218,7 +228,17 @@ async function probe(
         ? { type: "oauth", issuer: null, client: "missing" }
         : { type: "static" };
     }
-  } else entry.draft.reachability = "unreachable";
+  } else {
+    // Timeouts, throttling and server errors may pass; a refused `initialize`
+    // otherwise means the address does not speak MCP.
+    entry.draft.reachability =
+      initialized ||
+      reply.status >= 500 ||
+      reply.status === 408 ||
+      reply.status === 429
+        ? "unreachable"
+        : "notMcp";
+  }
 }
 
 export async function probeRemoteDrafts(entries: IntakeEntry[]) {
