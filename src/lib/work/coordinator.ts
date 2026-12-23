@@ -148,6 +148,8 @@ type WorkTracePart =
       type: "work-runtime";
       runtimeKind: string;
       status: "completed" | "failed" | "cancelled";
+      /** Why this turn failed; the session only keeps its latest failure. */
+      text?: WorkFailureValue;
     };
 
 type WorkProcessPart = Exclude<WorkTracePart, { type: "work-runtime" }>;
@@ -336,6 +338,7 @@ async function executeWork(workSessionId: string) {
   let activeReasoningStartedAt: number | undefined;
   const stageMarks: NonNullable<WorkTurnTiming["stages"]> = [];
   let runtimeStatus: "completed" | "failed" | "cancelled" = "completed";
+  let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
   let tracePersisted = false;
   let contextUsage: ContextUsageSnapshot | undefined;
   let budgetWarning: BudgetWarning | undefined;
@@ -672,10 +675,10 @@ async function executeWork(workSessionId: string) {
             type: "work-runtime",
             runtimeKind: work.runtimeKind,
             status: runtimeStatus,
+            ...(runtimeStatus === "failed" ? { text: failureCode } : {}),
           },
         ];
   };
-  let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
   try {
     const stillRunning = await db.workSession.count({
       where: { id: work.id, status: "running" },
