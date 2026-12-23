@@ -712,14 +712,15 @@ export function WorkspaceAssistantChat({
     setDraftUploading(true);
     setError(null);
     try {
-      const uploaded = await uploadWorkspaceAttachments({
+      const result = await uploadWorkspaceAttachments({
         attachmentUploadUrl: `/api/v1/workspaces/${workspaceId}/attachments`,
         selected: list,
         existingCount: draftFiles.length,
         limitReachedMessage: agentsT("attachmentLimitReached", { count: 5 }),
-        uploadFailedMessage: agentsT("attachmentUploadFailed"),
+        t: agentsT,
       });
-      setDraftFiles((previous) => [...previous, ...uploaded]);
+      setDraftFiles((previous) => [...previous, ...result.uploaded]);
+      if (result.error) setError(result.error.message);
     } catch (cause) {
       setError(displayErrorText(cause, agentsT("attachmentUploadFailed")));
     } finally {

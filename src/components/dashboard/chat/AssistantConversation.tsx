@@ -1362,14 +1362,15 @@ export function AssistantConversation({
     setUploading(true);
     setError(null);
     try {
-      const uploaded = await uploadWorkspaceAttachments({
+      const result = await uploadWorkspaceAttachments({
         attachmentUploadUrl,
         selected: list,
         existingCount: files.length,
         limitReachedMessage: composerT("attachmentLimitReached", { count: 5 }),
-        uploadFailedMessage: composerT("attachmentUploadFailed"),
+        t: composerT,
       });
-      setFiles((previous) => [...previous, ...uploaded]);
+      setFiles((previous) => [...previous, ...result.uploaded]);
+      if (result.error) setError(result.error.message);
     } catch (cause) {
       setError(displayErrorText(cause, composerT("attachmentUploadFailed")));
     } finally {
