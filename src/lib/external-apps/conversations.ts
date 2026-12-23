@@ -89,6 +89,8 @@ export async function bindConversation(
       data: {
         appId: principal.appId,
         subjectHash: principal.subjectHash,
+        widgetPublicId:
+          principal.auth.kind === "widget" ? principal.auth.publicId : null,
         metadata,
         ...owner,
       },
@@ -242,16 +244,22 @@ export async function hasActiveTurn(
   return active > 0;
 }
 
-export async function countActiveTurns(appId: string): Promise<number> {
+export async function countActiveTurns(
+  appId: string,
+  options: { widgetOnly?: boolean } = {},
+): Promise<number> {
+  const widgetFilter = options.widgetOnly
+    ? { widgetPublicId: { not: null } }
+    : {};
   const [turns, conversations] = await Promise.all([
     db.chatTurn.count({
       where: {
         status: "pending",
-        thread: { externalConversation: { is: { appId } } },
+        thread: { externalConversation: { is: { appId, ...widgetFilter } } },
       },
     }),
     db.externalAppConversation.findMany({
-      where: { appId, conversationId: { not: null } },
+      where: { appId, conversationId: { not: null }, ...widgetFilter },
       select: { conversationId: true },
     }),
   ]);
@@ -268,6 +276,10 @@ export async function countActiveTurns(appId: string): Promise<number> {
         })
       : 0)
   );
+}
+
+export function countActiveWidgetTurns(appId: string): Promise<number> {
+  return countActiveTurns(appId, { widgetOnly: true });
 }
 
 export async function deleteExternalConversation(
@@ -340,7 +352,14 @@ export async function externalAccessIsLive(
         id: bindingId,
         appId: principal.appId,
         subjectHash: principal.subjectHash,
-        app: { status: "active", keys: { some: {} } },
+        app:
+          principal.auth.kind === "widget"
+            ? {
+                status: "active",
+                widgetEnabled: true,
+                widgetPublicId: principal.auth.publicId,
+              }
+            : { status: "active", keys: { some: {} } },
       },
     }),
   );

@@ -183,7 +183,10 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
-      { source: "/:path*", headers: securityHeaders() },
+      {
+        source: "/:path((?!embed(?:/|$)).*)",
+        headers: securityHeaders(),
+      },
       {
         source: "/app/:workspace/:path+",
         headers: securityHeaders(process.env.NODE_ENV, true),

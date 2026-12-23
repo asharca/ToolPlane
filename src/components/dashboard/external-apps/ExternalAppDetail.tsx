@@ -28,6 +28,7 @@ import {
   updateExternalAppAction,
 } from "@/lib/external-apps/actions";
 import type { ExternalAppDetail } from "@/lib/external-apps/service";
+import { ExternalAppWidgetSection } from "./ExternalAppWidgetSection";
 import { useExternalAppAction } from "./useExternalAppAction";
 
 type AppView = Omit<ExternalAppDetail, "keys"> & {
@@ -44,7 +45,8 @@ export function ExternalAppDetailView({
   slug,
   app,
   endpoint,
-}: SectionProps & { endpoint: string }) {
+  appOrigin,
+}: SectionProps & { endpoint: string; appOrigin: string }) {
   const t = useTranslations("console.externalApps");
   const router = useRouter();
   const { pending, run } = useExternalAppAction();
@@ -93,6 +95,7 @@ export function ExternalAppDetailView({
         </div>
       </DashboardPanel>
       <Settings slug={slug} app={app} />
+      <ExternalAppWidgetSection slug={slug} app={app} appOrigin={appOrigin} />
       <form
         action={() =>
           run(

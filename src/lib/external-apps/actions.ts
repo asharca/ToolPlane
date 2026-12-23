@@ -12,9 +12,12 @@ import {
   deleteExternalApp,
   ExternalAppInput,
   ExternalAppSettings,
+  ExternalAppWidgetSettings,
   revokeExternalAppKey,
+  rotateExternalAppWidgetId,
   setExternalAppActive,
   updateExternalApp,
+  updateExternalAppWidget,
 } from "./service";
 
 /** Reasons the console can translate; details stay in the log. */
@@ -40,7 +43,13 @@ async function manage<T>(
     if (error instanceof ExternalAppError)
       return {
         ok: false,
-        error: error.code === "conversation_busy" ? "busy" : "notFound",
+        error:
+          error.code === "conversation_busy"
+            ? "busy"
+            : error.code === "invalid_request" ||
+                error.code === "origin_not_allowed"
+              ? "invalid"
+              : "notFound",
       };
     logSystemEvent("external_app.management_failed", {
       domain: "agent",
@@ -98,4 +107,21 @@ export async function revokeExternalAppKeyAction(
   keyId: string,
 ) {
   return manage(slug, (scope) => revokeExternalAppKey(scope, id, keyId));
+}
+
+export async function updateExternalAppWidgetAction(
+  slug: string,
+  id: string,
+  input: unknown,
+) {
+  return manage(slug, (scope) =>
+    updateExternalAppWidget(scope, id, ExternalAppWidgetSettings.parse(input)),
+  );
+}
+
+export async function rotateExternalAppWidgetIdAction(
+  slug: string,
+  id: string,
+) {
+  return manage(slug, (scope) => rotateExternalAppWidgetId(scope, id));
 }

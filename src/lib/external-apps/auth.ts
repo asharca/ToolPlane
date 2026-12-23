@@ -21,6 +21,17 @@ export type ExternalAppTarget =
   | { kind: "assistant"; id: string }
   | { kind: "agent"; id: string };
 
+export type ExternalAppAuth =
+  | { kind: "key" }
+  | {
+      kind: "widget";
+      publicId: string;
+      widgetMaxConcurrent: number;
+      visitorRpm: number;
+      visitorDaily: number;
+      visitorKey: string;
+    };
+
 /** One authenticated app. Its scope is the live authority turns run with. */
 export type ExternalAppPrincipal = {
   appId: string;
@@ -30,6 +41,7 @@ export type ExternalAppPrincipal = {
   sharedMcpIds: string[];
   dailyTurnLimit: number;
   maxConcurrent: number;
+  auth: ExternalAppAuth;
 };
 
 /** The app acting for exactly one of its end users. */
@@ -56,6 +68,21 @@ function hashEndUser(appId: string, endUser: string): string {
   if (!secret) throw new Error("AUTH_SECRET environment variable is not set");
   return createHmac("sha256", secret)
     .update(`toolplane:external-app:end-user\0${appId}\0${endUser}`)
+    .digest("base64url");
+}
+
+/** Strictly disjoint from server-API end-user hashes. */
+export function hashWidgetVisitor(
+  appId: string,
+  publicId: string,
+  visitorId: string,
+): string {
+  const secret = runtimeEnv("AUTH_SECRET");
+  if (!secret) throw new Error("AUTH_SECRET environment variable is not set");
+  return createHmac("sha256", secret)
+    .update(
+      `toolplane:external-app:widget-visitor\0${appId}\0${publicId}\0${visitorId}`,
+    )
     .digest("base64url");
 }
 
@@ -130,6 +157,7 @@ export async function authenticateExternalApp(
     sharedMcpIds: app.sharedMcpIds,
     dailyTurnLimit: app.dailyTurnLimit,
     maxConcurrent: app.maxConcurrent,
+    auth: { kind: "key" },
   };
 }
 
@@ -144,13 +172,26 @@ export async function authenticateExternalUser(
 }
 
 export function takeDailyTurn(principal: ExternalAppPrincipal) {
-  return limited(() =>
-    takeUsageCounters([
-      {
-        key: `external-app:${principal.appId}:turns`,
-        limit: principal.dailyTurnLimit,
-        seconds: 86_400,
-      },
-    ]),
-  );
+  const counters =
+    principal.auth.kind === "widget"
+      ? [
+          {
+            key: `external-app-widget:${principal.appId}:visitor:${principal.auth.visitorKey}:turns`,
+            limit: principal.auth.visitorDaily,
+            seconds: 86_400,
+          },
+          {
+            key: `external-app:${principal.appId}:turns`,
+            limit: principal.dailyTurnLimit,
+            seconds: 86_400,
+          },
+        ]
+      : [
+          {
+            key: `external-app:${principal.appId}:turns`,
+            limit: principal.dailyTurnLimit,
+            seconds: 86_400,
+          },
+        ];
+  return limited(() => takeUsageCounters(counters));
 }

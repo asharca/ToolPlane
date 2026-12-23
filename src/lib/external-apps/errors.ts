@@ -3,6 +3,8 @@ import { defineFailures, type FailureCodeOf } from "@/lib/errors/registry";
 const externalAppFailures = defineFailures({
   invalid_api_key: "The app key is invalid, revoked, or was sent by a browser.",
   app_disabled: "This external app is disabled or can no longer run.",
+  widget_not_found: "This widget is unavailable.",
+  origin_not_allowed: "This request origin is not allowed.",
   end_user_required:
     "Send the end user's stable ID in the X-ToolPlane-End-User header.",
   invalid_request: "The request is invalid.",
@@ -42,6 +44,8 @@ export type ExternalAppErrorCode = FailureCodeOf<typeof externalAppFailures>;
 const STATUS: Record<ExternalAppErrorCode, number> = {
   invalid_api_key: 401,
   app_disabled: 403,
+  widget_not_found: 404,
+  origin_not_allowed: 403,
   end_user_required: 400,
   invalid_request: 400,
   unsupported_parameter: 400,

@@ -41,12 +41,12 @@ export async function readExternalBody<T>(
 }
 
 /** One boundary for every external route: fixed codes out, details to the log. */
-export function externalRoute<C>(
-  path: string,
+export function withExternalAppErrors<C>(
+  routeLabel: string,
   handler: (request: Request, context: C) => Promise<Response>,
 ) {
   return withRequestLogging(
-    `${EXTERNAL_API_PATH}${path}`,
+    routeLabel,
     async (request: Request, context: C) => {
       try {
         return await handler(request, context);
@@ -65,6 +65,13 @@ export function externalRoute<C>(
       }
     },
   );
+}
+
+export function externalRoute<C>(
+  path: string,
+  handler: (request: Request, context: C) => Promise<Response>,
+) {
+  return withExternalAppErrors(`${EXTERNAL_API_PATH}${path}`, handler);
 }
 
 export function externalJson(body: unknown): Response {

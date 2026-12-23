@@ -98,7 +98,13 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   console, export, search and file queries exclude external conversations and files.
   An authenticated MCP connection runs with that end user's headers unless the app
   lists it in `sharedMcpIds`; never fall back to the workspace credential, and never
-  persist or log those headers.
+  persist or log those headers. Optional public website widgets (`widget.ts`,
+  `/embed/widget.js`, `/embed/apps/[publicId]`, `/api/embed/apps/[publicId]/*`)
+  use `widgetPublicId` (`tpw_...`), HMAC-signed anonymous visitor tokens (`tpv1.*`),
+  and browser-enforced `CSP frame-ancestors` allowlists (no wildcards); they never
+  read `mcp_session` cookies, reject file uploads and `tools` credentials, force
+  foreground streaming, and require explicit confirmation plus a hard max-2
+  concurrency cap for Pi Agent targets.
 - Return plaintext API tokens only at creation; persist only their hashes.
   Keep credentials out of logs, test artifacts, and committed files.
 - VM computers use isolated libvirt ports, filtered egress and encrypted SSH credentials. Mount the host-privileged libvirt socket only with the opt-in KVM Compose override.
@@ -195,7 +201,7 @@ sandboxes, and agents. Route groups do not appear in URLs:
 | Work lifecycle and conversation display | `src/lib/work/lifecycle.ts`, `state-machine.ts`; `src/lib/conversation/content-projection.ts` is shared by live, saved, and exported output. |
 | Messaging channels | [Messaging platforms](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_MESSAGING_PLATFORMS); `src/lib/agents/channel-*.ts` |
 | Public agent API | [Agent public API](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_PUBLIC_API); `src/lib/agents/public-api/` |
-|External apps|`src/lib/external-apps/` (`auth.ts`, `responses.ts`, `conversations.ts`, `files.ts`, `assistant-target.ts`, `agent-target.ts`, `mcp-identity.ts`); `src/app/api/openai/v1/`. A server key selects one Assistant or Agent. The API is OpenAI's Responses, Conversations and Files contract: type wire objects with the `openai` package, refuse parameters it cannot honor, and test through the official SDK instead of adding endpoints or event shapes. Assistant execution is shared with the console through `src/lib/chat/turn.ts`.|
+|External apps|`src/lib/external-apps/` (`auth.ts`, `widget.ts`, `responses.ts`, `conversations.ts`, `files.ts`, `assistant-target.ts`, `agent-target.ts`, `mcp-identity.ts`); `src/app/api/openai/v1/`, `/embed/widget.js`, `/embed/apps/[publicId]`, `/api/embed/apps/[publicId]/*`. See [外部应用文档](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/EXTERNAL_APPS). A server key selects one Assistant or Agent. The API is OpenAI's Responses, Conversations and Files contract: type wire objects with the `openai` package, refuse parameters it cannot honor, and test through the official SDK instead of adding endpoints or event shapes. Assistant execution is shared with the console through `src/lib/chat/turn.ts`. Optional website widgets add a zero-backend Shadow DOM `<script>` loader + same-origin iframe chat with `CSP frame-ancestors` allowlists and per-visitor quotas.|
 |Workspace control MCP| [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP); `src/lib/agents/control-mcp.ts`, `control-service.ts`; creation accepts `pi-sdk` and produces an unauthorized draft requiring explicit revision review/application. |
 | Agents in plugin packages | `src/lib/plugins/agent-sync.ts`, `src/lib/pi-packages/manifest.ts`; immutable releases use allowlisted manifests without secrets. The former Agent market was removed. |
 

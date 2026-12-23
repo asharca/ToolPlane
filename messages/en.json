@@ -296,6 +296,41 @@
         "notFound": "Not found, or the limit was reached",
         "busy": "Some conversations are still stopping. The app is disabled; delete it again shortly.",
         "failed": "The operation failed"
+      },
+      "widget": {
+        "title": "Website widget",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "enableToggle": "Enable website widget",
+        "agentWarning": "Enabling a public widget for an Agent lets anonymous visitors start isolated sandbox sessions. Maximum widget concurrency is capped at 2.",
+        "agentConfirm": "I understand anonymous visitors can run this Agent publicly.",
+        "mcpWarning": "MCP connections that require user tokens or are unshared cannot be used by anonymous widget visitors.",
+        "allowedOrigins": "Allowed origins",
+        "allowedOriginsHint": "One origin per line, e.g. https://example.com. Wildcards and paths are not allowed.",
+        "widgetTitle": "Display title",
+        "welcomeMessage": "Welcome message",
+        "placeholder": "Input placeholder",
+        "starterPrompts": "Starter prompts",
+        "starterPromptsHint": "One prompt per line (up to 4).",
+        "position": "Position",
+        "positionRight": "Bottom right",
+        "positionLeft": "Bottom left",
+        "theme": "Theme",
+        "themeAuto": "Auto",
+        "themeLight": "Light",
+        "themeDark": "Dark",
+        "accentColor": "Accent color",
+        "visitorRpm": "Requests per visitor / min",
+        "visitorDaily": "Messages per visitor / day",
+        "maxConcurrent": "Widget running at once",
+        "save": "Save widget",
+        "saved": "Widget saved",
+        "snippet": "Embed snippet",
+        "copy": "Copy",
+        "preview": "Preview",
+        "rotate": "Reset embed ID",
+        "rotatePrompt": "Reset the embed ID? Existing snippets and active widget sessions will stop working.",
+        "rotated": "Embed ID reset"
       }
     },
     "messageQueue": {
@@ -6291,5 +6326,19 @@
       "loadError": "Unable to load this image.",
       "panHelp": "When zoomed in, drag the image to pan, or keep this control focused and use the arrow keys."
     }
+  },
+  "embed": {
+    "unavailableTitle": "Assistant unavailable",
+    "unavailableDescription": "This widget is disabled or not configured.",
+    "newConversation": "New conversation",
+    "close": "Close",
+    "inputPlaceholder": "Type a message…",
+    "send": "Send",
+    "stop": "Stop",
+    "working": "Working…",
+    "errorGeneric": "Something went wrong. Please try again.",
+    "errorRateLimited": "Too many messages right now. Please try again shortly.",
+    "errorDisabled": "This assistant is currently unavailable.",
+    "errorBusy": "Please wait for the current reply to finish."
   }
 }

@@ -7,7 +7,7 @@
 ## 特性
 
 - **用已有订阅**：Claude Pro/Max、ChatGPT（Codex）、GitHub Copilot 通过 OAuth 登录；也支持 API Key 与 OpenAI／Anthropic 兼容端点。
-- **随处派任务**：浏览器 Work 工作台；Telegram、飞书、QQ、微信、Discord、Slack 消息渠道；Claude Code、Codex 等 MCP 客户端通过 [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP) 调用 Agent；Agent 之间通过 A2A 委派。
+- **随处派任务**：浏览器 Work 工作台；Telegram、飞书、QQ、微信、Discord、Slack 消息渠道；外部应用（OpenAI 兼容 API 与可嵌入网页的零后端 `<script>` 悬浮助手）；Claude Code、Codex 等 MCP 客户端通过 [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP) 调用 Agent；Agent 之间通过 A2A 委派。
 - **会话级隔离**：每个会话独占一个 gVisor 沙箱和工作卷，互不共享可写数据；也可通过 Connector 接入自己的电脑，或经 ADB 桥接 Android。
 - **先审查，后执行**：插件只从固定 GitHub 提交捕获，入库前扫描凭据；添加到工作区不授予执行权，Agent 审阅并应用不可变修订后才获得能力。新增 MCP 权限或代码变化须重新审核，进行中的会话继续固定原版本。
 - **直接用社区 Skill**：插件来源可以是 `registry.json` 多插件仓库、单个 Pi 包，或只含 `SKILL.md` 目录的 Agent Skills 仓库。
@@ -86,7 +86,7 @@ pnpm dev
 | 日常 Agent 操作 | [工作台与工具](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_WORKBENCH) · [统一入口与交互](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/A2A_INGRESS_APPROVALS) |
 | 插件中心 | [来源格式与审核](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS#user-content-github-插件中心) |
 | 沙箱与设备 | [沙箱与连接器](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/SANDBOXES) |
-| 对外集成 | [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP) · [公共 API](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_PUBLIC_API) · [消息渠道](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_MESSAGING_PLATFORMS) |
+| 对外集成 | [外部应用](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/EXTERNAL_APPS) · [Agent Control MCP](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_CONTROL_MCP) · [公共 API](https://asharca.github.io/toolplane-docs/docs/zh/api/docs/AGENT_PUBLIC_API) · [消息渠道](https://asharca.github.io/toolplane-docs/docs/zh/guides/docs/AGENT_MESSAGING_PLATFORMS) |
 | 部署与维护 | [升级与恢复](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS) · [日志与审计](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/OBSERVABILITY) |
 
 文档站描述当前开发分支，不是稳定版承诺；唯一维护源为 [`asharca/toolplane-docs`](https://github.com/asharca/toolplane-docs)。运行中实例的 `/docs-api` 与 `/api/v1/openapi.json` 提供该实例自身的 API 参考。

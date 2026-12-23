@@ -90,6 +90,13 @@ model ExternalApp {
   rpmLimit       Int                       @default(60)
   dailyTurnLimit Int                       @default(1000)
   maxConcurrent  Int                       @default(5)
+  widgetEnabled        Boolean             @default(false)
+  widgetPublicId       String?             @unique
+  widgetAllowedOrigins String[]            @default([])
+  widgetConfig         Json                @default("{}")
+  widgetVisitorRpm     Int                 @default(10)
+  widgetVisitorDaily   Int                 @default(50)
+  widgetMaxConcurrent  Int                 @default(2)
   keys           ExternalAppKey[]
   conversations  ExternalAppConversation[]
   files          ExternalAppFile[]
@@ -123,6 +130,7 @@ model ExternalAppConversation {
   // this binding and turns into an ordinary workspace conversation.
   app            ExternalApp   @relation(fields: [appId], references: [id], onDelete: NoAction)
   subjectHash    String
+  widgetPublicId String?
   chatThreadId   String?       @unique
   chatThread     ChatThread?   @relation(fields: [chatThreadId], references: [id], onDelete: Cascade)
   conversationId String?       @unique
@@ -133,6 +141,7 @@ model ExternalAppConversation {
   updatedAt      DateTime      @updatedAt
 
   @@index([appId, subjectHash, updatedAt])
+  @@index([appId, widgetPublicId])
 }
 
 /// One turn as the app sees it: its idempotency key and the run behind it.
