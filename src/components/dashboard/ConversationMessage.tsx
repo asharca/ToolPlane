@@ -83,7 +83,7 @@ export function StreamRuleNotice({ trigger }: { trigger: StreamRuleTrigger }) {
 }
 
 export const conversationUserBubbleClassName =
-  "w-auto max-w-[85%] sm:max-w-[80%] [&>div]:max-w-none [&>div]:rounded-3xl [&>div]:px-4 [&>div]:py-2.5";
+  "w-auto max-w-[85%] sm:max-w-[80%] [&>div]:max-w-full [&>div]:rounded-3xl [&>div]:px-4 [&>div]:py-2.5";
 
 /**
  * Process/thinking disclosure without a card. Keep the full list in the
