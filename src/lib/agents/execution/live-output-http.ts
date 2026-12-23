@@ -6,6 +6,7 @@ import {
   UnsupportedOperationError,
 } from "@a2a-js/sdk/errors";
 import { db } from "@/lib/db";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { AgentRevisionError } from "@/lib/agents/revisions";
@@ -72,11 +73,19 @@ async function conversationObservation(
       agentId,
       agent: { workspaceId: agent.workspaceId },
       workSession: null,
-      externalConversation: { is: null },
     },
-    select: { id: true },
+    select: {
+      id: true,
+      externalConversation: { select: { id: true, appId: true } },
+    },
   });
   if (!conversation) throw new TaskNotFoundError();
+  const externalConversation = conversation.externalConversation;
+  if (
+    externalConversation &&
+    !(await resolveWorkspaceScope({ id: agent.workspaceId }, userId, "agents"))
+  )
+    throw new TaskNotFoundError();
   const binding = await db.a2AEntryBinding.findFirst({
     where: {
       ...conversationEntryFilter({ conversation: conversation.id }),
@@ -101,6 +110,8 @@ async function conversationObservation(
     !grant.entryPolicy ||
     grant.entryPolicy.kind !== binding.kind ||
     grant.entryPolicy.sourceAgentId !== agentId ||
+    (externalConversation &&
+      grant.entryPolicy.externalAppId !== externalConversation.appId) ||
     grant.ancestorTaskIds.length ||
     task.parentTaskId ||
     task.rootTaskId !== task.id ||
@@ -108,9 +119,14 @@ async function conversationObservation(
       conversation.id
   )
     throw new TaskNotFoundError();
-  // Channel history and output are workspace-visible. Ordinary private native
-  // chat/control observation keeps its existing owner-only boundary.
-  if (binding.kind !== "channel" && grant.actorId !== userId)
+  // Channel history and output are workspace-visible, and External App history
+  // is observable read-only by workspace members with "agents" permission.
+  // Ordinary private native chat/control observation keeps its existing owner-only boundary.
+  if (
+    !externalConversation &&
+    binding.kind !== "channel" &&
+    grant.actorId !== userId
+  )
     throw new TaskNotFoundError();
   const output = readTaskOutput(task);
   const persisted =
@@ -134,7 +150,9 @@ async function conversationObservation(
     ...observation,
     output,
     settled: Boolean(persisted),
-    toolApprovals: await pendingToolApprovals(task.id, task.leaseToken),
+    toolApprovals: externalConversation
+      ? []
+      : await pendingToolApprovals(task.id, task.leaseToken),
   };
 }
 export async function handleConversationOutputEvents(

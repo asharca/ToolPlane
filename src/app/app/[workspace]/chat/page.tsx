@@ -10,6 +10,7 @@ import { listChatDeploymentChoices } from "@/lib/chat/resources";
 import { getChatThreadForWorkspace } from "@/lib/chat/threads";
 import { listChatAssistantsForWorkspace } from "@/lib/chat/assistants";
 import { listRunningChatThreadIds } from "@/lib/chat/admission";
+import { toExternalAppSource } from "@/lib/external-apps/source";
 import { parseChatAssistantModelParameters } from "@/lib/chat/schemas";
 import { ChatAssistantRevisionConfigSchema } from "@/lib/chat/revision-types";
 import { diffRevisionMcpGrants } from "@/lib/revisions/upgrade-diff";
@@ -82,12 +83,17 @@ export default async function WorkspaceChatPage({
     return redirect(`/app/${encodeURIComponent(slug)}/work?${destination}`);
   }
 
+  const canObserveExternal = workspace.permissions.includes("agents");
   const [assistants, providers, deployments, runningThreadIds] =
     await Promise.all([
-      listChatAssistantsForWorkspace(workspace),
+      listChatAssistantsForWorkspace(workspace, {
+        includeExternal: canObserveExternal,
+      }),
       listProviders(workspace.id),
       listChatDeploymentChoices(workspace),
-      listRunningChatThreadIds(workspace),
+      listRunningChatThreadIds(workspace, {
+        includeExternal: canObserveExternal,
+      }),
     ]);
   // The MCP change notice shows until the first thread runs on that revision.
   const usedRevisions = new Set(
@@ -119,22 +125,28 @@ export default async function WorkspaceChatPage({
     assistants[0] ??
     null;
   const startNewThread = query.new === "1" && !query.thread;
+  const defaultThread =
+    activeAssistant?.threads.find((thread) => !thread.externalConversation) ??
+    activeAssistant?.threads[0] ??
+    null;
   const requestedThreadId = startNewThread
     ? null
-    : (query.thread ?? activeAssistant?.threads[0]?.id ?? null);
+    : (query.thread ?? defaultThread?.id ?? null);
   let activeThread =
     activeAssistant && requestedThreadId
       ? await getChatThreadForWorkspace(
           workspace,
           activeAssistant.id,
           requestedThreadId,
+          { includeExternal: canObserveExternal },
         )
       : null;
-  if (!activeThread && query.thread && activeAssistant?.threads[0]) {
+  if (!activeThread && query.thread && activeAssistant && defaultThread) {
     activeThread = await getChatThreadForWorkspace(
       workspace,
       activeAssistant.id,
-      activeAssistant.threads[0].id,
+      defaultThread.id,
+      { includeExternal: canObserveExternal },
     );
   }
   const pinnedConfig = ChatAssistantRevisionConfigSchema.safeParse(
@@ -196,6 +208,11 @@ export default async function WorkspaceChatPage({
             ? (pinnedConfig.data.reasoningEffort ?? null)
             : null
         }
+        defaultWebSearchEnabled={
+          pinnedConfig.success
+            ? Boolean(pinnedConfig.data.webSearchEnabled)
+            : false
+        }
         defaultModelSelection={defaultModelSelection}
         workspaceDefaultModel={workspaceDefaultModel}
         branch={activeThread?.branch ?? null}
@@ -232,6 +249,7 @@ export default async function WorkspaceChatPage({
             revision: thread.assistantRevision?.version ?? null,
             legacyRevisionUnresolved: thread.legacyRevisionUnresolved,
             title: thread.title,
+            externalApp: toExternalAppSource(thread.externalConversation),
             createdAt: formatDate(thread.createdAt, timeZone, locale),
             lastMessageAt: thread.messages[0]?.createdAt
               ? formatDate(thread.messages[0].createdAt, timeZone, locale)
@@ -249,6 +267,9 @@ export default async function WorkspaceChatPage({
               revision: activeThread.assistantRevision?.version ?? null,
               legacyRevisionUnresolved: activeThread.legacyRevisionUnresolved,
               title: activeThread.title,
+              externalApp: toExternalAppSource(
+                activeThread.externalConversation,
+              ),
               createdAt: formatDate(activeThread.createdAt, timeZone, locale),
               lastMessageAt: lastMessage?.createdAt
                 ? formatDate(lastMessage.createdAt, timeZone, locale)
@@ -298,6 +319,7 @@ export default async function WorkspaceChatPage({
             deploymentIds: assistant.mcpGrants.map(
               (grant) => grant.deploymentId,
             ),
+            webSearchEnabled: assistant.webSearchEnabled,
             webSearchAvailable: true,
             threads,
           };

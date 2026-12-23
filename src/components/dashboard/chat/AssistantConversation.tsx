@@ -278,6 +278,7 @@ const AssistantConversationMessage = memo(
     onSwitchBranch,
     onStartBranch,
     readOnly,
+    observeOnly = false,
     running,
     branchBusy,
     canRegenerate,
@@ -303,6 +304,7 @@ const AssistantConversationMessage = memo(
     onSwitchBranch?: (messageId: string) => void | Promise<void>;
     onStartBranch: (id: string) => void;
     readOnly: boolean;
+    observeOnly?: boolean;
     running: boolean;
     branchBusy: boolean;
     canRegenerate: boolean;
@@ -464,7 +466,7 @@ const AssistantConversationMessage = memo(
                   </Button>
                 ) : null}
                 {inlineBranchPager}
-                {branchAction}
+                {!observeOnly ? branchAction : null}
               </MessageFooter>
             ) : null}
           </>
@@ -567,30 +569,32 @@ const AssistantConversationMessage = memo(
                   className={messageActionClassName}
                 />
               ) : null}
-              {branchAction}
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={common("edit")}
-                title={common("edit")}
-                className={messageActionClassName}
-                disabled={readOnly || running}
-                onClick={() => {
-                  onEditingChange({
-                    id: message.id,
-                    text,
-                    files: message.parts
-                      .filter((part) => part.type === "file")
-                      .map((part) => ({
-                        key: crypto.randomUUID(),
-                        part,
-                      })),
-                  });
-                }}
-              >
-                <Pencil className="size-3.5" />
-              </Button>
+              {!observeOnly ? branchAction : null}
+              {!observeOnly ? (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={common("edit")}
+                  title={common("edit")}
+                  className={messageActionClassName}
+                  disabled={readOnly || running}
+                  onClick={() => {
+                    onEditingChange({
+                      id: message.id,
+                      text,
+                      files: message.parts
+                        .filter((part) => part.type === "file")
+                        .map((part) => ({
+                          key: crypto.randomUUID(),
+                          part,
+                        })),
+                    });
+                  }}
+                >
+                  <Pencil className="size-3.5" />
+                </Button>
+              ) : null}
             </MessageFooter>
           </>
         )}
@@ -605,6 +609,7 @@ export function AssistantConversation({
   revision,
   pinnedRevision,
   readOnly,
+  observeOnly = false,
   initialMessages,
   draftText: text,
   onDraftTextChange: setText,
@@ -612,6 +617,7 @@ export function AssistantConversation({
   onStartBranch,
   onThreadUpgraded,
   defaultReasoningEffort = null,
+  defaultWebSearchEnabled = false,
   attachmentUploadUrl,
   assistantName,
   assistantDescription,
@@ -631,6 +637,7 @@ export function AssistantConversation({
   threadId: string;
   revision: number;
   readOnly: boolean;
+  observeOnly?: boolean;
   pinnedRevision?: number | null;
   initialMessages: AgentUIMessage[];
   draftText: string;
@@ -639,6 +646,7 @@ export function AssistantConversation({
   onStartBranch: (id: string) => void;
   onThreadUpgraded?: () => void;
   defaultReasoningEffort?: ReasoningLevel | null;
+  defaultWebSearchEnabled?: boolean;
   attachmentUploadUrl?: string;
   assistantName: string;
   assistantDescription?: string | null;
@@ -688,11 +696,15 @@ export function AssistantConversation({
     modelSelection ?? defaultModelSelection,
   );
   const [webSearchEnabled, setWebSearchEnabled] = useState(
-    Boolean(
-      initialAutoSubmit?.threadId === threadId &&
-        initialAutoSubmit.webSearchEnabled,
-    ),
+    initialAutoSubmit?.threadId === threadId
+      ? initialAutoSubmit.webSearchEnabled
+      : defaultWebSearchEnabled,
   );
+  const userToggledWebSearchRef = useRef(false);
+  useEffect(() => {
+    if (!userToggledWebSearchRef.current)
+      setWebSearchEnabled(defaultWebSearchEnabled);
+  }, [defaultWebSearchEnabled]);
   const [customizing, setCustomizing] = useState(false);
   const composerRef = useRef<HTMLDivElement>(null);
   const toolbarValue = useSyncExternalStore(
@@ -729,6 +741,16 @@ export function AssistantConversation({
   const restoreGeneration = useRef(0);
   const liveStatus = useRef("ready");
   const subscription = useRef<AbortController | null>(null);
+  const subscribedRunIdRef = useRef<string | null>(null);
+  const lastObservedRunRef = useRef<{ runId: string; status: string } | null>(
+    null,
+  );
+  const observationStoppedRef = useRef(false);
+  const onConversationChangedRef = useRef(onConversationChanged);
+  onConversationChangedRef.current = onConversationChanged;
+  const restoreRef = useRef<((subscribe: boolean) => Promise<void>) | null>(
+    null,
+  );
   const mounted = useRef(true);
   const receiveExecutionProgress = useCallback((value: unknown) => {
     const progress = readChatExecutionProgress(value);
@@ -746,6 +768,7 @@ export function AssistantConversation({
     const controller = new AbortController();
     subscription.current = controller;
     const { runId, sequence } = cursor.current;
+    subscribedRunIdRef.current = runId;
     void (async () => {
       const response = await fetch(
         `${api}/stream?runId=${encodeURIComponent(runId)}&afterSequence=${sequence}`,
@@ -780,14 +803,21 @@ export function AssistantConversation({
         }
       } finally {
         reader.releaseLock();
+        if (subscribedRunIdRef.current === runId)
+          subscribedRunIdRef.current = null;
+      }
+      if (!controller.signal.aborted && observeOnly && mounted.current) {
+        void restoreRef.current?.(false);
       }
     })().catch((cause: Error) => {
+      if (subscribedRunIdRef.current === runId)
+        subscribedRunIdRef.current = null;
       if (!controller.signal.aborted) {
         setConnected(false);
         setError(displayErrorText(cause, processFailedText));
       }
     });
-  }, [api, receiveExecutionProgress, processFailedText]);
+  }, [api, observeOnly, receiveExecutionProgress, processFailedText]);
   const transport = useMemo(
     () =>
       new DefaultChatTransport<AssistantUIMessage>({
@@ -899,6 +929,7 @@ export function AssistantConversation({
   } = chat;
   const restore = useCallback(
     async (subscribe: boolean) => {
+      if (observationStoppedRef.current) return;
       const generation = restoreGeneration.current;
       const response = await apiRequest<Snapshot | null>(
         `${api}/stream?state=1`,
@@ -906,10 +937,18 @@ export function AssistantConversation({
           cache: "no-store",
         },
       );
+      if (generation !== restoreGeneration.current) return;
+      if (observeOnly && response.status === 404) {
+        observationStoppedRef.current = true;
+        subscription.current?.abort();
+        setConnected(false);
+        setRestored(true);
+        onConversationChangedRef.current();
+        return;
+      }
       if (!response.ok)
         throw new DisplayError(response.message ?? processFailedText);
       const candidate = response.status === 204 ? null : response.data;
-      if (generation !== restoreGeneration.current) return;
       // A poll started during admission may still return the preceding turn.
       // Never let that terminal snapshot replace the newly admitted Run cursor.
       if (
@@ -924,7 +963,8 @@ export function AssistantConversation({
       }
       const state =
         candidate &&
-        (candidate.status === "pending" ||
+        (observeOnly ||
+          candidate.status === "pending" ||
           pending.current ||
           !activeHistory.current.length ||
           candidate.messages.some(
@@ -934,6 +974,7 @@ export function AssistantConversation({
           ))
           ? candidate
           : null;
+      const previousObserved = lastObservedRunRef.current;
       setSnapshot(state);
       setConnected(true);
       if (state) {
@@ -962,18 +1003,63 @@ export function AssistantConversation({
           );
         // A mid-text cursor is not an AI SDK stream-start frame. Reconnect consumes
         // persisted cursor envelopes; snapshots remain the rendering authority.
-        if (subscribe && state.status === "pending") subscribeSavedProgress();
+        const shouldSubscribe =
+          state.status === "pending" &&
+          (subscribe ||
+            (observeOnly && subscribedRunIdRef.current !== state.runId));
+        if (shouldSubscribe) subscribeSavedProgress();
+        if (observeOnly) {
+          if (
+            state.status !== "pending" &&
+            previousObserved &&
+            (previousObserved.runId !== state.runId ||
+              previousObserved.status === "pending")
+          ) {
+            onConversationChangedRef.current();
+          }
+          lastObservedRunRef.current = {
+            runId: state.runId,
+            status: state.status,
+          };
+        }
       }
       setRestored(true);
     },
     [
       api,
+      observeOnly,
       subscribeSavedProgress,
       setMessages,
       receiveExecutionProgress,
       processFailedText,
     ],
   );
+  restoreRef.current = restore;
+  useEffect(() => {
+    if (!observeOnly) return;
+    setMessages((current) => {
+      const currentById = new Map(
+        current.map((message) => [message.id, message]),
+      );
+      if (initialMessages.every((message) => currentById.has(message.id)))
+        return current;
+      const merged: AssistantUIMessage[] = [];
+      const seen = new Set<string>();
+      for (const message of initialMessages) {
+        const existing = currentById.get(message.id);
+        merged.push(
+          existing && existing.parts.length >= message.parts.length
+            ? existing
+            : (message as AssistantUIMessage),
+        );
+        seen.add(message.id);
+      }
+      for (const message of current) {
+        if (!seen.has(message.id)) merged.push(message);
+      }
+      return merged;
+    });
+  }, [initialMessages, observeOnly, setMessages]);
   useEffect(() => {
     mounted.current = true;
     let active = true;
@@ -1108,6 +1194,7 @@ export function AssistantConversation({
   const submit = async (retry: boolean) => {
     if (
       readOnly ||
+      observeOnly ||
       running ||
       uploading ||
       !restored ||
@@ -1169,7 +1256,14 @@ export function AssistantConversation({
     });
   };
   const submitInlineEdit = async () => {
-    if (!editingMessage || readOnly || running || uploading || !restored)
+    if (
+      !editingMessage ||
+      readOnly ||
+      observeOnly ||
+      running ||
+      uploading ||
+      !restored
+    )
       return;
     if (!editingMessage.text.trim() && !editingMessage.files.length) return;
     setError(null);
@@ -1218,7 +1312,13 @@ export function AssistantConversation({
   const snapshotPhase = snapshot?.phase;
   const regenerate = useCallback(
     async (messageId: string) => {
-      if (readOnly || running || snapshotPhase === "execution_unknown") return;
+      if (
+        readOnly ||
+        observeOnly ||
+        running ||
+        snapshotPhase === "execution_unknown"
+      )
+        return;
       restoreGeneration.current += 1;
       subscription.current?.abort();
       cursor.current = null;
@@ -1244,6 +1344,7 @@ export function AssistantConversation({
     [
       executePendingTurn,
       modelSelection,
+      observeOnly,
       readOnly,
       reasoningAvailable,
       reasoningEffort,
@@ -1282,6 +1383,7 @@ export function AssistantConversation({
     onFiles: (selected) => void upload(selected),
   });
   const stop = async () => {
+    if (readOnly || observeOnly) return;
     try {
       const turnId = activeRunId;
       if (!turnId) return;
@@ -1417,7 +1519,10 @@ export function AssistantConversation({
   const liveError = error === savedFailureCode ? null : error;
   const empty = displayMessages.length === 0;
   const canRegenerate =
-    !readOnly && !running && snapshotPhase !== "execution_unknown";
+    !readOnly &&
+    !observeOnly &&
+    !running &&
+    snapshotPhase !== "execution_unknown";
 
   const toolbarOptions: ToolbarOption[] = [
     { id: "mcp-prompts", label: composerT("mcpPrompts"), icon: ScrollText },
@@ -1474,7 +1579,10 @@ export function AssistantConversation({
       );
       if (handled !== null) return handled;
       if (item.id === "attachments") attachmentInput.current?.click();
-      if (item.id === "web-search") setWebSearchEnabled((value) => !value);
+      if (item.id === "web-search") {
+        userToggledWebSearchRef.current = true;
+        setWebSearchEnabled((value) => !value);
+      }
       return undefined;
     },
     onError: setError,
@@ -1525,7 +1633,10 @@ export function AssistantConversation({
           aria-pressed={webSearchEnabled}
           title={option.label}
           disabled={readOnly || running}
-          onClick={() => setWebSearchEnabled((value) => !value)}
+          onClick={() => {
+            userToggledWebSearchRef.current = true;
+            setWebSearchEnabled((value) => !value);
+          }}
         >
           <option.icon className="size-4 shrink-0" />
         </Button>
@@ -1564,13 +1675,18 @@ export function AssistantConversation({
   );
   return (
     <div
-      {...dropProps}
+      {...(observeOnly ? {} : dropProps)}
       className={cn(
         "relative flex min-h-0 min-w-0 flex-1 flex-col",
         empty && "overflow-y-auto",
       )}
     >
-      <ComposerDropOverlay dragging={dragging} label={t("dropFilesToAttach")} />
+      {!observeOnly ? (
+        <ComposerDropOverlay
+          dragging={dragging}
+          label={t("dropFilesToAttach")}
+        />
+      ) : null}
       {/* Only states the reader can act on or is waiting for; routine run/revision metadata stays hidden. */}
       {((hasContinuingRun && !connected) ||
         (snapshot?.status === "pending" && snapshot.stopRequested)) && (
@@ -1675,6 +1791,7 @@ export function AssistantConversation({
               onSwitchBranch={onSwitchBranch}
               onStartBranch={onStartBranch}
               readOnly={readOnly}
+              observeOnly={observeOnly}
               running={running}
               branchBusy={branchBusy}
               canRegenerate={canRegenerate}
@@ -1766,201 +1883,222 @@ export function AssistantConversation({
             {t("unknownOutcome")}
           </ConversationErrorCard>
         )}
-      <div
-        ref={composerRef}
-        data-ui="chat.composer"
-        className={cn(
-          conversationComposerDockClassName,
-          empty && "mb-[min(20dvh,10rem)] before:hidden",
-        )}
-      >
-        <ScrollToBottomButton
-          visible={!followingOutput && displayMessages.length > 0}
-          onClick={() => setFollowingOutput(true)}
-          label={t("scrollToBottom")}
-        />
-        <ComposerMenu
-          menu={menu}
-          className="left-3 sm:left-4"
-          footer={{
-            label: composerT("customizeToolbar"),
-            icon: SlidersHorizontal,
-            onSelect: () => setCustomizing(true),
-          }}
-        />
-        <div
-          className={cn(
-            "grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto]",
-            conversationComposerSurfaceClassName,
-          )}
-        >
-          <div className="order-3 flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-hide px-2.5 pb-1 pt-1 text-muted-foreground sm:col-start-1 sm:pb-2.5">
-            <ComposerToolsButton
-              open={menu.open}
-              disabled={readOnly || running}
-              aria-label={composerT("openComposerTools")}
-              title={composerT("openComposerTools")}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={menu.openFromButton}
-            />
-            {pinnedOptions.map((option) => (
-              <span
-                key={option.id}
-                data-composer-shortcut={option.id}
-                className="inline-flex shrink-0"
-              >
-                {renderToolbarAction(option)}
-              </span>
-            ))}
-            <ComposerModelSelect
-              providers={providers}
-              defaultSelection={defaultModelSelection}
-              value={modelSelection}
-              onChange={onModelChange}
-              reasoning={{
-                value: reasoningEffort,
-                inherited: defaultReasoningEffort,
-                disabled: readOnly || running,
-                onChange: setReasoningEffort,
-              }}
+      {observeOnly ? (
+        !followingOutput && displayMessages.length > 0 ? (
+          <div className={conversationComposerDockClassName}>
+            <ScrollToBottomButton
+              visible
+              onClick={() => setFollowingOutput(true)}
+              label={t("scrollToBottom")}
             />
           </div>
-          {files.length > 0 ? (
-            <div className="order-1 col-span-full mx-4 mt-3 flex flex-wrap items-center gap-2">
-              {files.map((file) => (
-                <ConversationFilePreview
-                  key={file.url}
-                  display="chip"
-                  name={file.filename ?? file.mediaType}
-                  url={file.url}
-                  mimeType={file.mediaType}
-                  removeLabel={composerT("removeAttachment", {
-                    name: file.filename ?? file.mediaType,
-                  })}
-                  onRemove={() =>
-                    setFiles((previous) =>
-                      previous.filter((item) => item.url !== file.url),
+        ) : null
+      ) : (
+        <>
+          <div
+            ref={composerRef}
+            data-ui="chat.composer"
+            className={cn(
+              conversationComposerDockClassName,
+              empty && "mb-[min(20dvh,10rem)] before:hidden",
+            )}
+          >
+            <ScrollToBottomButton
+              visible={!followingOutput && displayMessages.length > 0}
+              onClick={() => setFollowingOutput(true)}
+              label={t("scrollToBottom")}
+            />
+            <ComposerMenu
+              menu={menu}
+              className="left-3 sm:left-4"
+              footer={{
+                label: composerT("customizeToolbar"),
+                icon: SlidersHorizontal,
+                onSelect: () => setCustomizing(true),
+              }}
+            />
+            <div
+              className={cn(
+                "grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto]",
+                conversationComposerSurfaceClassName,
+              )}
+            >
+              <div className="order-3 flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-hide px-2.5 pb-1 pt-1 text-muted-foreground sm:col-start-1 sm:pb-2.5">
+                <ComposerToolsButton
+                  open={menu.open}
+                  disabled={readOnly || running}
+                  aria-label={composerT("openComposerTools")}
+                  title={composerT("openComposerTools")}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={menu.openFromButton}
+                />
+                {pinnedOptions.map((option) => (
+                  <span
+                    key={option.id}
+                    data-composer-shortcut={option.id}
+                    className="inline-flex shrink-0"
+                  >
+                    {renderToolbarAction(option)}
+                  </span>
+                ))}
+                <ComposerModelSelect
+                  providers={providers}
+                  defaultSelection={defaultModelSelection}
+                  value={modelSelection}
+                  onChange={onModelChange}
+                  reasoning={{
+                    value: reasoningEffort,
+                    inherited: defaultReasoningEffort,
+                    disabled: readOnly || running,
+                    onChange: setReasoningEffort,
+                  }}
+                />
+              </div>
+              {files.length > 0 ? (
+                <div className="order-1 col-span-full mx-4 mt-3 flex flex-wrap items-center gap-2">
+                  {files.map((file) => (
+                    <ConversationFilePreview
+                      key={file.url}
+                      display="chip"
+                      name={file.filename ?? file.mediaType}
+                      url={file.url}
+                      mimeType={file.mediaType}
+                      removeLabel={composerT("removeAttachment", {
+                        name: file.filename ?? file.mediaType,
+                      })}
+                      onRemove={() =>
+                        setFiles((previous) =>
+                          previous.filter((item) => item.url !== file.url),
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+              ) : null}
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submit(false);
+                }}
+                className="contents"
+              >
+                <textarea
+                  ref={textareaRef}
+                  aria-label={t("sendMessage")}
+                  value={text}
+                  placeholder={t("sendMessage")}
+                  onPaste={handlePaste}
+                  onChange={(event) => {
+                    setText(event.target.value);
+                    menu.sync(
+                      event.target.value,
+                      event.target.selectionStart,
+                      event.target.selectionEnd,
+                    );
+                  }}
+                  onSelect={(event) =>
+                    menu.sync(
+                      event.currentTarget.value,
+                      event.currentTarget.selectionStart,
+                      event.currentTarget.selectionEnd,
                     )
                   }
+                  {...menu.comboboxProps}
+                  disabled={readOnly}
+                  rows={1}
+                  onKeyDown={(event) => {
+                    if (menu.onKeyDown(event)) return;
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing &&
+                      event.keyCode !== 229
+                    ) {
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  className="scrollbar-hide order-2 col-span-full block max-h-[40vh] min-h-12 w-full resize-none overflow-y-auto bg-transparent px-4 pb-2 pt-3.5 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/55 disabled:opacity-60"
                 />
-              ))}
+                <div className="order-4 flex min-h-9 flex-wrap items-center justify-end gap-1 self-end px-2.5 pb-2.5 pt-1 sm:order-3 sm:col-start-2 sm:pl-1">
+                  <ConversationContextUsage
+                    busy={running}
+                    usage={contextUsage}
+                  />
+                  {!running && (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      className="size-9 rounded-full"
+                      aria-label={t("sendMessage")}
+                      title={t("sendMessage")}
+                      disabled={
+                        readOnly ||
+                        running ||
+                        uploading ||
+                        !restored ||
+                        (!text.trim() && !files.length)
+                      }
+                    >
+                      <ArrowUp className="size-4" aria-hidden="true" />
+                    </Button>
+                  )}
+                  {!readOnly && running && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="icon"
+                      className="size-9 rounded-full"
+                      aria-label={t("stopRun")}
+                      title={t("stopRun")}
+                      disabled={
+                        !activeRunId ||
+                        (snapshot?.runId === activeRunId &&
+                          snapshot.stopRequested)
+                      }
+                      onClick={() => void stop()}
+                    >
+                      <Square
+                        className="size-3 fill-current"
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  )}
+                </div>
+              </form>
             </div>
-          ) : null}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submit(false);
-            }}
-            className="contents"
-          >
-            <textarea
-              ref={textareaRef}
-              aria-label={t("sendMessage")}
-              value={text}
-              placeholder={t("sendMessage")}
-              onPaste={handlePaste}
+          </div>
+          {attachmentUploadUrl ? (
+            <input
+              ref={attachmentInput}
+              type="file"
+              multiple
+              aria-label={composerT("addAttachment")}
+              aria-hidden="true"
+              tabIndex={-1}
+              disabled={readOnly || running || uploading}
               onChange={(event) => {
-                setText(event.target.value);
-                menu.sync(
-                  event.target.value,
-                  event.target.selectionStart,
-                  event.target.selectionEnd,
-                );
+                void upload(event.target.files);
+                event.target.value = "";
               }}
-              onSelect={(event) =>
-                menu.sync(
-                  event.currentTarget.value,
-                  event.currentTarget.selectionStart,
-                  event.currentTarget.selectionEnd,
-                )
-              }
-              {...menu.comboboxProps}
-              disabled={readOnly}
-              rows={1}
-              onKeyDown={(event) => {
-                if (menu.onKeyDown(event)) return;
-                if (
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  !event.nativeEvent.isComposing &&
-                  event.keyCode !== 229
-                ) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              className="scrollbar-hide order-2 col-span-full block max-h-[40vh] min-h-12 w-full resize-none overflow-y-auto bg-transparent px-4 pb-2 pt-3.5 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/55 disabled:opacity-60"
+              className="hidden"
             />
-            <div className="order-4 flex min-h-9 flex-wrap items-center justify-end gap-1 self-end px-2.5 pb-2.5 pt-1 sm:order-3 sm:col-start-2 sm:pl-1">
-              <ConversationContextUsage busy={running} usage={contextUsage} />
-              {!running && (
-                <Button
-                  type="submit"
-                  size="icon"
-                  className="size-9 rounded-full"
-                  aria-label={t("sendMessage")}
-                  title={t("sendMessage")}
-                  disabled={
-                    readOnly ||
-                    running ||
-                    uploading ||
-                    !restored ||
-                    (!text.trim() && !files.length)
-                  }
-                >
-                  <ArrowUp className="size-4" aria-hidden="true" />
-                </Button>
-              )}
-              {running && (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="icon"
-                  className="size-9 rounded-full"
-                  aria-label={t("stopRun")}
-                  title={t("stopRun")}
-                  disabled={
-                    !activeRunId ||
-                    (snapshot?.runId === activeRunId && snapshot.stopRequested)
-                  }
-                  onClick={() => void stop()}
-                >
-                  <Square className="size-3 fill-current" aria-hidden="true" />
-                </Button>
-              )}
-            </div>
-          </form>
-        </div>
-      </div>
-      {attachmentUploadUrl ? (
-        <input
-          ref={attachmentInput}
-          type="file"
-          multiple
-          aria-label={composerT("addAttachment")}
-          aria-hidden="true"
-          tabIndex={-1}
-          disabled={readOnly || running || uploading}
-          onChange={(event) => {
-            void upload(event.target.files);
-            event.target.value = "";
-          }}
-          className="hidden"
-        />
-      ) : null}
-      <ComposerToolbarCustomizer
-        open={customizing}
-        onOpenChange={(open) => {
-          setCustomizing(open);
-          if (!open) textareaRef.current?.focus();
-        }}
-        title={composerT("customizeToolbar")}
-        resetLabel={composerT("resetToolbar")}
-        options={toolbarOptions}
-        pinnedIds={pinnedOptions.map((option) => option.id)}
-        defaultPinnedIds={toolbarOptions.map((option) => option.id)}
-        onChange={saveToolbar}
-      />
+          ) : null}
+          <ComposerToolbarCustomizer
+            open={customizing}
+            onOpenChange={(open) => {
+              setCustomizing(open);
+              if (!open) textareaRef.current?.focus();
+            }}
+            title={composerT("customizeToolbar")}
+            resetLabel={composerT("resetToolbar")}
+            options={toolbarOptions}
+            pinnedIds={pinnedOptions.map((option) => option.id)}
+            defaultPinnedIds={toolbarOptions.map((option) => option.id)}
+            onChange={saveToolbar}
+          />
+        </>
+      )}
     </div>
   );
 }

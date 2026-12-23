@@ -95,7 +95,11 @@ invent incidents or counts. Follow its promotion rules for recurring lessons.
   Hermes Agent records and their history are removed by the runtime-removal migration.
 - External apps (`src/lib/external-apps/`) act for one end user per request. Reach
   their data only through `ownedConversation`, `ownedResponse` and `ownedAttachment`;
-  console, export, search and file queries exclude external conversations and files.
+  console export, search, sandbox, and file queries exclude external conversations and
+  files, and console mutations (send, cancel, rename, branch, upgrade, delete) reject
+  them even for managers. Workspace members with `agents` management permission may
+  view and live-observe External App conversations read-only in `/chat` and `/work`;
+  ordinary members continue to receive `null` / `404`.
   An authenticated MCP connection runs with that end user's headers unless the app
   lists it in `sharedMcpIds`; callers match bound connections by `server_label`
   (deployment ID) or unique normalized `server_url`, and user-identity MCPs without

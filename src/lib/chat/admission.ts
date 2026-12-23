@@ -33,10 +33,18 @@ export type ChatTurnAdmission = ChatTurn & {
 
 export const CHAT_TURN_STALE_AFTER_MS = 5 * 60 * 1000;
 
-export async function listRunningChatThreadIds(scope: WorkspaceScope) {
+export async function listRunningChatThreadIds(
+  scope: WorkspaceScope,
+  options?: { includeExternal?: boolean },
+) {
+  const includeExternal =
+    options?.includeExternal === true && scope.permissions.includes("agents");
   const turns = await db.chatTurn.findMany({
     where: {
-      thread: { workspace: workspaceScopeWhere(scope) },
+      thread: {
+        workspace: workspaceScopeWhere(scope),
+        ...(includeExternal ? {} : { externalConversation: { is: null } }),
+      },
       status: "pending",
       OR: [
         { leaseExpiresAt: { gt: new Date() } },
@@ -182,6 +190,7 @@ export async function getChatThreadForExecution(
       ...thread.assistant,
       ...config,
       reasoningEffort: config.reasoningEffort ?? null,
+      webSearchEnabled: Boolean(config.webSearchEnabled),
       modelProvider,
       mcpGrants: grants,
     },

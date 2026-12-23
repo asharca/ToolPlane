@@ -151,6 +151,7 @@ export default async function WorkspaceWorkPage({
   const workspace = await resolveWorkspaceScope({ slug }, user.id);
   if (!workspace) redirect("/app");
   if (mode === "a2a") return notFound();
+  const canObserveExternal = workspace.permissions.includes("agents");
   const titlePending = Boolean(w && !c && !a2a && isWorkSessionTitlePending(w));
   const [
     agents,
@@ -164,7 +165,11 @@ export default async function WorkspaceWorkPage({
     listProviders(workspace.id),
     listWorkSessions(workspace.id, undefined, { includeSandbox: false }),
     w && !c && !a2a ? getWorkSession(workspace.id, w) : Promise.resolve(null),
-    c && !a2a ? getConversation(c, workspace.id) : Promise.resolve(null),
+    c && !a2a
+      ? getConversation(c, workspace.id, {
+          includeExternal: canObserveExternal,
+        })
+      : Promise.resolve(null),
     cookies(),
   ]);
   const initialSidebarOpen =
@@ -200,6 +205,7 @@ export default async function WorkspaceWorkPage({
       listConversations(
         workspace.id,
         agents.map((agent) => agent.id),
+        { includeExternal: canObserveExternal },
       ),
       getWorkspaceAgentsMcpToolsUpdated(workspace.id, agents),
     ]);
@@ -253,6 +259,7 @@ export default async function WorkspaceWorkPage({
                 agentId: conversation.agentId,
                 title: conversation.title,
                 triggerId: conversation.triggerId,
+                externalApp: conversation.externalApp,
                 source,
                 agentRevisionId: conversation.agentRevisionId,
                 agentRevisionVersion: conversation.agentRevisionVersion,
@@ -263,17 +270,18 @@ export default async function WorkspaceWorkPage({
                 contextWindow: conversation.contextWindow,
                 contextWindowEstimated:
                   conversation.contextWindowEstimated ?? undefined,
-                sandbox: conversationSandbox
-                  ? {
-                      ...conversationSandbox,
-                      status: conversationSandbox.deployment.status,
-                      running:
-                        effectiveStatus(
-                          conversationSandbox.deploymentId,
-                          conversationSandbox.deployment.status,
-                        ) === "running",
-                    }
-                  : null,
+                sandbox:
+                  !conversation.externalApp && conversationSandbox
+                    ? {
+                        ...conversationSandbox,
+                        status: conversationSandbox.deployment.status,
+                        running:
+                          effectiveStatus(
+                            conversationSandbox.deploymentId,
+                            conversationSandbox.deployment.status,
+                          ) === "running",
+                      }
+                    : null,
                 readOnly: conversation.readOnly,
                 reasoningEffort: normalizeReasoningEffort(
                   conversation.reasoningEffort,
@@ -303,8 +311,10 @@ export default async function WorkspaceWorkPage({
           agentId: conversation.agentId,
           title: conversation.title,
           triggerId: conversation.triggerId,
+          externalApp: conversation.externalApp,
           readOnly: conversation.readOnly,
-          exportable: !conversation.publicApiConversation,
+          exportable:
+            !conversation.publicApiConversation && !conversation.externalApp,
           source: parseMessagingSessionTitle(conversation.title),
         }))}
         agents={agents.map((agent) => {

@@ -15,6 +15,7 @@ import {
   CircleAlert,
   Circle,
   Folder,
+  Globe,
   MessageSquare,
   MessageSquarePlus,
   Pin,
@@ -327,6 +328,13 @@ export function WorkSidebar({
           conversations.filter((entry) => entry.agentId === item.id),
           order,
         ).map((entry) => {
+          if (entry.externalApp)
+            return {
+              ...entry,
+              label: entry.title
+                ? `${entry.externalApp.name} · ${entry.title}`
+                : entry.externalApp.name,
+            };
           if (!entry.source)
             return { ...entry, label: entry.title || t("untitledSession") };
           const { platform, chatId } = entry.source;
@@ -350,11 +358,14 @@ export function WorkSidebar({
           agent: item,
           sessions: agentSessions,
           chats: agentConversations.filter(
-            (entry) => !entry.source && !entry.triggerId,
+            (entry) => !entry.source && !entry.triggerId && !entry.externalApp,
           ),
           channels: agentConversations.filter((entry) => entry.source),
           triggers: agentConversations.filter(
             (entry) => !entry.source && entry.triggerId,
+          ),
+          externalApps: agentConversations.filter(
+            (entry) => !entry.source && !entry.triggerId && entry.externalApp,
           ),
           a2aContexts,
         };
@@ -401,6 +412,7 @@ export function WorkSidebar({
           chats,
           channels,
           triggers,
+          externalApps,
           a2aContexts,
         }) => ({
           id: `agent:${itemAgent.id}`,
@@ -450,6 +462,28 @@ export function WorkSidebar({
                         (item, index) =>
                           sidebarSearch.trim() ||
                           fullConversationLists[`trigger:${itemAgent.id}`] ||
+                          index < 5 ||
+                          item.id === conversationId,
+                      )
+                      .map((item) => ({
+                        id: `conversation:${item.id}`,
+                        label: item.label,
+                        kind: "bookmark" as const,
+                      })),
+                  },
+                ]
+              : []),
+            ...(externalApps.length
+              ? [
+                  {
+                    id: `external-group:${itemAgent.id}`,
+                    label: t("externalAppGroup"),
+                    kind: "folder" as const,
+                    children: externalApps
+                      .filter(
+                        (item, index) =>
+                          sidebarSearch.trim() ||
+                          fullConversationLists[`external:${itemAgent.id}`] ||
                           index < 5 ||
                           item.id === conversationId,
                       )
@@ -584,12 +618,19 @@ export function WorkSidebar({
               : ["group:ungrouped"]),
             ...visibleAgents
               .filter(
-                ({ agent: itemAgent, chats, channels, triggers }) =>
+                ({
+                  agent: itemAgent,
+                  chats,
+                  channels,
+                  triggers,
+                  externalApps,
+                }) =>
                   expandedAgents[itemAgent.id] ??
                   (itemAgent.id === activeAgentId ||
                     chats.length > 0 ||
                     channels.length > 0 ||
-                    triggers.length > 0),
+                    triggers.length > 0 ||
+                    externalApps.length > 0),
               )
               .map(({ agent: itemAgent }) => `agent:${itemAgent.id}`),
             ...visibleAgents
@@ -610,6 +651,12 @@ export function WorkSidebar({
                   expandedAgents[`trigger:${itemAgent.id}`] ?? false,
               )
               .map(({ agent: itemAgent }) => `trigger-group:${itemAgent.id}`),
+            ...visibleAgents
+              .filter(
+                ({ agent: itemAgent }) =>
+                  expandedAgents[`external:${itemAgent.id}`] ?? false,
+              )
+              .map(({ agent: itemAgent }) => `external-group:${itemAgent.id}`),
           ],
     [
       activeAgentId,
@@ -636,6 +683,7 @@ export function WorkSidebar({
           [`a2a:${item.id}`, expanded.has(`a2a-group:${item.id}`)],
           [`channel:${item.id}`, expanded.has(`channel-group:${item.id}`)],
           [`trigger:${item.id}`, expanded.has(`trigger-group:${item.id}`)],
+          [`external:${item.id}`, expanded.has(`external-group:${item.id}`)],
         ]),
       ),
     );
@@ -724,7 +772,11 @@ export function WorkSidebar({
       throw new Error("Resources must stay with their agent");
     if (
       ("source" in source && Boolean(source.source)) !==
-      ("source" in target && Boolean(target.source))
+        ("source" in target && Boolean(target.source)) ||
+      ("triggerId" in source && Boolean(source.triggerId)) !==
+        ("triggerId" in target && Boolean(target.triggerId)) ||
+      ("externalApp" in source && Boolean(source.externalApp)) !==
+        ("externalApp" in target && Boolean(target.externalApp))
     )
       throw new Error("Conversations must stay in their folder");
     const agentItems = [...items, ...conversations].filter(
@@ -826,6 +878,7 @@ export function WorkSidebar({
           [`a2a:${item.id}`, !collapsed],
           [`channel:${item.id}`, !collapsed],
           [`trigger:${item.id}`, !collapsed],
+          [`external:${item.id}`, !collapsed],
         ]),
       ),
     );
@@ -943,13 +996,25 @@ export function WorkSidebar({
                       .find(
                         (item) =>
                           (item.id.startsWith("channel-group:") ||
-                            item.id.startsWith("trigger-group:")) &&
+                            item.id.startsWith("trigger-group:") ||
+                            item.id.startsWith("external-group:")) &&
                           item.children?.at(-1)?.id === resource.id,
                       );
                     if (conversationGroup) {
                       const isTriggerGroup =
                         conversationGroup.id.startsWith("trigger-group:");
-                      const kind = isTriggerGroup ? "trigger" : "channel";
+                      const isExternalGroup =
+                        conversationGroup.id.startsWith("external-group:");
+                      const kind = isTriggerGroup
+                        ? "trigger"
+                        : isExternalGroup
+                          ? "external"
+                          : "channel";
+                      const groupLabelKey = isTriggerGroup
+                        ? "triggerGroup"
+                        : isExternalGroup
+                          ? "externalAppGroup"
+                          : "channelGroup";
                       const id = conversationGroup.id.slice(
                         `${kind}-group:`.length,
                       );
@@ -958,7 +1023,9 @@ export function WorkSidebar({
                       );
                       const count = isTriggerGroup
                         ? entry?.triggers.length
-                        : entry?.channels.length;
+                        : isExternalGroup
+                          ? entry?.externalApps.length
+                          : entry?.channels.length;
                       if (!entry || !count || count <= 5) return null;
                       const key = `${kind}:${id}`;
                       const expanded = Boolean(fullConversationLists[key]);
@@ -966,7 +1033,7 @@ export function WorkSidebar({
                         <button
                           type="button"
                           aria-expanded={expanded}
-                          aria-label={`${expanded ? t("collapseAll") : t("expandAll")} ${entry.agent.name} · ${t(isTriggerGroup ? "triggerGroup" : "channelGroup")}`}
+                          aria-label={`${expanded ? t("collapseAll") : t("expandAll")} ${entry.agent.name} · ${t(groupLabelKey)}`}
                           onClick={() =>
                             setFullConversationLists((current) => ({
                               ...current,
@@ -1310,13 +1377,22 @@ export function WorkSidebar({
                         false
                       );
                     }
-                    if (kind === "conversation")
-                      return (
+                    if (kind === "conversation") {
+                      const target = conversations.find(
+                        (item) => item.id === id,
+                      );
+                      return target?.externalApp ? (
+                        <Globe
+                          aria-hidden="true"
+                          className="size-3.5 text-muted-foreground/70"
+                        />
+                      ) : (
                         <MessageSquare
                           aria-hidden="true"
                           className="size-3.5 text-muted-foreground/70"
                         />
                       );
+                    }
                     return <Folder className="size-4" />;
                   }}
                   renderMenu={(resource, controls) => {
@@ -1422,7 +1498,7 @@ export function WorkSidebar({
                       const target = conversations.find(
                         (item) => item.id === id,
                       );
-                      if (!target) return null;
+                      if (!target || target.externalApp) return null;
                       return (
                         <>
                           {target.agentId &&

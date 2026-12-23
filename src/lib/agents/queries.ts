@@ -2,6 +2,10 @@ import "server-only";
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import {
+  EXTERNAL_APP_SOURCE_SELECT,
+  toExternalAppSource,
+} from "@/lib/external-apps/source";
 import { effectiveStatuses } from "@/lib/process/supervisor";
 import { deploymentLabel } from "@/lib/workspace/deployment-label";
 import { skillLabel } from "@/lib/workspace/skill-label";
@@ -415,26 +419,47 @@ export async function getAgentForRun(agentId: string, workspaceId: string) {
 export async function listConversations(
   workspaceId: string,
   agentIds: string[],
+  options?: { includeExternal?: boolean },
 ) {
-  const conversations = await db.conversation.findMany({
-    where: {
-      agentId: { in: agentIds },
-      agent: { workspaceId },
-      workSession: null,
-      prewarmedById: null,
-      externalConversation: { is: null },
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 200,
-    include: {
-      agent: { select: { runtimeKind: true, retiredAt: true } },
-      agentRevision: { select: { agentId: true } },
-      publicApiConversation: { select: { id: true } },
-    },
-  });
-  return conversations.map((conversation) => ({
+  const include = {
+    agent: { select: { runtimeKind: true, retiredAt: true } },
+    agentRevision: { select: { agentId: true } },
+    publicApiConversation: { select: { id: true } },
+    externalConversation: { select: EXTERNAL_APP_SOURCE_SELECT },
+  };
+  const [conversations, externalConversations] = await Promise.all([
+    db.conversation.findMany({
+      where: {
+        agentId: { in: agentIds },
+        agent: { workspaceId },
+        workSession: null,
+        prewarmedById: null,
+        externalConversation: { is: null },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 200,
+      include,
+    }),
+    options?.includeExternal && agentIds.length > 0
+      ? db.conversation.findMany({
+          where: {
+            agentId: { in: agentIds },
+            agent: { workspaceId },
+            workSession: null,
+            prewarmedById: null,
+            externalConversation: { isNot: null },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 100,
+          include,
+        })
+      : Promise.resolve([]),
+  ]);
+  return [...conversations, ...externalConversations].map((conversation) => ({
     ...conversation,
+    externalApp: toExternalAppSource(conversation.externalConversation),
     readOnly:
+      Boolean(conversation.externalConversation) ||
       conversation.agent.runtimeKind !== "pi-sdk" ||
       Boolean(conversation.agent.retiredAt) ||
       conversation.legacyRevisionUnresolved ||
@@ -446,12 +471,15 @@ export async function listConversations(
 export async function getConversation(
   conversationId: string,
   workspaceId: string,
+  options?: { includeExternal?: boolean },
 ) {
   const conversation = await db.conversation.findFirst({
     where: {
       id: conversationId,
       agent: { workspaceId },
-      externalConversation: { is: null },
+      ...(options?.includeExternal
+        ? {}
+        : { externalConversation: { is: null } }),
     },
     include: {
       messages: {
@@ -459,6 +487,7 @@ export async function getConversation(
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       },
       publicApiConversation: { select: { id: true } },
+      externalConversation: { select: EXTERNAL_APP_SOURCE_SELECT },
       workSession: {
         select: {
           id: true,
@@ -492,6 +521,7 @@ export async function getConversation(
   const config = parsed.success ? parsed.data : null;
   const work = conversation.workSession;
   const readOnly =
+    Boolean(conversation.externalConversation) ||
     conversation.agent.runtimeKind !== "pi-sdk" ||
     Boolean(conversation.agent.retiredAt) ||
     conversation.legacyRevisionUnresolved ||
@@ -527,6 +557,7 @@ export async function getConversation(
       : null;
   return {
     ...conversation,
+    externalApp: toExternalAppSource(conversation.externalConversation),
     modelOverride,
     readOnly,
     agentRevisionVersion: conversation.agentRevision?.version ?? null,
@@ -534,6 +565,8 @@ export async function getConversation(
     modelName: modelOverride?.model ?? config?.model ?? null,
     contextWindow: null,
     contextWindowEstimated: null,
-    boundSandbox: conversation.sandbox ?? null,
+    boundSandbox: conversation.externalConversation
+      ? null
+      : (conversation.sandbox ?? null),
   };
 }

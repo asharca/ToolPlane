@@ -14,6 +14,7 @@ import {
 } from "@/lib/workspace/mcp-tool-exposure";
 import { ChatAssistantRevisionConfigSchema } from "./revision-types";
 import { db } from "@/lib/db";
+import { EXTERNAL_APP_SOURCE_SELECT } from "@/lib/external-apps/source";
 import { AGENT_STEP_BOUNDS } from "@/lib/agents/constants";
 import type {
   CreateChatAssistantInput,
@@ -113,6 +114,7 @@ export function revisionConfig(
     modelParameters: unknown;
     maxSteps: number;
     reasoningEffort: string | null;
+    webSearchEnabled?: boolean;
     mcpGrants: Array<{ deploymentId: string; allowedToolNames: string[] }>;
   },
   definitionChecksums: Readonly<Record<string, string>> = {},
@@ -127,6 +129,7 @@ export function revisionConfig(
     ...(assistant.reasoningEffort != null
       ? { reasoningEffort: assistant.reasoningEffort }
       : {}),
+    webSearchEnabled: Boolean(assistant.webSearchEnabled),
     mcpGrants: assistant.mcpGrants.map(
       ({ deploymentId, allowedToolNames }) => ({
         deploymentId,
@@ -138,8 +141,27 @@ export function revisionConfig(
 }
 
 // Server Components call this after resolving an authorized workspace.
-export async function listChatAssistantsForWorkspace(scope: WorkspaceScope) {
-  return db.chatAssistant.findMany({
+export async function listChatAssistantsForWorkspace(
+  scope: WorkspaceScope,
+  options?: { includeExternal?: boolean },
+) {
+  const includeExternal =
+    options?.includeExternal === true && scope.permissions.includes("agents");
+  const threadSelect = {
+    id: true,
+    title: true,
+    assistantRevisionId: true,
+    legacyRevisionUnresolved: true,
+    assistantRevision: { select: { version: true } },
+    createdAt: true,
+    updatedAt: true,
+    messages: {
+      orderBy: { createdAt: "desc" as const },
+      take: 1,
+      select: { id: true, role: true, parts: true, createdAt: true },
+    },
+  };
+  const assistants = await db.chatAssistant.findMany({
     where: { workspace: workspaceScopeWhere(scope) },
     orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }],
     include: {
@@ -154,23 +176,52 @@ export async function listChatAssistantsForWorkspace(scope: WorkspaceScope) {
         where: { externalConversation: { is: null } },
         orderBy: { updatedAt: "desc" },
         take: 50,
-        select: {
-          id: true,
-          title: true,
-          assistantRevisionId: true,
-          legacyRevisionUnresolved: true,
-          assistantRevision: { select: { version: true } },
-          createdAt: true,
-          updatedAt: true,
-          messages: {
-            orderBy: { createdAt: "desc" },
-            take: 1,
-            select: { id: true, role: true, parts: true, createdAt: true },
-          },
-        },
+        select: threadSelect,
       },
     },
   });
+  const externalThreads =
+    includeExternal && assistants.length > 0
+      ? await db.chatThread.findMany({
+          where: {
+            workspaceId: scope.id,
+            workspace: workspaceScopeWhere(scope),
+            assistantId: { in: assistants.map((assistant) => assistant.id) },
+            externalConversation: { isNot: null },
+          },
+          orderBy: { updatedAt: "desc" },
+          take: 100,
+          select: {
+            ...threadSelect,
+            assistantId: true,
+            externalConversation: { select: EXTERNAL_APP_SOURCE_SELECT },
+          },
+        })
+      : [];
+  const externalByAssistant = new Map<
+    string,
+    Array<Omit<(typeof externalThreads)[number], "assistantId">>
+  >();
+  for (const thread of externalThreads) {
+    const { assistantId, ...rest } = thread;
+    const list = externalByAssistant.get(assistantId) ?? [];
+    if (list.length < 50) {
+      list.push(rest);
+      externalByAssistant.set(assistantId, list);
+    }
+  }
+  return assistants.map((assistant) => ({
+    ...assistant,
+    threads: [
+      ...assistant.threads.map((thread) => ({
+        ...thread,
+        externalConversation: null as
+          | (typeof externalThreads)[number]["externalConversation"]
+          | null,
+      })),
+      ...(externalByAssistant.get(assistant.id) ?? []),
+    ].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()),
+  }));
 }
 
 export async function getChatAssistantForUser(
@@ -219,6 +270,7 @@ export async function createChatAssistant(
           : Prisma.DbNull,
         maxSteps: input.maxSteps ?? AGENT_STEP_BOUNDS.default,
         reasoningEffort: input.reasoningEffort ?? null,
+        webSearchEnabled: input.webSearchEnabled ?? false,
         mcpGrants: {
           create: grants,
         },
@@ -285,6 +337,7 @@ export async function updateChatAssistant(
     input.modelParameters !== undefined ||
     input.maxSteps !== undefined ||
     input.reasoningEffort !== undefined ||
+    input.webSearchEnabled !== undefined ||
     input.mcpGrants !== undefined;
   if (!changesRevision) {
     const access = {
@@ -383,6 +436,9 @@ export async function updateChatAssistant(
               : {}),
             ...(input.reasoningEffort !== undefined
               ? { reasoningEffort: input.reasoningEffort }
+              : {}),
+            ...(input.webSearchEnabled !== undefined
+              ? { webSearchEnabled: input.webSearchEnabled }
               : {}),
           },
           include: {
@@ -535,6 +591,7 @@ export async function copyChatAssistant(
               : Prisma.DbNull,
             maxSteps: config.maxSteps,
             reasoningEffort: config.reasoningEffort ?? null,
+            webSearchEnabled: config.webSearchEnabled ?? false,
             mcpGrants: {
               create: grants,
             },

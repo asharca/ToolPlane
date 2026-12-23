@@ -2,6 +2,7 @@ import type { RevisionMcpToolChange } from "@/lib/revisions/upgrade-diff";
 import type { ReasoningEffort, ReasoningLevel } from "@/lib/agents/constants";
 import type { ParsedMessagingSession } from "@/lib/agents/messaging";
 import type { ComposerReference } from "@/lib/work/composer-types";
+import type { ExternalAppSource } from "@/lib/external-apps/source";
 import type { SubagentSource } from "../agents/SubagentActivity";
 import type { A2AContextSummary } from "./A2AContextView";
 
@@ -98,6 +99,7 @@ export type ConversationSummary = {
   title?: string | null;
   source: ParsedMessagingSession | null;
   triggerId?: string | null;
+  externalApp?: ExternalAppSource | null;
   readOnly?: boolean;
   exportable?: boolean;
 };
@@ -126,6 +128,7 @@ export type WorkSidebarAgent = {
   chats: Array<ConversationSummary & { label: string }>;
   channels: Array<ConversationSummary & { label: string }>;
   triggers: Array<ConversationSummary & { label: string }>;
+  externalApps: Array<ConversationSummary & { label: string }>;
   a2aContexts: A2AContextSummary[];
 };
 export type WorkTreeAction = {

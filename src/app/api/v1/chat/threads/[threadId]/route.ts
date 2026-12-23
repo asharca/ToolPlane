@@ -25,7 +25,9 @@ export const GET = withRequestLogging(
     const user = await resolveRequestUser(req);
     if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
     const { threadId } = await params;
-    const thread = await getChatThreadForUser(user.id, threadId);
+    const thread = await getChatThreadForUser(user.id, threadId, {
+      includeExternalForManage: true,
+    });
     return thread
       ? Response.json({ thread })
       : Response.json({ error: "Chat thread not found" }, { status: 404 });

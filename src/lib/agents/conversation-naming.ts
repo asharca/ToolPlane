@@ -84,7 +84,12 @@ async function generateConversationTitle(
   force = false,
 ): Promise<string | null> {
   const conversation = await db.conversation.findFirst({
-    where: { id: conversationId, agentId, agent: { workspaceId } },
+    where: {
+      id: conversationId,
+      agentId,
+      agent: { workspaceId },
+      externalConversation: { is: null },
+    },
     select: {
       id: true,
       title: true,

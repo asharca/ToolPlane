@@ -313,9 +313,12 @@ export async function removeConversation(
   });
   try {
     await onTarget(binding, {
-      assistant: (threadId) => deleteChatThread(actorId, threadId),
+      assistant: (threadId) =>
+        deleteChatThread(actorId, threadId, { allowExternal: true }),
       agent: async (conversationId) => {
-        await deleteConsoleConversation(workspaceId, targetId, conversationId);
+        await deleteConsoleConversation(workspaceId, targetId, conversationId, {
+          allowExternal: true,
+        });
       },
     });
   } catch (error) {

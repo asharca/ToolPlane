@@ -1701,6 +1701,7 @@ model ChatAssistant {
   modelParameters         Json?
   maxSteps                Int                     @default(100)
   reasoningEffort         String?
+  webSearchEnabled        Boolean                 @default(false)
   mcpGrants               ChatAssistantMcpGrant[]
   threads                 ChatThread[]
   createdAt               DateTime                @default(now())

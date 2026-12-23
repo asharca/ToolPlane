@@ -1,5 +1,12 @@
 // @vitest-environment node
+import "next/dist/server/node-environment-baseline";
 import { createHash, randomUUID } from "node:crypto";
+import { SignJWT } from "jose";
+import { NextRequest } from "next/server";
+import { createRequestStoreForAPI } from "next/dist/server/async-storage/request-store";
+import { createWorkStore } from "next/dist/server/async-storage/work-store";
+import { workAsyncStorage } from "next/dist/server/app-render/work-async-storage.external";
+import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-async-storage.external";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import {
@@ -33,14 +40,39 @@ import { textArtifact } from "@/lib/a2a/model";
 import { claimTask, finishTask } from "@/lib/a2a/store";
 import { getConversation, listConversations } from "@/lib/agents/queries";
 import {
+  deleteConsoleConversation,
+  renameConsoleConversation,
+} from "@/lib/agents/conversation-mutations";
+import { generateConsoleConversationTitle } from "@/lib/agents/conversation-naming";
+import { handleConversationOutputEvents } from "@/lib/agents/execution/live-output-http";
+import * as agentChatRoute from "@/app/api/v1/agents/[agentId]/chat/route";
+import * as chatThreadRoute from "@/app/api/v1/chat/threads/[threadId]/route";
+import * as chatTurnsRoute from "@/app/api/v1/chat/threads/[threadId]/turns/route";
+import * as chatStreamRoute from "@/app/api/v1/chat/threads/[threadId]/turns/stream/route";
+import { createApiToken } from "@/lib/auth/tokens";
+import { listRunningChatThreadIds } from "@/lib/chat/admission";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
+import {
   finishTaskOutput,
   publishTaskActivity,
   publishTaskText,
   startTaskOutput,
 } from "@/lib/agents/execution/live-output";
 import type * as SandboxRuntimeModule from "@/lib/agents/sandbox-runtime";
-import { createChatAssistant } from "@/lib/chat/assistants";
-import { getChatThreadForUser } from "@/lib/chat/threads";
+import {
+  copyChatAssistant,
+  createChatAssistant,
+  listChatAssistantsForWorkspace,
+  updateChatAssistant,
+} from "@/lib/chat/assistants";
+import {
+  createChatThread,
+  getChatThreadForUser,
+  getChatThreadForWorkspace,
+  previewChatThreadRevisionUpgrade,
+  upgradeChatThreadRevision,
+} from "@/lib/chat/threads";
+import { runChatTurn } from "@/lib/chat/turn";
 import { db } from "@/lib/db";
 import type * as AttachmentStorage from "@/lib/attachments/storage";
 import {
@@ -136,6 +168,8 @@ let seen: Array<{ authorization?: string; apiKey?: string }> = [];
 const prompts: string[] = [];
 /** Tool counts offered to the model per request. */
 let modelToolCounts: number[] = [];
+/** Tool names offered to the model per request. */
+let modelToolNames: string[][] = [];
 
 async function readJson(req: IncomingMessage) {
   const body: Buffer[] = [];
@@ -195,6 +229,13 @@ async function serveModel(req: IncomingMessage, res: ServerResponse) {
   const prompt = JSON.stringify(last.content);
   prompts.push(prompt);
   modelToolCounts.push(body.tools?.length ?? 0);
+  modelToolNames.push(
+    Array.isArray(body.tools)
+      ? body.tools.map((tool: { function?: { name?: string } }) =>
+          String(tool.function?.name ?? ""),
+        )
+      : [],
+  );
   if (
     last.role !== "tool" &&
     prompt.includes("use the tool") &&
@@ -233,15 +274,17 @@ const manageScope = () => testWorkspaceScope(workspaceId, ownerId, "agents");
 async function app(
   target: { kind: "assistant" | "agent"; id: string },
   settings: {
+    name?: string;
     sharedMcpIds?: string[];
     requireUserMcpTokens?: boolean;
     maxConcurrent?: number;
   } = {},
 ) {
   const scope = await manageScope();
-  const id = await createExternalApp(scope, { name: "Reader", target });
+  const name = settings.name ?? "Reader";
+  const id = await createExternalApp(scope, { name, target });
   await updateExternalApp(scope, id, {
-    name: "Reader",
+    name,
     sharedMcpIds: settings.sharedMcpIds ?? [],
     requireUserMcpTokens: settings.requireUserMcpTokens ?? false,
     rpmLimit: 1_000,
@@ -1885,7 +1928,534 @@ describe.sequential("external apps", () => {
     ).toBe(0);
     expect(await deleteExternalApp(scope, agentAppId)).toBe(true);
   });
+
+  it("lets workspace managers observe external conversations read-only while blocking ordinary members and mutations", async () => {
+    const scope = await testWorkspaceScope(workspaceId, ownerId, "agents");
+    const memberUser = await db.user.create({
+      data: {
+        email: `member-${randomUUID()}@example.test`,
+        passwordHash: "hash",
+        name: "Read-only member",
+      },
+    });
+    await db.membership.create({
+      data: { workspaceId, userId: memberUser.id, role: "member" },
+    });
+    const memberScope = await resolveWorkspaceScope(
+      { id: workspaceId },
+      memberUser.id,
+    );
+    if (!memberScope) throw new Error("Expected member scope");
+    const ownerToken = (await createApiToken(ownerId, "owner-ext-view")).token;
+    const memberToken = (await createApiToken(memberUser.id, "member-ext-view"))
+      .token;
+
+    const { id: asstAppId, key: asstKey } = await app(
+      { kind: "assistant", id: assistantId },
+      { name: "Docs Helper" },
+    );
+    const { id: agentAppId, key: agentKey } = await app(
+      { kind: "agent", id: agentId },
+      { name: "Support Agent" },
+    );
+
+    const asstClient = sdk(asstKey, "alice");
+    const agentClient = sdk(agentKey, "bob");
+    const asstReply = await asstClient.responses.create(
+      ask("alice", "External assistant question"),
+    );
+    const asstConvId = conversationOf(asstReply);
+    const asstBinding = await db.externalAppConversation.findUniqueOrThrow({
+      where: { id: bindingId(asstConvId) },
+    });
+    const threadId = asstBinding.chatThreadId ?? "";
+    expect(threadId).not.toBe("");
+
+    // Assistant external thread: owner with agents permission can read-only observe.
+    expect(await getChatThreadForUser(ownerId, threadId)).toBeNull();
+    const ownerAssistants = await listChatAssistantsForWorkspace(scope, {
+      includeExternal: true,
+    });
+    const ownerListed = ownerAssistants
+      .flatMap((entry) => entry.threads)
+      .find((entry) => entry.id === threadId);
+    expect(ownerListed?.externalConversation).toMatchObject({
+      appId: asstAppId,
+      widgetPublicId: null,
+      app: { id: asstAppId, name: "Docs Helper" },
+    });
+    expect(
+      (
+        await getChatThreadForWorkspace(scope, assistantId, threadId, {
+          includeExternal: true,
+        })
+      )?.externalConversation?.app.name,
+    ).toBe("Docs Helper");
+
+    // Ordinary member (no agents permission) must never see it.
+    const memberAssistants = await listChatAssistantsForWorkspace(memberScope, {
+      includeExternal: true,
+    });
+    expect(
+      memberAssistants
+        .flatMap((entry) => entry.threads)
+        .some((entry) => entry.id === threadId),
+    ).toBe(false);
+    expect(
+      await getChatThreadForWorkspace(memberScope, assistantId, threadId, {
+        includeExternal: true,
+      }),
+    ).toBeNull();
+
+    // Pending external turn shows in runningThreadIds only for managers.
+    const fakePendingTurn = await db.chatTurn.create({
+      data: {
+        threadId,
+        actorUserId: ownerId,
+        idempotencyKey: `pending-${randomUUID()}`,
+        requestHash: `hash-${randomUUID()}`,
+        status: "pending",
+        leaseToken: `lease-${randomUUID()}`,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    try {
+      expect(
+        await listRunningChatThreadIds(scope, { includeExternal: true }),
+      ).toContain(threadId);
+      expect(await listRunningChatThreadIds(scope)).not.toContain(threadId);
+      expect(
+        await listRunningChatThreadIds(memberScope, { includeExternal: true }),
+      ).not.toContain(threadId);
+    } finally {
+      await db.chatTurn.delete({ where: { id: fakePendingTurn.id } });
+    }
+
+    const threadReq = (token: string, path: string, init?: RequestInit) =>
+      new Request(`http://localhost${path}`, {
+        ...init,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(init?.body ? { "content-type": "application/json" } : {}),
+          ...init?.headers,
+        },
+      });
+    expect(
+      (
+        await chatThreadRoute.GET(
+          threadReq(ownerToken, `/api/v1/chat/threads/${threadId}`),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await chatThreadRoute.GET(
+          threadReq(memberToken, `/api/v1/chat/threads/${threadId}`),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await chatStreamRoute.GET(
+          threadReq(
+            ownerToken,
+            `/api/v1/chat/threads/${threadId}/turns/stream?state=1`,
+          ),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await chatStreamRoute.GET(
+          threadReq(
+            memberToken,
+            `/api/v1/chat/threads/${threadId}/turns/stream?state=1`,
+          ),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+
+    // Every console mutation rejects external threads even for the owner.
+    expect(
+      (
+        await chatThreadRoute.PATCH(
+          threadReq(ownerToken, `/api/v1/chat/threads/${threadId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ title: "Hijacked title" }),
+          }),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await chatThreadRoute.DELETE(
+          threadReq(ownerToken, `/api/v1/chat/threads/${threadId}`, {
+            method: "DELETE",
+          }),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await chatTurnsRoute.POST(
+          threadReq(ownerToken, `/api/v1/chat/threads/${threadId}/turns`, {
+            method: "POST",
+            body: JSON.stringify({
+              idempotencyKey: `k-${randomUUID()}`,
+              messages: [
+                {
+                  id: randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "nope" }],
+                },
+              ],
+            }),
+          }),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await chatTurnsRoute.DELETE(
+          threadReq(ownerToken, `/api/v1/chat/threads/${threadId}/turns`, {
+            method: "DELETE",
+            body: JSON.stringify({ turnId: "missing" }),
+          }),
+          { params: Promise.resolve({ threadId }) },
+        )
+      ).status,
+    ).toBe(404);
+    await expect(
+      previewChatThreadRevisionUpgrade(ownerId, threadId, 1),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      upgradeChatThreadRevision(ownerId, threadId, 1),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // External App API can still delete its own thread.
+    expect(await asstClient.conversations.delete(asstConvId)).toMatchObject({
+      deleted: true,
+    });
+    expect(await db.chatThread.count({ where: { id: threadId } })).toBe(0);
+
+    // Agent external conversation: create & settle one turn.
+    const agentStream = await agentClient.responses.create({
+      ...ask("bob", "External agent question"),
+      stream: true,
+    });
+    const agentTurnRow = await vi.waitFor(async () => {
+      const row = await db.externalAppResponse.findFirst({
+        where: { appId: agentAppId, turnId: { not: null } },
+      });
+      if (!row?.turnId) throw new Error("Waiting for agent turn");
+      return row;
+    });
+    const agentTask = await claimTask(agentTurnRow.turnId ?? "");
+    if (!agentTask?.leaseToken) throw new Error("Expected agent task");
+    startTaskOutput(agentTurnRow.turnId ?? "");
+    publishTaskText(agentTurnRow.turnId ?? "", "External agent reply");
+    await finishTask(
+      agentTurnRow.turnId ?? "",
+      agentTask.leaseToken,
+      TaskState.TASK_STATE_COMPLETED,
+      undefined,
+      textArtifact("External agent reply"),
+    );
+    finishTaskOutput(agentTurnRow.turnId ?? "", "completed");
+    for await (const _event of agentStream) {
+      // Drain stream until completion.
+    }
+    const agentConvBinding = await db.externalAppConversation.findUniqueOrThrow(
+      {
+        where: { id: agentTurnRow.conversationId },
+      },
+    );
+    const agentConvId = agentConvBinding.conversationId ?? "";
+    expect(agentConvId).not.toBe("");
+
+    expect(
+      (await listConversations(workspaceId, [agentId])).some(
+        (entry) => entry.id === agentConvId,
+      ),
+    ).toBe(false);
+    const listedAgentConv = (
+      await listConversations(workspaceId, [agentId], {
+        includeExternal: true,
+      })
+    ).find((entry) => entry.id === agentConvId);
+    expect(listedAgentConv).toMatchObject({
+      readOnly: true,
+      externalApp: { id: agentAppId, name: "Support Agent", via: "api" },
+    });
+    expect(await getConversation(agentConvId, workspaceId)).toBeNull();
+    const detailAgentConv = await getConversation(agentConvId, workspaceId, {
+      includeExternal: true,
+    });
+    expect(detailAgentConv).toMatchObject({
+      readOnly: true,
+      boundSandbox: null,
+      externalApp: { id: agentAppId, name: "Support Agent", via: "api" },
+    });
+
+    // Live output SSE endpoint: owner gets 200, ordinary member gets 404.
+    const observeWithSession = async (userId: string) => {
+      const secret = process.env.AUTH_SECRET ?? "";
+      const token = await new SignJWT({ sub: userId, sv: 0 })
+        .setProtectedHeader({ alg: "HS256" })
+        .setExpirationTime("5m")
+        .sign(new TextEncoder().encode(secret));
+      const url = new URL(
+        `/api/v1/agents/${agentId}/conversations/${agentConvId}/events`,
+        "http://localhost",
+      );
+      const req = new NextRequest(url, {
+        headers: {
+          cookie: `mcp_session=${token}`,
+          origin: "http://localhost",
+          "sec-fetch-site": "same-origin",
+        },
+      });
+      const unit = createRequestStoreForAPI(
+        req,
+        url,
+        { tags: [], expirationsByCacheKind: new Map() },
+        undefined,
+        undefined,
+      );
+      const work = createWorkStore({
+        page: "/api/v1/agents/[agentId]/conversations/[conversationId]/events",
+        buildId: "test",
+        deploymentId: "test",
+        previouslyRevalidatedTags: [],
+        renderOpts: {
+          supportsDynamicResponse: true,
+          cacheComponents: false,
+          experimental: { authInterrupts: false },
+          waitUntil: undefined,
+          onClose: () => {},
+          onAfterTaskError: undefined,
+        },
+      });
+      return workAsyncStorage.run(work, () =>
+        workUnitAsyncStorage.run(unit, () =>
+          handleConversationOutputEvents(req, agentId, agentConvId),
+        ),
+      );
+    };
+    const ownerEvents = await observeWithSession(ownerId);
+    expect(ownerEvents.status).toBe(200);
+    await ownerEvents.body?.cancel();
+    const memberEvents = await observeWithSession(memberUser.id);
+    expect(memberEvents.status).toBe(404);
+
+    // Every console mutation rejects Agent external conversations.
+    expect(
+      await renameConsoleConversation(
+        workspaceId,
+        agentId,
+        agentConvId,
+        "Hijacked",
+      ),
+    ).toBe(false);
+    expect(
+      await deleteConsoleConversation(workspaceId, agentId, agentConvId),
+    ).toBe(false);
+    expect(
+      await generateConsoleConversationTitle(
+        workspaceId,
+        agentId,
+        agentConvId,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      (
+        await agentChatRoute.POST(
+          threadReq(ownerToken, `/api/v1/agents/${agentId}/chat`, {
+            method: "POST",
+            body: JSON.stringify({
+              conversationId: agentConvId,
+              messages: [
+                {
+                  id: randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "nope" }],
+                },
+              ],
+            }),
+          }),
+          { params: Promise.resolve({ agentId }) },
+        )
+      ).status,
+    ).toBe(404);
+
+    // External App API can still delete its own Agent conversation.
+    expect(
+      await agentClient.conversations.delete(publicConvId(agentConvBinding.id)),
+    ).toMatchObject({ deleted: true });
+    expect(await db.conversation.count({ where: { id: agentConvId } })).toBe(0);
+
+    await deleteExternalApp(scope, asstAppId);
+    await deleteExternalApp(scope, agentAppId);
+    await db.apiToken.deleteMany({
+      where: { userId: { in: [ownerId, memberUser.id] } },
+    });
+    await db.membership.deleteMany({
+      where: { workspaceId, userId: memberUser.id },
+    });
+    await db.user.delete({ where: { id: memberUser.id } });
+  });
+
+  it("persists assistant webSearchEnabled on revisions and inherits it in external apps and console turns", async () => {
+    const scope = await manageScope();
+    const searchAssistant = await createChatAssistant(scope, {
+      name: `Web Search Assistant ${stamp}`,
+      modelProviderId: providerId,
+      model: "fixture-model",
+      maxSteps: 4,
+    });
+    expect(searchAssistant.webSearchEnabled).toBe(false);
+    const oldThread = await createChatThread(ownerId, searchAssistant.id, {});
+
+    const { id: appId, key } = await app(
+      { kind: "assistant", id: searchAssistant.id },
+      { name: "Search App" },
+    );
+    const client = sdk(key, "alice");
+    try {
+      // Disabled by default: external app turns must not expose web_search.
+      modelToolNames = [];
+      await client.responses.create(
+        ask("alice", "no search yet", { tools: [] }),
+      );
+      expect(modelToolNames.at(-1)).not.toContain("web_search");
+
+      // Enabling webSearchEnabled publishes a new revision with builtinTools diff.
+      const updated = await updateChatAssistant(ownerId, searchAssistant.id, {
+        expectedRevision: searchAssistant.currentRevisionVersion,
+        webSearchEnabled: true,
+      });
+      expect(updated.webSearchEnabled).toBe(true);
+      expect(updated.currentRevisionVersion).toBe(
+        searchAssistant.currentRevisionVersion + 1,
+      );
+
+      const preview = await previewChatThreadRevisionUpgrade(
+        ownerId,
+        oldThread.id,
+        updated.currentRevisionVersion,
+      );
+      expect(preview.changedFields).toContain("builtinTools");
+      expect(preview.grantsNewPermissions).toBe(true);
+
+      // Copy preserves webSearchEnabled.
+      const copied = await copyChatAssistant(ownerId, searchAssistant.id, {
+        name: `Web Search Copy ${stamp}`,
+        expectedRevision: updated.currentRevisionVersion,
+        mcpGrants: [],
+      });
+      expect(copied.webSearchEnabled).toBe(true);
+      await db.chatAssistant.delete({ where: { id: copied.id } });
+
+      // New External App API turn inherits web_search from the current revision.
+      modelToolNames = [];
+      await client.responses.create(
+        ask("bob", "search via api", { tools: [] }),
+      );
+      expect(modelToolNames.at(-1)).toContain("web_search");
+
+      // Widget turn on the same Assistant also inherits web_search.
+      const widgetDetail = await getExternalApp(scope, appId);
+      if (!widgetDetail) throw new Error("Missing app detail");
+      await updateExternalAppWidget(scope, appId, {
+        enabled: true,
+        allowedOrigins: ["https://search.example.com"],
+        visitorRpm: 10,
+        visitorDaily: 10,
+        maxConcurrent: 2,
+        config: widgetDetail.widget.config,
+      });
+      const publicId = (await getExternalApp(scope, appId))?.widget.publicId;
+      if (!publicId) throw new Error("Missing widget publicId");
+      const base = "http://localhost:3007";
+      const sessionRes = await embedSessionRoute.POST(
+        new Request(`${base}/api/embed/apps/${publicId}/session`, {
+          method: "POST",
+          headers: { host: "localhost:3007", origin: base },
+        }),
+        { params: Promise.resolve({ publicId }) },
+      );
+      expect(sessionRes.status).toBe(200);
+      const { token } = (await sessionRes.json()) as { token: string };
+      modelToolNames = [];
+      const widgetRes = await embedResponsesRoute.POST(
+        new Request(`${base}/api/embed/apps/${publicId}/responses`, {
+          method: "POST",
+          headers: {
+            host: "localhost:3007",
+            origin: base,
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ input: "search via widget" }),
+        }),
+        { params: Promise.resolve({ publicId }) },
+      );
+      expect(widgetRes.status).toBe(200);
+      await widgetRes.text();
+      expect(modelToolNames.at(-1)).toContain("web_search");
+
+      // Console runChatTurn inherits true when omitted, and honors explicit false.
+      const newConsoleThread = await createChatThread(
+        ownerId,
+        searchAssistant.id,
+        {},
+      );
+      const drainTurn = async (explicitWebSearch?: boolean) => {
+        const output = await runChatTurn(scope, newConsoleThread.id, {
+          idempotencyKey: randomUUID(),
+          trigger: "submit-message",
+          ...(explicitWebSearch !== undefined
+            ? { webSearchEnabled: explicitWebSearch }
+            : {}),
+          messages: [
+            {
+              id: randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "console turn" }],
+            },
+          ],
+        });
+        if (!output) throw new Error("Expected chat run output");
+        const reader = output.stream.getReader();
+        while (!(await reader.read()).done) {
+          // drain until turn settles
+        }
+      };
+      modelToolNames = [];
+      await drainTurn();
+      expect(modelToolNames.at(-1)).toContain("web_search");
+
+      modelToolNames = [];
+      await drainTurn(false);
+      expect(modelToolNames.at(-1)).not.toContain("web_search");
+    } finally {
+      await deleteExternalApp(scope, appId);
+      await db.chatAssistant.delete({ where: { id: searchAssistant.id } });
+    }
+  });
 });
+
+function publicConvId(binding: string) {
+  return `conv_${binding}`;
+}
 
 async function collectItems(client: OpenAI, conversation: string) {
   const items = [];
