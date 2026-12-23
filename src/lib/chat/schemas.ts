@@ -83,6 +83,7 @@ const assistantFields = {
   model: nullableTrimmedString(240).optional(),
   modelParameters: ChatAssistantModelParametersSchema.nullable().optional(),
   reasoningEffort: z.enum(REASONING_LEVELS).nullable().optional(),
+  webSearchEnabled: z.boolean().optional(),
   maxSteps: z
     .number()
     .int()
@@ -180,7 +181,7 @@ export const CreateChatTurnSchema = z
       .default("submit-message"),
     messageId: z.string().min(1).optional(),
     idempotencyKey: z.string().trim().min(1).max(240),
-    webSearchEnabled: z.boolean().default(false),
+    webSearchEnabled: z.boolean().optional(),
     reasoningEffort: z.enum(REASONING_EFFORTS).optional(),
     modelOverride: z
       .object({
@@ -210,7 +211,7 @@ export type CreateChatTurnInput = {
   trigger: "submit-message" | "regenerate-message";
   idempotencyKey: string;
   messageId?: string;
-  webSearchEnabled: boolean;
+  webSearchEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
   modelOverride?: { providerId: string; model: string };
 };

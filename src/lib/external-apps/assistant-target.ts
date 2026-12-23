@@ -52,7 +52,6 @@ export async function startAssistantTurn(
         ],
         trigger: "submit-message",
         idempotencyKey: input.key,
-        webSearchEnabled: false,
       },
       { appId: principal.appId, credentials: input.credentials },
     );

@@ -74,7 +74,7 @@ export async function runChatTurn(
     message: last,
     trigger: input.trigger,
     messageId: input.messageId ?? null,
-    webSearchEnabled: input.webSearchEnabled,
+    webSearchEnabled: input.webSearchEnabled ?? null,
     reasoningEffort: input.reasoningEffort ?? null,
     modelOverride: input.modelOverride ?? null,
   });
@@ -107,6 +107,8 @@ export async function runChatTurn(
     conversationId: threadId,
   });
   const { assistant } = thread;
+  const effectiveWebSearchEnabled =
+    input.webSearchEnabled ?? Boolean(assistant.webSearchEnabled);
   let provider = assistant.modelProvider;
   let modelId = assistant.model;
   if (input.modelOverride) {
@@ -139,7 +141,7 @@ export async function runChatTurn(
         input.modelOverride,
         {
           tools:
-            input.webSearchEnabled ||
+            effectiveWebSearchEnabled ||
             assistant.mcpGrants.some(
               (grant) => grant.allowedToolNames.length > 0,
             ),
@@ -294,7 +296,7 @@ export async function runChatTurn(
               const tools = wrapChatTools(
                 {
                   ...remoteToolsResult.value,
-                  ...(input.webSearchEnabled
+                  ...(effectiveWebSearchEnabled
                     ? buildKeylessWebSearchToolSet(signal)
                     : {}),
                 },

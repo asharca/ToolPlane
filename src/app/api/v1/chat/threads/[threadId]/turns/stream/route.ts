@@ -21,7 +21,9 @@ export const GET = withRequestLogging(
     const user = await resolveRequestUser(req);
     if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
     const { threadId } = await params;
-    const thread = await getChatThreadForUser(user.id, threadId);
+    const thread = await getChatThreadForUser(user.id, threadId, {
+      includeExternalForManage: true,
+    });
     if (!thread)
       return Response.json({ error: "Chat thread not found" }, { status: 404 });
     const url = new URL(req.url);
@@ -39,6 +41,7 @@ export const GET = withRequestLogging(
     const workspace = await resolveWorkspaceScope(
       { id: thread.workspaceId },
       user.id,
+      thread.externalConversation ? "agents" : "read",
     );
     if (!workspace)
       return Response.json({ error: "Chat thread not found" }, { status: 404 });

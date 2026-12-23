@@ -85,6 +85,7 @@ export async function renameConsoleConversation(
       id: true,
       title: true,
       publicApiConversation: { select: { id: true } },
+      externalConversation: { select: { id: true } },
       workSession: { select: { id: true } },
     },
   });
@@ -92,6 +93,7 @@ export async function renameConsoleConversation(
     !conversation ||
     conversation.title?.startsWith("msg:") ||
     conversation.publicApiConversation ||
+    conversation.externalConversation ||
     conversation.workSession
   )
     return false;
@@ -106,6 +108,7 @@ export async function deleteConsoleConversation(
   workspaceId: string,
   agentId: string,
   conversationId: string,
+  options?: { allowExternal?: boolean },
 ): Promise<boolean> {
   const conversation = await db.conversation.findFirst({
     where: { id: conversationId, agentId, agent: { workspaceId } },
@@ -114,6 +117,7 @@ export async function deleteConsoleConversation(
       title: true,
       runtimeSessionKey: true,
       publicApiConversation: { select: { id: true } },
+      externalConversation: { select: { id: true } },
       workSession: { select: { id: true } },
     },
   });
@@ -121,6 +125,7 @@ export async function deleteConsoleConversation(
     !conversation ||
     conversation.title?.startsWith("msg:") ||
     conversation.publicApiConversation ||
+    (conversation.externalConversation && !options?.allowExternal) ||
     conversation.workSession
   )
     return false;

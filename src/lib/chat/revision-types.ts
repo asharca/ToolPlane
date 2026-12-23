@@ -12,6 +12,7 @@ export const ChatAssistantRevisionConfigSchema = z
     model: z.string().trim().min(1).max(240).nullable(),
     modelParameters: ChatAssistantModelParametersSchema.nullable(),
     reasoningEffort: z.enum(REASONING_LEVELS).optional(),
+    webSearchEnabled: z.boolean().optional(),
     maxSteps: z
       .number()
       .int()

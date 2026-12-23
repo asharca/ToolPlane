@@ -120,6 +120,7 @@ import {
 } from "@/lib/sidebar-groups";
 import { usePersistentSidebarGroups } from "@/lib/use-persistent-sidebar-groups";
 import type { AgentUIMessage } from "@/lib/agents/message-segments";
+import type { ExternalAppSource } from "@/lib/external-apps/source";
 import type { RevisionMcpToolChange } from "@/lib/revisions/upgrade-diff";
 import { McpToolsUpdatedNote } from "@/components/dashboard/RevisionUpgradeNotice";
 
@@ -175,6 +176,7 @@ export type ChatAssistantItem = {
   contextWindow?: number | null;
   contextWindowEstimated?: boolean;
   deploymentIds: string[];
+  webSearchEnabled: boolean;
   webSearchAvailable?: boolean;
   threads: Array<{
     id: string;
@@ -184,6 +186,7 @@ export type ChatAssistantItem = {
     revisionId?: string | null;
     revision?: number | null;
     legacyRevisionUnresolved?: boolean;
+    externalApp?: ExternalAppSource | null;
   }>;
 };
 
@@ -219,6 +222,7 @@ export function WorkspaceAssistantChat({
   defaultModelSelection = null,
   workspaceDefaultModel = null,
   defaultReasoningEffort,
+  defaultWebSearchEnabled = false,
   selectedAssistantId,
   selectedThreadId,
   slug,
@@ -241,6 +245,7 @@ export function WorkspaceAssistantChat({
   /** The workspace default model, already validated against `providers`. */
   workspaceDefaultModel?: ModelSelection | null;
   defaultReasoningEffort: ReasoningLevel | null;
+  defaultWebSearchEnabled?: boolean;
   selectedAssistantId: string | null;
   selectedThreadId: string | null;
   slug: string;
@@ -293,7 +298,9 @@ export function WorkspaceAssistantChat({
     useState<AssistantAutoSubmitPayload | null>(null);
   const [draftFiles, setDraftFiles] = useState<FileUIPart[]>([]);
   const [draftUploading, setDraftUploading] = useState(false);
-  const [draftWebSearch, setDraftWebSearch] = useState(false);
+  const [draftWebSearchOverrides, setDraftWebSearchOverrides] = useState<
+    Record<string, boolean>
+  >({});
   const [draftReasoningEffort, setDraftReasoningEffort] =
     useState<ReasoningEffort>("default");
   const draftTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -379,6 +386,10 @@ export function WorkspaceAssistantChat({
     : (activeAssistant?.threads.find(
         (thread) => thread.id === (selectedClientThreadId ?? selectedThreadId),
       ) ?? null);
+  const draftWebSearch = activeAssistant
+    ? (draftWebSearchOverrides[activeAssistant.id] ??
+      activeAssistant.webSearchEnabled)
+    : false;
   const [liveRunningThreadIds, setLiveRunningThreadIds] = useState(
     initialRunningThreadIds,
   );
@@ -786,6 +797,12 @@ export function WorkspaceAssistantChat({
         return next;
       });
       setDraftFiles([]);
+      setDraftWebSearchOverrides((previous) => {
+        if (!(activeAssistant.id in previous)) return previous;
+        const next = { ...previous };
+        delete next[activeAssistant.id];
+        return next;
+      });
       setPendingFirstTurn({
         key: turnKey,
         threadId,
@@ -1048,7 +1065,11 @@ export function WorkspaceAssistantChat({
         kind: "project",
         children: assistant.threads.map((thread) => ({
           id: `thread:${thread.id}`,
-          label: thread.title || t("newChat"),
+          label:
+            thread.title ||
+            (thread.externalApp
+              ? t("externalConversationUntitled")
+              : t("newChat")),
           kind: "file",
         })),
       }));
@@ -1070,18 +1091,35 @@ export function WorkspaceAssistantChat({
     ];
   }, [groupPreferences.groups, groupedAssistants, t, sortedAssistants]);
 
+  const externalAppNamesByThreadId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const assistant of assistants) {
+      for (const thread of assistant.threads) {
+        if (thread.externalApp) {
+          map.set(thread.id, thread.externalApp.name.toLocaleLowerCase());
+        }
+      }
+    }
+    return map;
+  }, [assistants]);
+
   const filteredSidebarResources = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     if (!query) return sidebarResources;
     function filter(items: SidebarResource[]): SidebarResource[] {
       return items.flatMap((item) => {
         if (item.label.toLocaleLowerCase().includes(query)) return [item];
+        if (
+          item.id.startsWith("thread:") &&
+          externalAppNamesByThreadId.get(item.id.slice(7))?.includes(query)
+        )
+          return [item];
         const children = item.children ? filter(item.children) : [];
         return children.length ? [{ ...item, children }] : [];
       });
     }
     return filter(sidebarResources);
-  }, [search, sidebarResources]);
+  }, [externalAppNamesByThreadId, search, sidebarResources]);
 
   async function handleResourceMove(move: SidebarResourceMove) {
     const sourceAssistantId = move.itemId.startsWith("assistant:")
@@ -1235,10 +1273,30 @@ export function WorkspaceAssistantChat({
       }
     }
     if (item.id.startsWith("thread:")) {
-      void renameThread(item.id.slice(7), label);
+      const threadId = item.id.slice(7);
+      const isExternal = assistants.some((assistant) =>
+        assistant.threads.some(
+          (thread) => thread.id === threadId && thread.externalApp,
+        ),
+      );
+      if (isExternal) {
+        setTreeResetKey((key) => key + 1);
+        return;
+      }
+      void renameThread(threadId, label);
       return;
     }
     setTreeResetKey((key) => key + 1);
+  }
+
+  function findThread(threadId: string) {
+    for (const assistant of assistants) {
+      const thread = assistant.threads.find(
+        (candidate) => candidate.id === threadId,
+      );
+      if (thread) return { owner: assistant, thread };
+    }
+    return null;
   }
 
   function isResourceRunning(item: SidebarResource) {
@@ -1256,17 +1314,28 @@ export function WorkspaceAssistantChat({
     if (item.id.startsWith("group:")) return <Folder className="size-4" />;
     const assistant = item.id.startsWith("assistant:");
     const running = isResourceRunning(item);
-    // Second-level threads show only a running dot; `false` suppresses the sidebar default icon.
-    if (!assistant)
-      return running ? (
-        <span
-          data-sidebar-dot=""
-          title={workT("statusRunning")}
-          className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
-        />
-      ) : (
-        false
-      );
+    // Second-level threads show only a running dot (or globe for External App chats).
+    if (!assistant) {
+      if (running)
+        return (
+          <span
+            data-sidebar-dot=""
+            title={workT("statusRunning")}
+            className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
+          />
+        );
+      if (item.id.startsWith("thread:")) {
+        const externalApp = findThread(item.id.slice(7))?.thread.externalApp;
+        if (externalApp)
+          return (
+            <Globe
+              aria-hidden="true"
+              className="size-3.5 text-muted-foreground/70"
+            />
+          );
+      }
+      return false;
+    }
     return <Bot className="size-4" />;
   }
 
@@ -1354,13 +1423,10 @@ export function WorkspaceAssistantChat({
       );
     }
     const threadId = item.id.slice(7);
-    const owner = assistants.find((assistant) =>
-      assistant.threads.some((thread) => thread.id === threadId),
-    );
-    const thread = owner?.threads.find(
-      (candidate) => candidate.id === threadId,
-    );
-    return owner && thread ? (
+    const found = findThread(threadId);
+    if (!found || found.thread.externalApp) return null;
+    const { thread } = found;
+    return (
       // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: This portaled menu boundary prevents background clicks selecting the owning sidebar row; its button provides keyboard interaction.
       <div onClick={(event) => event.stopPropagation()} className="space-y-0.5">
         <Button
@@ -1393,7 +1459,7 @@ export function WorkspaceAssistantChat({
           {t("deleteThread")}
         </Button>
       </div>
-    ) : null;
+    );
   }
 
   function selectSidebarResource(id: string) {
@@ -1528,7 +1594,31 @@ export function WorkspaceAssistantChat({
                             {workT("statusRunning")}
                           </span>
                         ) : null;
-                        if (!item.id.startsWith("assistant:")) return status;
+                        if (!item.id.startsWith("assistant:")) {
+                          if (item.id.startsWith("thread:")) {
+                            const externalApp = findThread(item.id.slice(7))
+                              ?.thread.externalApp;
+                            if (externalApp) {
+                              const viaLabel = t(
+                                externalApp.via === "widget"
+                                  ? "externalSourceWidget"
+                                  : "externalSourceApi",
+                              );
+                              return (
+                                <>
+                                  {status}
+                                  <span
+                                    title={`${externalApp.name} · ${viaLabel}`}
+                                    className="max-w-24 shrink-0 truncate rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                  >
+                                    {externalApp.name}
+                                  </span>
+                                </>
+                              );
+                            }
+                          }
+                          return status;
+                        }
                         const assistant = assistants.find(
                           (entry) => entry.id === item.id.slice(10),
                         );
@@ -1722,7 +1812,22 @@ export function WorkspaceAssistantChat({
                           >
                             /
                           </span>
-                          {inlineThreadTitle !== null ? (
+                          {activeThread.externalApp ? (
+                            <div className="hidden min-w-0 items-center gap-2 sm:flex">
+                              <span className="max-w-56 truncate px-1 text-sm text-muted-foreground">
+                                {activeThread.title ||
+                                  t("externalConversationUntitled")}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                                {activeThread.externalApp.name} ·{" "}
+                                {t(
+                                  activeThread.externalApp.via === "widget"
+                                    ? "externalSourceWidget"
+                                    : "externalSourceApi",
+                                )}
+                              </span>
+                            </div>
+                          ) : inlineThreadTitle !== null ? (
                             <input
                               ref={inlineRenameInputRef}
                               type="text"
@@ -1775,6 +1880,7 @@ export function WorkspaceAssistantChat({
                   ) : null}
                 </div>
                 {activeThread &&
+                !activeThread.externalApp &&
                 activeThread.id === selectedThreadId &&
                 branch ? (
                   <Button
@@ -1807,6 +1913,21 @@ export function WorkspaceAssistantChat({
                   </Button>
                 ) : null}
               </header>
+              {activeThread?.externalApp ? (
+                <p
+                  role="status"
+                  className="border-b border-border/60 bg-muted/15 px-4 py-2 text-xs text-muted-foreground sm:px-5"
+                >
+                  {t("externalReadOnlyNotice", {
+                    app: activeThread.externalApp.name,
+                    source: t(
+                      activeThread.externalApp.via === "widget"
+                        ? "externalSourceWidget"
+                        : "externalSourceApi",
+                    ),
+                  })}
+                </p>
+              ) : null}
               {error ? (
                 <p
                   role="alert"
@@ -1873,8 +1994,17 @@ export function WorkspaceAssistantChat({
                       ? defaultReasoningEffort
                       : activeAssistant.reasoningEffort
                   }
+                  defaultWebSearchEnabled={
+                    activeThread.id === selectedThreadId
+                      ? defaultWebSearchEnabled
+                      : activeAssistant.webSearchEnabled
+                  }
                   attachmentUploadUrl={`/api/v1/workspaces/${workspaceId}/attachments`}
-                  readOnly={activeThread.legacyRevisionUnresolved === true}
+                  readOnly={
+                    Boolean(activeThread.externalApp) ||
+                    activeThread.legacyRevisionUnresolved === true
+                  }
+                  observeOnly={Boolean(activeThread.externalApp)}
                   initialMessages={
                     activeThread.id === selectedThreadId
                       ? initialMessages
@@ -1994,7 +2124,13 @@ export function WorkspaceAssistantChat({
                           aria-pressed={draftWebSearch}
                           title={agentsT("enableWebSearch")}
                           disabled={busy}
-                          onClick={() => setDraftWebSearch((value) => !value)}
+                          onClick={() => {
+                            if (!activeAssistant) return;
+                            setDraftWebSearchOverrides((previous) => ({
+                              ...previous,
+                              [activeAssistant.id]: !draftWebSearch,
+                            }));
+                          }}
                         >
                           <Globe className="size-4" />
                         </Button>

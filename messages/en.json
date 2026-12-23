@@ -4300,7 +4300,13 @@
       "dropFilesToAttach": "Drop files to attach",
       "switchAssistant": "Switch assistant",
       "connectedMcps": "{count, plural, one {# MCP connected} other {# MCPs connected}}",
-      "shortcutNewChat": "New chat (⌘⇧O)"
+      "shortcutNewChat": "New chat (⌘⇧O)",
+      "externalConversationUntitled": "External app conversation",
+      "externalSourceApi": "API",
+      "externalSourceWidget": "Widget",
+      "externalReadOnlyNotice": "From external app \"{app}\" ({source}). Read-only view with live updates; sending messages, editing, and deleting are unavailable here.",
+      "webSearch": "Web search",
+      "webSearchEnabled": "Enable built-in web search by default (applies to console and external apps)"
     },
     "work": {
       "tree": {
@@ -4338,6 +4344,10 @@
       },
       "channelGroup": "Channels",
       "triggerGroup": "Triggers",
+      "externalAppGroup": "External apps",
+      "externalSourceApi": "API",
+      "externalSourceWidget": "Widget",
+      "externalAppReadOnly": "From external app \"{app}\" ({source}). Read-only view with live updates; sending messages, opening the sandbox, exporting, and deleting are unavailable here.",
       "completionNotificationTitle": "ToolPlane · Turn finished",
       "completionNotificationEnable": "Enable notifications when this Work page is inactive",
       "completionNotificationDisable": "Disable inactive-page completion notifications",

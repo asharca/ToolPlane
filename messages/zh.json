@@ -4300,7 +4300,13 @@
       "dropFilesToAttach": "松开以添加附件",
       "switchAssistant": "切换助手",
       "connectedMcps": "已连 {count} 个 MCP",
-      "shortcutNewChat": "新建会话 (⌘⇧O)"
+      "shortcutNewChat": "新建会话 (⌘⇧O)",
+      "externalConversationUntitled": "外部应用会话",
+      "externalSourceApi": "API",
+      "externalSourceWidget": "网页组件",
+      "externalReadOnlyNotice": "来自外部应用「{app}」（{source}），此处仅供只读查看与实时观测，不能发送消息、编辑或删除。",
+      "webSearch": "联网搜索",
+      "webSearchEnabled": "默认启用内置联网搜索（控制台与外部应用均生效）"
     },
     "work": {
       "tree": {
@@ -4338,6 +4344,10 @@
       },
       "channelGroup": "频道",
       "triggerGroup": "触发器",
+      "externalAppGroup": "外部应用",
+      "externalSourceApi": "API",
+      "externalSourceWidget": "网页组件",
+      "externalAppReadOnly": "来自外部应用「{app}」（{source}），此处仅供只读查看与实时观测，不能发送消息、打开沙箱、导出或删除。",
       "completionNotificationTitle": "ToolPlane · 本轮已结束",
       "completionNotificationEnable": "启用此工作会话页面不活跃时的完成通知",
       "completionNotificationDisable": "关闭页面不活跃时的完成通知",

@@ -19,6 +19,7 @@ import {
 } from "./revision-types";
 import { canonicalJson } from "@/lib/pi-packages/artifact";
 import { db } from "@/lib/db";
+import { EXTERNAL_APP_SOURCE_SELECT } from "@/lib/external-apps/source";
 import { latestChatBranchLeaf } from "./branches";
 import type { CreateChatThreadInput, UpdateChatThreadInput } from "./schemas";
 import {
@@ -72,13 +73,16 @@ export async function getChatThreadForWorkspace(
   scope: WorkspaceScope,
   assistantId: string,
   threadId: string,
+  options?: { includeExternal?: boolean },
 ) {
+  const includeExternal =
+    options?.includeExternal === true && scope.permissions.includes("agents");
   const thread = await db.chatThread.findFirst({
     where: {
       id: threadId,
       workspace: workspaceScopeWhere(scope),
       assistantId,
-      externalConversation: { is: null },
+      ...(includeExternal ? {} : { externalConversation: { is: null } }),
     },
     include: {
       assistant: {
@@ -87,6 +91,7 @@ export async function getChatThreadForWorkspace(
           mcpGrants: grantForClient,
         },
       },
+      externalConversation: { select: EXTERNAL_APP_SOURCE_SELECT },
       messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       assistantRevision: true,
       turns: { orderBy: { createdAt: "desc" }, take: 20 },
@@ -95,12 +100,31 @@ export async function getChatThreadForWorkspace(
   return projectActiveChatBranch(thread);
 }
 
-export async function getChatThreadForUser(userId: string, threadId: string) {
+export async function getChatThreadForUser(
+  userId: string,
+  threadId: string,
+  options?: { includeExternalForManage?: boolean },
+) {
   const thread = await db.chatThread.findFirst({
     where: {
       id: threadId,
-      workspace: workspaceAccessWhere(userId),
-      externalConversation: { is: null },
+      ...(options?.includeExternalForManage
+        ? {
+            OR: [
+              {
+                workspace: workspaceAccessWhere(userId),
+                externalConversation: { is: null },
+              },
+              {
+                workspace: workspaceAccessWhere(userId, "agents"),
+                externalConversation: { isNot: null },
+              },
+            ],
+          }
+        : {
+            workspace: workspaceAccessWhere(userId),
+            externalConversation: { is: null },
+          }),
     },
     include: {
       assistant: {
@@ -109,6 +133,7 @@ export async function getChatThreadForUser(userId: string, threadId: string) {
           mcpGrants: grantForClient,
         },
       },
+      externalConversation: { select: EXTERNAL_APP_SOURCE_SELECT },
       messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
       turns: { orderBy: { createdAt: "desc" }, take: 20 },
     },
@@ -126,6 +151,7 @@ export async function updateChatThread(
       where: {
         id: threadId,
         workspace: workspaceAccessWhere(userId),
+        externalConversation: { is: null },
       },
       select: { id: true },
     });
@@ -134,7 +160,11 @@ export async function updateChatThread(
       Prisma.sql`SELECT "id" FROM "ChatThread" WHERE "id" = ${threadId} FOR UPDATE`,
     );
     const thread = await tx.chatThread.findFirst({
-      where: { id: threadId, workspace: workspaceAccessWhere(userId) },
+      where: {
+        id: threadId,
+        workspace: workspaceAccessWhere(userId),
+        externalConversation: { is: null },
+      },
       select: {
         assistantId: true,
         id: true,
@@ -163,7 +193,11 @@ export async function updateChatThread(
       throw new ChatServiceError(404, "Chat message not found");
     }
     const [updated] = await tx.chatThread.updateManyAndReturn({
-      where: { id: threadId, workspace: workspaceAccessWhere(userId) },
+      where: {
+        id: threadId,
+        workspace: workspaceAccessWhere(userId),
+        externalConversation: { is: null },
+      },
       data: {
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.activeMessageId !== undefined ? { activeMessageId } : {}),
@@ -199,6 +233,11 @@ function diffAssistantRevisionConfigs(
     (to.config.reasoningEffort ?? null)
   )
     changedFields.push("reasoningEffort");
+  if (
+    Boolean(from?.config.webSearchEnabled) !==
+    Boolean(to.config.webSearchEnabled)
+  )
+    changedFields.push("builtinTools");
   const mcp = diffRevisionMcpGrants(
     from?.config.mcpGrants ?? [],
     to.config.mcpGrants,
@@ -212,7 +251,9 @@ function diffAssistantRevisionConfigs(
     skillsAdded: [],
     skillsRemoved: [],
     skillsUpdated: [],
-    grantsNewPermissions: revisionGrantsNewPermissions(mcp),
+    grantsNewPermissions:
+      revisionGrantsNewPermissions(mcp) ||
+      (!from?.config.webSearchEnabled && Boolean(to.config.webSearchEnabled)),
   };
 }
 
@@ -420,7 +461,14 @@ export async function upgradeChatThreadRevision(
   });
 }
 
-export async function deleteChatThread(userId: string, threadId: string) {
+export async function deleteChatThread(
+  userId: string,
+  threadId: string,
+  options?: { allowExternal?: boolean },
+) {
+  const externalFilter = options?.allowExternal
+    ? {}
+    : { externalConversation: { is: null } };
   return db.$transaction(async (tx) => {
     await tx.$queryRaw(
       Prisma.sql`SELECT "id" FROM "ChatThread" WHERE "id" = ${threadId} FOR UPDATE`,
@@ -429,6 +477,7 @@ export async function deleteChatThread(userId: string, threadId: string) {
       where: {
         id: threadId,
         workspace: workspaceAccessWhere(userId),
+        ...externalFilter,
       },
       select: { id: true },
     });
@@ -438,6 +487,7 @@ export async function deleteChatThread(userId: string, threadId: string) {
       where: {
         id: threadId,
         workspace: workspaceAccessWhere(userId),
+        ...externalFilter,
       },
     });
     if (!result.count) throw new ChatServiceError(404, "Chat thread not found");

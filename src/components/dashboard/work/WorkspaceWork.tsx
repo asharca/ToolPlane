@@ -529,8 +529,9 @@ export function WorkspaceWork({
         ? selected.readOnly !== false ||
           !isExecutableAgentRuntimeKind(selected.runtimeKind)
         : !isExecutableAgentRuntimeKind(controlAgent?.runtimeKind);
-  // Channel execution remains read-only here; native dialogs use their own authorization.
+  // Channel and External App executions remain read-only here; native dialogs use their own authorization.
   const channelConversation = Boolean(conversation?.source);
+  const externalConversation = Boolean(conversation?.externalApp);
   const observingConversation = Boolean(
     conversation &&
       isExecutableAgentRuntimeKind(conversation.runtimeKind) &&
@@ -1273,9 +1274,11 @@ export function WorkspaceWork({
     ? `channel:${activeAgentId}`
     : conversation?.triggerId
       ? `trigger:${activeAgentId}`
-      : viewingA2A
-        ? `a2a:${activeAgentId}`
-        : null;
+      : externalConversation
+        ? `external:${activeAgentId}`
+        : viewingA2A
+          ? `a2a:${activeAgentId}`
+          : null;
 
   const inspectorArtifactId =
     panels.desktopPanel === "artifacts" || panels.mobilePanel === "artifacts"
@@ -1489,6 +1492,7 @@ export function WorkspaceWork({
                               a2a.context?.peer.name ||
                               t("a2a.title")
                             : conversation?.title ||
+                              conversation?.externalApp?.name ||
                               selected?.title ||
                               selected?.task ||
                               t("untitledSession")}
@@ -1501,6 +1505,16 @@ export function WorkspaceWork({
                           <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                             {getMessagingPlatform(conversation.source.platform)
                               ?.label ?? t("channelGroup")}
+                          </span>
+                        ) : externalConversation &&
+                          conversation?.externalApp ? (
+                          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                            {conversation.externalApp.name} ·{" "}
+                            {t(
+                              conversation.externalApp.via === "widget"
+                                ? "externalSourceWidget"
+                                : "externalSourceApi",
+                            )}
                           </span>
                         ) : null}
                         {channelConversation && conversation?.modelOverride ? (
@@ -1536,6 +1550,20 @@ export function WorkspaceWork({
                     className="border-b border-border/60 bg-muted/15 px-4 py-2 text-xs text-muted-foreground sm:px-5"
                   >
                     {t("a2a.readOnly")}
+                  </p>
+                ) : externalConversation && conversation?.externalApp ? (
+                  <p
+                    role="status"
+                    className="border-b border-border/60 bg-muted/15 px-4 py-2 text-xs text-muted-foreground sm:px-5"
+                  >
+                    {t("externalAppReadOnly", {
+                      app: conversation.externalApp.name,
+                      source: t(
+                        conversation.externalApp.via === "widget"
+                          ? "externalSourceWidget"
+                          : "externalSourceApi",
+                      ),
+                    })}
                   </p>
                 ) : (selected || conversation) && sessionReadOnly ? (
                   <p

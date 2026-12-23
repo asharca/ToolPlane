@@ -166,11 +166,16 @@ export function AssistantEditor({
   const [selectedDeployments, setSelectedDeployments] = useState<string[]>(() =>
     (assistant?.mcpGrants ?? []).map((grant) => grant.deploymentId),
   );
+  const [webSearchEnabled, setWebSearchEnabled] = useState(
+    assistant?.webSearchEnabled ?? false,
+  );
   const toolsDirty =
     JSON.stringify([...selectedDeployments].sort()) !==
     JSON.stringify(
       (assistant?.mcpGrants ?? []).map((grant) => grant.deploymentId).sort(),
     );
+  const webSearchDirty =
+    webSearchEnabled !== (assistant?.webSearchEnabled ?? false);
   const formRef = useRef<HTMLFormElement>(null);
   const { dirtyNames, reset: resetNativeDirty } = useDirtyFields(formRef);
   const nativeDirty = [...dirtyNames].some(
@@ -212,7 +217,12 @@ export function AssistantEditor({
     maxOutputTokensDirty ||
     customParametersDirty;
   const dirty =
-    basicDirty || promptDirty || parametersDirty || nativeDirty || toolsDirty;
+    basicDirty ||
+    promptDirty ||
+    parametersDirty ||
+    nativeDirty ||
+    toolsDirty ||
+    webSearchDirty;
   const createSteps: Array<{
     id: AssistantCreateStep;
     label: string;
@@ -225,7 +235,11 @@ export function AssistantEditor({
       label: t("modelParameters"),
       dirty: parametersDirty,
     },
-    { id: "tools", label: t("mcpAccess"), dirty: nativeDirty || toolsDirty },
+    {
+      id: "tools",
+      label: t("mcpAccess"),
+      dirty: nativeDirty || toolsDirty || webSearchDirty,
+    },
     ...(assistant
       ? [{ id: "changelog" as const, label: t("changelog"), dirty: false }]
       : []),
@@ -287,6 +301,7 @@ export function AssistantEditor({
             maxSteps: Number(
               formData.get("maxSteps") ?? AGENT_STEP_BOUNDS.default,
             ),
+            webSearchEnabled,
             mcpGrants,
           },
         },
@@ -765,6 +780,14 @@ export function AssistantEditor({
                     )}
                     aria-label={t("maxToolSteps")}
                     className="w-full"
+                  />
+                </DialogField>
+
+                <DialogField label={t("webSearch")}>
+                  <FormCheckbox
+                    checked={webSearchEnabled}
+                    onCheckedChange={setWebSearchEnabled}
+                    label={t("webSearchEnabled")}
                   />
                 </DialogField>
 

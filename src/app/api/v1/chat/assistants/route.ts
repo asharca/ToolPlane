@@ -36,7 +36,9 @@ export const GET = withRequestLogging(
       if (new URL(req.url).searchParams.get("running") === "1") {
         return Response.json(
           {
-            runningThreadIds: await listRunningChatThreadIds(scope),
+            runningThreadIds: await listRunningChatThreadIds(scope, {
+              includeExternal: scope.permissions.includes("agents"),
+            }),
           },
           { headers: { "Cache-Control": "no-store" } },
         );
