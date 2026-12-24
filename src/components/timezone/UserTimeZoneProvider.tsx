@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
+import { NextIntlClientProvider, useLocale } from "next-intl";
 import { syncDetectedTimeZone } from "@/lib/auth/timezone-actions";
 import { normalizeTimeZone, resolveTimeZone } from "@/lib/timezone";
 import {
@@ -26,6 +27,7 @@ export function UserTimeZoneProvider({
   timeZoneOverride: string | null;
 }) {
   const router = useRouter();
+  const locale = useLocale();
   const clientTimeZone = useDetectedClientTimeZone();
   const syncingTimeZone = useRef<string | null>(null);
   const savedDetectedTimeZone = normalizeTimeZone(detectedTimeZone);
@@ -56,7 +58,10 @@ export function UserTimeZoneProvider({
 
   return (
     <UserTimeZoneContext.Provider value={value}>
-      {children}
+      {/* Without this, client `useFormatter` renders the server's time zone. */}
+      <NextIntlClientProvider locale={locale} timeZone={value.timeZone}>
+        {children}
+      </NextIntlClientProvider>
     </UserTimeZoneContext.Provider>
   );
 }
