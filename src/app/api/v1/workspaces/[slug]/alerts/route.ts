@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { resolveRequestUser } from "@/lib/auth/request-user";
 import {
-  AlertRuleInputSchema,
+  WorkspaceAlertRuleInputSchema,
   createAlertRule,
   listAlertDeliveries,
   listAlertRules,
@@ -68,7 +68,7 @@ export const POST = withRequestLogging(
     } catch {
       return Response.json({ error: "Invalid JSON" }, { status: 400 });
     }
-    const parsed = AlertRuleInputSchema.safeParse(raw);
+    const parsed = WorkspaceAlertRuleInputSchema.safeParse(raw);
     if (!parsed.success) {
       return Response.json(
         { error: "Invalid alert rule", issues: parsed.error.issues },
@@ -82,7 +82,11 @@ export const POST = withRequestLogging(
     } catch (error) {
       const code =
         error instanceof Error ? error.message : "ALERT_RULE_CREATE_FAILED";
-      const status = code.startsWith("ALERT_WEBHOOK_") ? 400 : 500;
+      const status =
+        code.startsWith("ALERT_WEBHOOK_") ||
+        code === "ALERT_RULE_KIND_SYSTEM_ONLY"
+          ? 400
+          : 500;
       return Response.json({ error: code }, { status });
     }
   },

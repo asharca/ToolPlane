@@ -24,14 +24,7 @@ import {
   resolveAgentModelOverride,
 } from "@/lib/agents/turn-model";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
-import {
-  assertScopedTokenAccess,
-  extractBearerSecret,
-  logScopedTokenDenied,
-  ScopedTokenError,
-  scopedTokenErrorResponse,
-  takeScopedTokenRpm,
-} from "@/lib/auth/scoped-token";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { enrichLogContext } from "@/lib/observability/context";
 import { withRequestLogging } from "@/lib/observability/http";
@@ -56,41 +49,13 @@ export const POST = withRequestLogging(
     if (!liveAgent) return new Response("Not found", { status: 404 });
     const scopedToken =
       principal.credential === "scoped-token" ? principal.token : null;
-    if (scopedToken) {
-      const secrets = extractBearerSecret(req);
-      try {
-        assertScopedTokenAccess(
-          { credential: "scoped-token", token: scopedToken },
-          { workspaceId: liveAgent.workspaceId, agentId },
-        );
-      } catch (error) {
-        if (error instanceof ScopedTokenError) {
-          await logScopedTokenDenied({
-            workspaceId: liveAgent.workspaceId,
-            agentId,
-            actorId: user.id,
-            tokenId: scopedToken.id,
-            route: "/api/v1/agents/[agentId]/chat",
-            method: req.method,
-            errorCode: error.code,
-            secrets,
-          });
-          return scopedTokenErrorResponse(error);
-        }
-        throw error;
-      }
-      const rpm = await takeScopedTokenRpm(scopedToken, {
-        route: "/api/v1/agents/[agentId]/chat",
-        agentId,
-        secrets,
-      });
-      if (!rpm.ok) {
-        return Response.json(
-          { error: rpm.errorCode, errorCode: rpm.errorCode },
-          { status: rpm.status, headers: rpm.headers },
-        );
-      }
-    }
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: liveAgent.workspaceId,
+      agentId,
+      route: "/api/v1/agents/[agentId]/chat",
+      requireToolMode: "all",
+    });
+    if (denied) return denied;
     if (liveAgent.runtimeKind !== "pi-sdk" || liveAgent.retiredAt)
       return new Response("Historical Agent sessions are read-only.", {
         status: 409,

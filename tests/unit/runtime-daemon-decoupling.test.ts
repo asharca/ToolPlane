@@ -18,7 +18,11 @@ import {
   setWebRuntimeAvailabilityCache,
   setWebRuntimeProbeForTest,
 } from "@/lib/runtime/ownership-state";
-import { getProcessRole, isWebOnlyRole } from "@/lib/runtime/role";
+import {
+  assertSupportedProcessRole,
+  getProcessRole,
+  isWebOnlyRole,
+} from "@/lib/runtime/role";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -85,13 +89,27 @@ describe("control/execution runtime daemon decoupling", () => {
     });
   });
 
+  it("rejects TOOLPLANE_PROCESS_ROLE=web at startup unless experimental opt-in is set", async () => {
+    vi.stubEnv("TOOLPLANE_PROCESS_ROLE", "web");
+    vi.stubEnv("TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE", "");
+    expect(() => assertSupportedProcessRole()).toThrow(/experimental/i);
+    const { registerNode } = await import("@/instrumentation.node");
+    await expect(registerNode()).rejects.toThrow(/experimental/i);
+
+    vi.stubEnv("TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE", "1");
+    expect(assertSupportedProcessRole()).toBe("web");
+    await expect(registerNode()).resolves.toBeUndefined();
+  });
+
   it("skips startRuntimeOwner in instrumentation.node.ts when role is web", async () => {
+    vi.resetModules();
     const startOwnerSpy = vi.fn().mockResolvedValue(undefined);
     vi.doMock("@/lib/runtime/owner", () => ({
       startRuntimeOwner: startOwnerSpy,
     }));
 
     vi.stubEnv("TOOLPLANE_PROCESS_ROLE", "web");
+    vi.stubEnv("TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE", "1");
     const { registerNode } = await import("@/instrumentation.node");
     await registerNode();
     expect(startOwnerSpy).not.toHaveBeenCalled();
@@ -100,6 +118,7 @@ describe("control/execution runtime daemon decoupling", () => {
     await registerNode();
     expect(startOwnerSpy).toHaveBeenCalledTimes(1);
     vi.doUnmock("@/lib/runtime/owner");
+    vi.resetModules();
   });
 
   it("validates HMAC headers for daemon RPC and rejects tampering/replay", () => {

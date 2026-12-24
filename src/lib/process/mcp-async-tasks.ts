@@ -817,3 +817,30 @@ export async function streamMcpAsyncTaskEventsResponse(
 
   return new Response(stream, { headers: AGENT_API_SSE_HEADERS });
 }
+
+export async function reconcileInterruptedMcpAsyncTasks(): Promise<number> {
+  const working = await db.mcpAsyncTask.findMany({
+    where: { status: "working" },
+    select: { id: true },
+  });
+  let reconciled = 0;
+  for (const row of working) {
+    if (activeTasks.has(row.id)) continue;
+    const event = await appendMcpAsyncTaskEvent(
+      row.id,
+      "error",
+      {
+        errorCode: "MCP_TASK_INTERRUPTED",
+        errorMessage: "Async MCP task was interrupted by a runtime restart.",
+      },
+      {
+        status: "failed",
+        errorCode: "MCP_TASK_INTERRUPTED",
+        errorMessage: "Async MCP task was interrupted by a runtime restart.",
+        completedAt: new Date(),
+      },
+    );
+    if (event) reconciled += 1;
+  }
+  return reconciled;
+}

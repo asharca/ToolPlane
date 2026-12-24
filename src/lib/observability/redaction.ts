@@ -1,5 +1,7 @@
 const SECRET_KEY =
   /password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|private[_-]?key|connectionstring|database[_-]?url/i;
+const SAFE_NON_SECRET_TOKEN_KEY =
+  /^(?:next[_-]?page|page|continuation|progress)[_-]?token$/i;
 const OMITTED = "[REDACTED]";
 
 export function redactText(
@@ -23,7 +25,7 @@ export function redactText(
     )
     .replace(/(\b(?:Bearer|Basic)\s+)[^\s,;"']+/gi, `$1${OMITTED}`)
     .replace(
-      /((?:password|passwd|secret|token|access_token|api[_-]?key|authorization|cookie|credential|client[_-]?secret)["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)/gi,
+      /(?<!\b(?:next[_-]?page|page|continuation|progress)[_-]?)((?:password|passwd|secret|token|access_token|api[_-]?key|authorization|cookie|credential|client[_-]?secret)["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)/gi,
       `$1"${OMITTED}"`,
     )
     .replace(
@@ -98,11 +100,15 @@ export function sanitizeLog(value: unknown, secrets: readonly string[] = []) {
       /^(?:input|output|total|cacheRead|cacheWrite|used|max)Tokens$/.test(
         key,
       ) && typeof item === "number";
+    const safeNonSecretToken = SAFE_NON_SECRET_TOKEN_KEY.test(key);
     Object.defineProperty(frame.output, redactText(key, secrets), {
       enumerable: true,
       writable: true,
       configurable: true,
-      value: SECRET_KEY.test(key) && !count ? OMITTED : convert(item),
+      value:
+        SECRET_KEY.test(key) && !count && !safeNonSecretToken
+          ? OMITTED
+          : convert(item),
     });
   }
   return { data, truncated: false };

@@ -118,6 +118,7 @@ vi.mock("next-intl/server", () => ({
 }));
 
 import messages from "../../messages/en.json";
+import { NextIntlClientProvider } from "next-intl";
 import { AnimatedSidebarProvider } from "@/components/motion/animated-sidebar";
 import { CenterMorphModal } from "@/components/motion/center-morph-modal";
 import { DashboardSidebar } from "@/components/dashboard/DashboardSidebar";
@@ -135,6 +136,14 @@ afterEach(() => {
   vi.clearAllMocks();
   navigationState.pathname = "/app/acme/work";
 });
+
+function renderWithIntl(ui: React.ReactElement) {
+  return render(
+    <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+      {ui}
+    </NextIntlClientProvider>,
+  );
+}
 
 function renderSidebar(pathname: string) {
   navigationState.pathname = pathname;
@@ -447,7 +456,7 @@ describe("Console progressive disclosure & key consolidation", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    render(
+    renderWithIntl(
       <AccessKeysHub
         workspaceSlug="acme"
         tokens={[]}
@@ -515,7 +524,7 @@ describe("Console progressive disclosure & key consolidation", () => {
 
   it("hides Scope & Quotas when Personal Account preset is active in TokenManager", async () => {
     const user = userEvent.setup();
-    render(
+    renderWithIntl(
       <TokenManager
         tokens={[]}
         workspaceSlug="acme"
@@ -768,7 +777,7 @@ describe("Console progressive disclosure & key consolidation", () => {
       section: "tokens",
       workspaceSlug: "",
     });
-    render(element);
+    renderWithIntl(element);
 
     expect(screen.getByText("My Personal CLI")).toBeInTheDocument();
     expect(screen.queryByText("Acme Scoped Token")).not.toBeInTheDocument();

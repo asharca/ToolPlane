@@ -2,7 +2,10 @@
 import { createHmac, randomUUID } from "node:crypto";
 import http from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GET as alertsGet } from "@/app/api/v1/workspaces/[slug]/alerts/route";
+import {
+  GET as alertsGet,
+  POST as alertsPost,
+} from "@/app/api/v1/workspaces/[slug]/alerts/route";
 import { createApiToken } from "@/lib/auth/tokens";
 import { db } from "@/lib/db";
 import {
@@ -267,15 +270,56 @@ describe("Webhook alerting & SSRF/HMAC invariants", () => {
       });
     }
 
-    // Workspace-scoped runtime_anomaly rule must NOT receive cluster-wide RuntimeNode alerts.
-    const workspaceAnomalyRule = await createAlertRule(workspaceId, userId, {
-      name: "Workspace Anomaly Isolated",
-      kind: "runtime_anomaly",
-      enabled: true,
-      webhookUrl,
-      threshold: 1,
-      windowSeconds: 300,
-      cooldownSeconds: 300,
+    // Workspace API and createAlertRule must reject system-only runtime_anomaly kind.
+    const workspace = await db.workspace.findUniqueOrThrow({
+      where: { id: workspaceId },
+      select: { slug: true },
+    });
+    const personal = await createApiToken(userId, "alerts-kind-check");
+    const badApiRes = await alertsPost(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspace.slug}/alerts`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${personal.token}`,
+          },
+          body: JSON.stringify({
+            name: "Workspace Anomaly Rejected",
+            kind: "runtime_anomaly",
+            enabled: true,
+            webhookUrl,
+          }),
+        },
+      ),
+      { params: Promise.resolve({ slug: workspace.slug }) },
+    );
+    expect(badApiRes.status).toBe(400);
+    await expect(
+      createAlertRule(workspaceId, userId, {
+        name: "Workspace Anomaly Rejected",
+        kind: "runtime_anomaly",
+        enabled: true,
+        webhookUrl,
+        threshold: 1,
+        windowSeconds: 300,
+        cooldownSeconds: 300,
+      }),
+    ).rejects.toThrow("ALERT_RULE_KIND_SYSTEM_ONLY");
+
+    // Defense-in-depth: legacy/manual workspace-scoped runtime_anomaly rows must NOT receive cluster-wide RuntimeNode alerts.
+    const workspaceAnomalyRule = await db.alertRule.create({
+      data: {
+        workspaceId,
+        name: "Workspace Anomaly Isolated",
+        kind: "runtime_anomaly",
+        enabled: true,
+        webhookUrl,
+        threshold: 1,
+        windowSeconds: 300,
+        cooldownSeconds: 300,
+      },
     });
 
     // System/admin rule (workspaceId: null) receives unexpected offline RuntimeNode alerts.

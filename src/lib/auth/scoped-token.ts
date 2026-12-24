@@ -467,6 +467,7 @@ export async function enforceScopedPrincipal(
     agentId?: string;
     route: string;
     takeRpm?: boolean;
+    requireToolMode?: "all" | "non-readonly";
   },
 ): Promise<Response | null> {
   if (principal.credential !== "scoped-token" || !principal.token) {
@@ -499,6 +500,43 @@ export async function enforceScopedPrincipal(
       return scopedTokenErrorResponse(error);
     }
     throw error;
+  }
+  if (target.requireToolMode === "all" && token.toolMode !== "all") {
+    const errorCode =
+      token.toolMode === "readonly"
+        ? "TOKEN_READONLY_FORBIDDEN"
+        : "TOKEN_TOOL_FORBIDDEN";
+    await logScopedTokenDenied({
+      workspaceId: target.workspaceId,
+      deploymentId: target.deploymentId,
+      agentId: target.agentId,
+      actorId: principal.user.id,
+      tokenId: token.id,
+      route: target.route,
+      method: req.method,
+      errorCode,
+      secrets,
+    });
+    return scopedTokenErrorResponse(new ScopedTokenError(errorCode, 403));
+  }
+  if (
+    target.requireToolMode === "non-readonly" &&
+    token.toolMode === "readonly"
+  ) {
+    await logScopedTokenDenied({
+      workspaceId: target.workspaceId,
+      deploymentId: target.deploymentId,
+      agentId: target.agentId,
+      actorId: principal.user.id,
+      tokenId: token.id,
+      route: target.route,
+      method: req.method,
+      errorCode: "TOKEN_READONLY_FORBIDDEN",
+      secrets,
+    });
+    return scopedTokenErrorResponse(
+      new ScopedTokenError("TOKEN_READONLY_FORBIDDEN", 403),
+    );
   }
   if (target.takeRpm !== false) {
     const rpm = await takeScopedTokenRpm(token, {

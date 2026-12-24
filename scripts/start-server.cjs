@@ -37,6 +37,14 @@ if (!["all", "web", "runtime"].includes(processRole)) {
     `Invalid TOOLPLANE_PROCESS_ROLE: ${process.env.TOOLPLANE_PROCESS_ROLE}`,
   );
 }
+if (
+  processRole === "web" &&
+  process.env.TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE !== "1"
+) {
+  throw new Error(
+    'TOOLPLANE_PROCESS_ROLE="web" is experimental and not yet supported for standalone web nodes. Use TOOLPLANE_PROCESS_ROLE="all" (default), or set TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE=1 for development testing.',
+  );
+}
 
 const requiredFiles = JSON.parse(
   fs.readFileSync(

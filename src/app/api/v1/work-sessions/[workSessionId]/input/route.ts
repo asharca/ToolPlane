@@ -85,6 +85,7 @@ export const POST = withRequestLogging(
       workspaceId: work.workspaceId,
       agentId: work.agentId,
       route: "/api/v1/work-sessions/[workSessionId]/input",
+      requireToolMode: "all",
     });
     if (denied) return denied;
     if (work.readOnly)

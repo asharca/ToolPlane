@@ -72,8 +72,10 @@ import { db } from "@/lib/db";
 import {
   createApiToken,
   createScopedApiToken,
+  hashToken,
   revokeWorkspaceApiToken,
 } from "@/lib/auth/tokens";
+import { POST as agentChatPost } from "@/app/api/v1/agents/[agentId]/chat/route";
 import { POST as runtimeMcpPost } from "@/app/api/v1/agent-runtime/mcp/[deploymentId]/rpc/route";
 import { POST as rpcPost } from "@/app/api/v1/mcp/[deploymentId]/rpc/route";
 import { POST as decideApprovalPost } from "@/app/api/v1/workspaces/[slug]/approvals/[approvalId]/decide/route";
@@ -87,7 +89,10 @@ import {
   GET as listTokensGet,
 } from "@/app/api/v1/workspaces/[slug]/tokens/route";
 import { DELETE as revokeTokenDelete } from "@/app/api/v1/workspaces/[slug]/tokens/[tokenId]/route";
+import { POST as workCreatePost } from "@/app/api/v1/work-sessions/route";
 import { POST as workCancelPost } from "@/app/api/v1/work-sessions/[workSessionId]/cancel/route";
+import { POST as workInputPost } from "@/app/api/v1/work-sessions/[workSessionId]/input/route";
+import { POST as workResumePost } from "@/app/api/v1/work-sessions/[workSessionId]/resume/route";
 import { POST as workSandboxPost } from "@/app/api/v1/work-sessions/[workSessionId]/sandbox/[[...path]]/route";
 import { POST as workPrewarmPost } from "@/app/api/v1/work-sessions/prewarm/route";
 
@@ -368,6 +373,18 @@ describe("MCP gateway scoped tokens & governance integration", () => {
       { params: Promise.resolve({ deploymentId }) },
     );
     expect(afterRevoke.status).toBe(401);
+
+    // Revoking invalidates tokenHash so older binaries ignoring revokedAt cannot accept it,
+    // while retaining the row for includeRevoked audit/listing.
+    const byOldHash = await db.apiToken.findUnique({
+      where: { tokenHash: hashToken(readonlyToken.token) },
+    });
+    expect(byOldHash).toBeNull();
+    const byId = await db.apiToken.findUnique({
+      where: { id: readonlyToken.record.id },
+      select: { revokedAt: true },
+    });
+    expect(byId?.revokedAt).not.toBeNull();
   });
 
   it("enforces block, remind, and non-SSE ask (-32005) + atomic single-use approval replay/mismatch protection", async () => {
@@ -1166,6 +1183,104 @@ describe("MCP gateway scoped tokens & governance integration", () => {
       }),
     );
     expect(prewarmDenied.status).toBe(403);
+    expect(await prewarmDenied.json()).toMatchObject({
+      errorCode: "TOKEN_READONLY_FORBIDDEN",
+    });
+
+    const prewarmAllowlistDenied = await workPrewarmPost(
+      new Request("http://localhost/api/v1/work-sessions/prewarm", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${allowlistToken.token}`,
+        },
+        body: JSON.stringify({ agentId: workAgent.id }),
+      }),
+    );
+    expect(prewarmAllowlistDenied.status).toBe(403);
+    expect(await prewarmAllowlistDenied.json()).toMatchObject({
+      errorCode: "TOKEN_TOOL_FORBIDDEN",
+    });
+
+    // Both readonly and allowlist scoped tokens must be rejected on Agent chat and Work execution routes.
+    for (const [token, expectedCode] of [
+      [readonlyToken.token, "TOKEN_READONLY_FORBIDDEN"],
+      [allowlistToken.token, "TOKEN_TOOL_FORBIDDEN"],
+    ] as const) {
+      const chatRes = await agentChatPost(
+        new Request(`http://localhost/api/v1/agents/${workAgent.id}/chat`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            conversationId: conv.id,
+            messages: [
+              {
+                id: "m1",
+                role: "user",
+                parts: [{ type: "text", text: "run shell" }],
+              },
+            ],
+          }),
+        }),
+        { params: Promise.resolve({ agentId: workAgent.id }) },
+      );
+      expect(chatRes.status).toBe(403);
+      expect(await chatRes.json()).toMatchObject({ errorCode: expectedCode });
+
+      const createWorkRes = await workCreatePost(
+        new Request("http://localhost/api/v1/work-sessions", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ agentId: workAgent.id, task: "run shell" }),
+        }),
+      );
+      expect(createWorkRes.status).toBe(403);
+      expect(await createWorkRes.json()).toMatchObject({
+        errorCode: expectedCode,
+      });
+
+      const inputWorkRes = await workInputPost(
+        new Request(
+          `http://localhost/api/v1/work-sessions/${workSession.id}/input`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ input: "run shell" }),
+          },
+        ),
+        { params: Promise.resolve({ workSessionId: workSession.id }) },
+      );
+      expect(inputWorkRes.status).toBe(403);
+      expect(await inputWorkRes.json()).toMatchObject({
+        errorCode: expectedCode,
+      });
+
+      const resumeWorkRes = await workResumePost(
+        new Request(
+          `http://localhost/api/v1/work-sessions/${workSession.id}/resume`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+            },
+          },
+        ),
+        { params: Promise.resolve({ workSessionId: workSession.id }) },
+      );
+      expect(resumeWorkRes.status).toBe(403);
+      expect(await resumeWorkRes.json()).toMatchObject({
+        errorCode: expectedCode,
+      });
+    }
 
     const cancelDenied = await workCancelPost(
       new Request(

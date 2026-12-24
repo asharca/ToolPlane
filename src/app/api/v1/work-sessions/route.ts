@@ -172,6 +172,7 @@ export const POST = withRequestLogging(
       workspaceId: agent.workspaceId,
       agentId: agent.id,
       route: "/api/v1/work-sessions",
+      requireToolMode: "all",
     });
     if (denied) return denied;
     if (agent.runtimeKind !== "pi-sdk" || agent.retiredAt)

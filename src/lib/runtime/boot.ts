@@ -211,6 +211,16 @@ export async function registerNodeOwned(): Promise<void> {
         domain: "runtime",
         attributes: { reconciled: n },
       });
+    const { reconcileInterruptedMcpAsyncTasks } = await import(
+      "@/lib/process/mcp-async-tasks"
+    );
+    const interruptedTasks = await reconcileInterruptedMcpAsyncTasks();
+    if (interruptedTasks > 0)
+      logSystemEvent("runtime.mcp_async_tasks.reconciled", {
+        domain: "runtime",
+        level: "warn",
+        attributes: { reconciled: interruptedTasks },
+      });
   } catch (error) {
     failed = true;
     logSystemEvent("runtime.deployments.reconcile_failed", {

@@ -33,6 +33,7 @@ vi.mock("@/lib/process/supervisor", () => ({
 import { GET as eventsGet } from "@/app/api/v1/mcp/[deploymentId]/tasks/[taskId]/events/route";
 import { POST as rpcPost } from "@/app/api/v1/mcp/[deploymentId]/rpc/route";
 import { consumeMcpSseStream } from "@/lib/process/call-watchdog";
+import { reconcileInterruptedMcpAsyncTasks } from "@/lib/process/mcp-async-tasks";
 
 const createdWorkspaces: string[] = [];
 const createdUsers: string[] = [];
@@ -62,6 +63,7 @@ describe("MCP async tasks & gateway SSE replay", () => {
   let workspaceId = "";
   let deploymentId = "";
   let personalToken = "";
+  let personalTokenId = "";
   let otherPersonalToken = "";
 
   const catalogTools = [
@@ -90,6 +92,11 @@ describe("MCP async tasks & gateway SSE replay", () => {
       name: "delete_record",
       description: "Delete a record",
       inputSchema: { type: "object", properties: { env: { type: "string" } } },
+    },
+    {
+      name: "paginated_tool",
+      description: "Returns a nextPageToken cursor and a secret apiKey",
+      inputSchema: { type: "object", properties: {} },
     },
   ];
 
@@ -181,6 +188,37 @@ describe("MCP async tasks & gateway SSE replay", () => {
             ac.abort();
             activeUpstreamControllers.delete(ac);
           });
+          return;
+        }
+
+        if (
+          msg.method === "tools/call" &&
+          msg.params?.name === "paginated_tool"
+        ) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                nextPageToken: "cursor_page_2",
+                structuredContent: {
+                  nextPageToken: "cursor_page_2",
+                  apiKey: "secret-key-val",
+                },
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      ok: true,
+                      nextPageToken: "cursor_page_2",
+                      progress: "SUPER_SECRET_PROGRESS_TOKEN",
+                    }),
+                  },
+                ],
+              },
+            }),
+          );
           return;
         }
 
@@ -279,7 +317,9 @@ describe("MCP async tasks & gateway SSE replay", () => {
     });
     deploymentId = dep.id;
 
-    personalToken = (await createApiToken(userId, "async-owner-tok")).token;
+    const ownerTokenRecord = await createApiToken(userId, "async-owner-tok");
+    personalToken = ownerTokenRecord.token;
+    personalTokenId = ownerTokenRecord.record.id;
     otherPersonalToken = (await createApiToken(otherUserId, "async-member-tok"))
       .token;
   });
@@ -617,5 +657,130 @@ describe("MCP async tasks & gateway SSE replay", () => {
       where: { deploymentId },
     });
     expect(afterCount).toBe(beforeCount);
+  });
+
+  it("preserves nextPageToken in async task results while redacting secrets", async () => {
+    const startRes = await rpcPost(
+      rpcRequest(
+        deploymentId,
+        personalToken,
+        {
+          jsonrpc: "2.0",
+          id: 400,
+          method: "tools/call",
+          params: { name: "paginated_tool", arguments: {} },
+        },
+        { "x-toolplane-async": "true" },
+      ),
+      { params: Promise.resolve({ deploymentId }) },
+    );
+    expect(startRes.status).toBe(200);
+    const taskId =
+      ((await startRes.json()) as { result?: { task?: { taskId?: string } } })
+        .result?.task?.taskId ?? "";
+    expect(taskId).not.toBe("");
+
+    let resultPayload: {
+      result?: {
+        nextPageToken?: string;
+        structuredContent?: { nextPageToken?: string; apiKey?: string };
+        content?: Array<{ text?: string }>;
+      };
+    } | null = null;
+    for (let i = 0; i < 40; i += 1) {
+      const res = await rpcPost(
+        rpcRequest(deploymentId, personalToken, {
+          jsonrpc: "2.0",
+          id: 401,
+          method: "tasks/result",
+          params: { taskId },
+        }),
+        { params: Promise.resolve({ deploymentId }) },
+      );
+      const json = (await res.json()) as {
+        result?: {
+          nextPageToken?: string;
+          structuredContent?: { nextPageToken?: string; apiKey?: string };
+          content?: Array<{ text?: string }>;
+        };
+      };
+      if (json.result?.nextPageToken !== undefined || json.result?.content) {
+        resultPayload = json;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    expect(resultPayload?.result?.nextPageToken).toBe("cursor_page_2");
+    expect(resultPayload?.result?.structuredContent?.nextPageToken).toBe(
+      "cursor_page_2",
+    );
+    expect(resultPayload?.result?.structuredContent?.apiKey).toBe("[REDACTED]");
+    const textContent = resultPayload?.result?.content?.[0]?.text ?? "";
+    expect(textContent).toContain('"nextPageToken":"cursor_page_2"');
+    expect(textContent).not.toContain("SUPER_SECRET_PROGRESS_TOKEN");
+    expect(textContent).not.toContain("secret-key-val");
+  });
+
+  it("reconciles orphaned working async tasks on startup and emits terminal SSE error", async () => {
+    const principalKey = JSON.stringify([userId, personalTokenId]);
+    const orphaned = await db.mcpAsyncTask.create({
+      data: {
+        workspaceId,
+        deploymentId,
+        principalKey,
+        toolName: "slow_report",
+        argumentHash: "orphan-hash",
+        status: "working",
+        lastEventSequence: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    await db.mcpAsyncTaskEvent.create({
+      data: {
+        taskId: orphaned.id,
+        sequence: 1,
+        eventType: "status",
+        payload: { status: "working", toolName: "slow_report" },
+      },
+    });
+
+    const reconciled = await reconcileInterruptedMcpAsyncTasks();
+    expect(reconciled).toBeGreaterThanOrEqual(1);
+
+    const updated = await db.mcpAsyncTask.findUniqueOrThrow({
+      where: { id: orphaned.id },
+    });
+    expect(updated.status).toBe("failed");
+    expect(updated.errorCode).toBe("MCP_TASK_INTERRUPTED");
+
+    const resultRes = await rpcPost(
+      rpcRequest(deploymentId, personalToken, {
+        jsonrpc: "2.0",
+        id: 500,
+        method: "tasks/result",
+        params: { taskId: orphaned.id },
+      }),
+      { params: Promise.resolve({ deploymentId }) },
+    );
+    expect(await resultRes.json()).toMatchObject({
+      error: {
+        data: { reason: "MCP_TASK_INTERRUPTED" },
+      },
+    });
+
+    const sseRes = await eventsGet(
+      new Request(
+        `http://localhost/api/v1/mcp/${deploymentId}/tasks/${orphaned.id}/events`,
+        {
+          headers: { authorization: `Bearer ${personalToken}` },
+        },
+      ),
+      { params: Promise.resolve({ deploymentId, taskId: orphaned.id }) },
+    );
+    expect(sseRes.status).toBe(200);
+    const bodyText = await sseRes.text();
+    expect(bodyText).toContain("event: error");
+    expect(bodyText).toContain("MCP_TASK_INTERRUPTED");
   });
 });

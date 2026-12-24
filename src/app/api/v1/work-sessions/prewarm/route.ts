@@ -1,13 +1,7 @@
 import { withRequestLogging } from "@/lib/observability/http";
 import { logSystemEvent } from "@/lib/observability/system";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
-import {
-  enforceScopedPrincipal,
-  extractBearerSecret,
-  logScopedTokenDenied,
-  ScopedTokenError,
-  scopedTokenErrorResponse,
-} from "@/lib/auth/scoped-token";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import {
@@ -49,26 +43,9 @@ export const POST = withRequestLogging(
       workspaceId: agent.workspaceId,
       agentId: agent.id,
       route: "/api/v1/work-sessions/prewarm",
+      requireToolMode: "all",
     });
     if (denied) return denied;
-    if (
-      principal.credential === "scoped-token" &&
-      principal.token?.toolMode === "readonly"
-    ) {
-      await logScopedTokenDenied({
-        workspaceId: agent.workspaceId,
-        agentId: agent.id,
-        actorId: user.id,
-        tokenId: principal.token.id,
-        route: "/api/v1/work-sessions/prewarm",
-        method: req.method,
-        errorCode: "TOKEN_READONLY_FORBIDDEN",
-        secrets: extractBearerSecret(req),
-      });
-      return scopedTokenErrorResponse(
-        new ScopedTokenError("TOKEN_READONLY_FORBIDDEN", 403),
-      );
-    }
     if (agent.runtimeKind !== "pi-sdk" || agent.retiredAt)
       return Response.json({ conversationId: null });
     const identity = { workspaceId: agent.workspaceId, agentId: agent.id };

@@ -23,6 +23,7 @@ export const POST = withRequestLogging(
       workspaceId: work.workspaceId,
       agentId: work.agentId,
       route: "/api/v1/work-sessions/[workSessionId]/resume",
+      requireToolMode: "all",
     });
     if (denied) return denied;
     if (work.readOnly)

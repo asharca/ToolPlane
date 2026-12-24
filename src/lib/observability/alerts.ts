@@ -18,7 +18,15 @@ export const ALERT_RULE_KINDS = [
   "runtime_anomaly",
 ] as const;
 
+export const WORKSPACE_ALERT_RULE_KINDS = [
+  "budget_exceeded",
+  "mcp_consecutive_errors",
+  "approval_backlog",
+] as const;
+
 export type AlertRuleKind = (typeof ALERT_RULE_KINDS)[number];
+export type WorkspaceAlertRuleKind =
+  (typeof WORKSPACE_ALERT_RULE_KINDS)[number];
 
 export const AlertRuleInputSchema = z
   .object({
@@ -32,6 +40,10 @@ export const AlertRuleInputSchema = z
     cooldownSeconds: z.number().int().min(0).max(86_400).default(900),
   })
   .strict();
+
+export const WorkspaceAlertRuleInputSchema = AlertRuleInputSchema.extend({
+  kind: z.enum(WORKSPACE_ALERT_RULE_KINDS),
+}).strict();
 
 export const AlertRuleUpdateSchema = z
   .object({
@@ -347,6 +359,9 @@ export async function createAlertRule(
   input: AlertRuleInput,
 ): Promise<AlertRulePublic> {
   const parsed = AlertRuleInputSchema.parse(input);
+  if (parsed.kind === "runtime_anomaly") {
+    throw new Error("ALERT_RULE_KIND_SYSTEM_ONLY");
+  }
   await validateAndPinAlertUrl(parsed.webhookUrl);
   const encryptedSecret = parsed.secret
     ? (encryptSecretText(parsed.secret) as Prisma.InputJsonValue)

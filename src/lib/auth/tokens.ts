@@ -1,4 +1,5 @@
 import "server-only";
+import { randomBytes } from "node:crypto";
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { db } from "@/lib/db";
 import {
@@ -289,7 +290,10 @@ export async function revokeWorkspaceApiToken(input: {
     if (!existing.revokedAt) {
       await tx.apiToken.updateMany({
         where: { id: existing.id, revokedAt: null },
-        data: { revokedAt: now },
+        data: {
+          revokedAt: now,
+          tokenHash: `revoked:${existing.id}:${randomBytes(16).toString("hex")}`,
+        },
       });
       await writeAudit(tx, {
         actorId: input.actorUserId,
