@@ -21,6 +21,7 @@ import {
   MAX_SKILL_FILE_BYTES,
   MAX_SKILL_IMPORT_BYTES,
   MAX_SKILL_IMPORT_FILES,
+  GithubImportError,
   encodeSkillFile,
   parseUploadedSkillBundles,
   type SkillBundleFile,
@@ -314,6 +315,22 @@ function logSkillImportFailure(
   });
 }
 
+function githubFailureKey(error: unknown): string {
+  if (error instanceof GithubImportError)
+    return {
+      notFound: "githubNotFound",
+      rateLimited: "githubRateLimited",
+      noSkill: "githubNoSkill",
+    }[error.reason];
+  // `fetch` rejects with these when GitHub cannot be reached at all.
+  if (
+    error instanceof Error &&
+    (error.name === "TypeError" || error.name === "TimeoutError")
+  )
+    return "githubUnreachable";
+  return "githubImportFailed";
+}
+
 export async function previewSkillUploadAction(
   _previous: SkillActionState,
   formData: FormData,
@@ -324,7 +341,7 @@ export async function previewSkillUploadAction(
   });
   if (!ctx) return { error: t("formAccessDenied") };
   if (formData.get("repo") && !isGithubUrl(String(formData.get("repo"))))
-    return { error: t("invalidUpload") };
+    return { error: t("githubInvalidUrl") };
   try {
     const { maxSkills } = await getSkillImportSettings();
     const bundles = formData.get("repo")
@@ -346,7 +363,11 @@ export async function previewSkillUploadAction(
     };
   } catch (error) {
     logSkillImportFailure("skills.import.preview_failed", error, ctx);
-    return { error: t("invalidUpload") };
+    return {
+      error: t(
+        formData.get("repo") ? githubFailureKey(error) : "invalidUpload",
+      ),
+    };
   }
 }
 
@@ -359,7 +380,7 @@ export async function importSkillFromGithubAction(
   const repo = String(formData.get("repo") ?? "").trim();
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: t("formAccessDenied") };
-  if (!isGithubUrl(repo)) return { error: t("invalidUpload") };
+  if (!isGithubUrl(repo)) return { error: t("githubInvalidUrl") };
   let bundles: SkillBundle[];
   try {
     const { maxSkills } = await getSkillImportSettings();
@@ -373,7 +394,7 @@ export async function importSkillFromGithubAction(
       error instanceof Error &&
       ["importSourceChanged", "importSelectRoots"].includes(error.message)
         ? error.message
-        : "invalidUpload";
+        : githubFailureKey(error);
     return { error: t(key) };
   }
   const nextSlug = await skillSlugAllocator(ctx.ws.id);
