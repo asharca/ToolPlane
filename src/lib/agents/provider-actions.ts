@@ -6,7 +6,10 @@ import type {
   ModelCostRates,
   ModelCostTier,
 } from "@earendil-works/pi-ai";
+import { Prisma } from "@prisma/client";
+import { getTranslations } from "next-intl/server";
 import { revalidatePath } from "next/cache";
+import { logSystemEvent } from "@/lib/observability/system";
 import { getProvider } from "@/lib/agents/queries";
 import { buildModel } from "@/lib/agents/model";
 import { providerPreset } from "@/lib/agents/provider-catalog";
@@ -42,6 +45,22 @@ function providerFormValue(format: string, baseUrl: string) {
   return { format: selectedFormat, baseUrl };
 }
 
+function isHttpUrl(value: string): boolean {
+  const url = URL.parse(value);
+  return url?.protocol === "https:" || url?.protocol === "http:";
+}
+
+async function providerSaveError(error: unknown): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  )
+    return { error: t("provider_name_taken") };
+  logSystemEvent("providers.save_failed", { error });
+  return { error: t("saveFailed") };
+}
+
 export async function createProviderAction(
   _prev: ActionState,
   formData: FormData,
@@ -54,14 +73,14 @@ export async function createProviderAction(
     String(formData.get("baseUrl") ?? "").trim(),
   );
   const apiKey = String(formData.get("apiKey") ?? "").trim();
+  const t = await getTranslations("console.agents.providerErrors");
   if (
     !name ||
     (!providerPreset(format)?.format.startsWith("pi:") && (!baseUrl || !apiKey))
   ) {
-    return {
-      error: "Name, base URL and API key are required for custom providers.",
-    };
+    return { error: t("createFieldsRequired") };
   }
+  if (baseUrl && !isHttpUrl(baseUrl)) return { error: t("baseUrlInvalid") };
   const initialModelIds = [
     ...new Set(
       String(formData.get("initialModels") ?? "")
@@ -71,7 +90,7 @@ export async function createProviderAction(
     ),
   ];
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   let provider: { id: string };
   try {
     provider = await createProvider(ctx.ws, { name, format, baseUrl, apiKey });
@@ -82,8 +101,8 @@ export async function createProviderAction(
         initialModelIds.map((modelId) => defaultProviderModel(modelId)),
       );
     }
-  } catch {
-    return { error: "A provider with that name already exists." };
+  } catch (error) {
+    return providerSaveError(error);
   }
   revalidateProviderViews(slug);
   return { savedAt: Date.now(), providerId: provider.id };
@@ -102,19 +121,19 @@ export async function updateProviderAction(
     String(formData.get("baseUrl") ?? "").trim(),
   );
   const apiKey = String(formData.get("apiKey") ?? "").trim();
+  const t = await getTranslations("console.agents.providerErrors");
   if (
     !providerId ||
     !name ||
     (!providerPreset(format)?.format.startsWith("pi:") && !baseUrl)
   ) {
-    return {
-      error: "Provider, name and base URL are required for custom providers.",
-    };
+    return { error: t("updateFieldsRequired") };
   }
+  if (baseUrl && !isHttpUrl(baseUrl)) return { error: t("baseUrlInvalid") };
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   const existing = await getProvider(ctx.ws.id, providerId);
-  if (!existing) return { error: "Provider not found." };
+  if (!existing) return { error: t("provider_not_found") };
 
   try {
     await updateProvider(ctx.ws, providerId, {
@@ -123,8 +142,8 @@ export async function updateProviderAction(
       baseUrl,
       ...(apiKey ? { apiKey } : {}),
     });
-  } catch {
-    return { error: "A provider with that name already exists." };
+  } catch (error) {
+    return providerSaveError(error);
   }
 
   const shouldRefreshModels =
@@ -139,8 +158,7 @@ export async function updateProviderAction(
       baseUrl,
       apiKey: apiKey || existing.apiKey,
     });
-    if (refreshError)
-      warning = "Provider updated, but models were not refreshed.";
+    if (refreshError) warning = t("updatedWithoutModels");
   }
   revalidateProviderViews(slug);
   return { ...(warning ? { warning } : {}), savedAt: Date.now() };
@@ -272,19 +290,18 @@ function providerModelValues(
   };
 }
 
-function providerModelError(error: unknown): ActionState {
-  return {
-    error:
-      error instanceof ProviderModelError
-        ? error.message
-        : "Could not save the model.",
-  };
+async function providerModelError(error: unknown): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
+  if (error instanceof ProviderModelError) return { error: t(error.code) };
+  logSystemEvent("providers.models.save_failed", { error });
+  return { error: t("modelSaveFailed") };
 }
 
 export async function addProviderModelAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const providerId = String(formData.get("providerId") ?? "");
   const rawModelIds = String(formData.get("modelId") ?? "")
@@ -301,15 +318,12 @@ export async function addProviderModelAction(
     modelIds.length > 50 ||
     modelIds.some((modelId) => modelId.length > 200)
   ) {
-    return { error: "Enter between 1 and 50 valid model IDs." };
+    return { error: t("modelIdsInvalid") };
   }
   const base = providerModelValues(formData, firstModelId);
-  if (!base)
-    return {
-      error: "Check the model classification, token limits, and prices.",
-    };
+  if (!base) return { error: t("modelFieldsInvalid") };
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   const models =
     modelIds.length === 1
       ? [base]
@@ -333,15 +347,16 @@ export async function updateProviderModelAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const providerId = String(formData.get("providerId") ?? "");
   const modelId = String(formData.get("modelId") ?? "").trim();
   const model = providerModelValues(formData, modelId);
   if (!providerId || !modelId || modelId.length > 200 || !model) {
-    return { error: "Check the model fields, token limits, and prices." };
+    return { error: t("modelFieldsInvalid") };
   }
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   try {
     await updateProviderModel(ctx.ws.id, providerId, model);
   } catch (error) {
@@ -355,11 +370,12 @@ export async function deleteProviderModelAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const providerId = String(formData.get("providerId") ?? "");
   const modelId = String(formData.get("modelId") ?? "").trim();
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   try {
     await deleteProviderModel(ctx.ws.id, providerId, modelId);
   } catch (error) {
@@ -373,14 +389,15 @@ export async function testProviderModelAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const providerId = String(formData.get("providerId") ?? "");
   const modelId = String(formData.get("model") ?? "").trim();
-  if (!modelId) return { error: "Model is required." };
+  if (!modelId) return { error: t("modelRequired") };
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   const provider = await getProvider(ctx.ws.id, providerId);
-  if (!provider) return { error: "Provider not found." };
+  if (!provider) return { error: t("provider_not_found") };
 
   try {
     const { models, model } = buildModel(provider, modelId);
@@ -405,7 +422,7 @@ export async function testProviderModelAction(
       throw new Error(result.errorMessage || "Model test failed.");
     }
   } catch {
-    return { error: "Model test failed." };
+    return { error: t("modelTestFailed") };
   }
   return { savedAt: Date.now() };
 }
@@ -414,21 +431,22 @@ export async function updateWorkspaceModelPreferenceAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const preference = String(formData.get("preference") ?? "");
   const providerId = String(formData.get("providerId") ?? "");
   const model = String(formData.get("model") ?? "").trim();
   if (preference !== "default" && preference !== "title")
-    return { error: "Invalid model preference." };
+    return { error: t("modelRequired") };
   const ctx = await actionScope({ slug, ownerOnly: true });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
 
   if (providerId || model) {
     const provider = providerId
       ? await getProvider(ctx.ws.id, providerId)
       : null;
     if (!provider || !model || !provider.models.includes(model)) {
-      return { error: "Choose an available model." };
+      return { error: t("modelUnavailable") };
     }
   }
 
@@ -449,7 +467,7 @@ export async function updateWorkspaceModelPreferenceAction(
             titleModel: model || null,
           },
   });
-  if (!changed.count) return { error: "Not authorized." };
+  if (!changed.count) return { error: t("notAuthorized") };
   revalidatePath(`/app/${slug}/settings`);
   revalidatePath(`/app/${slug}/agents`);
   return { savedAt: Date.now() };
@@ -459,18 +477,19 @@ export async function updateWorkspaceModelRetryAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const t = await getTranslations("console.agents.providerErrors");
   const slug = String(formData.get("workspace") ?? "");
   const attempts = Number(formData.get("attempts"));
   if (!Number.isInteger(attempts) || attempts < 0 || attempts > 10)
-    return { error: "Choose between 0 and 10 retries." };
+    return { error: t("retriesInvalid") };
   // Members manage providers, so they also tune how provider failures retry.
   const ctx = await actionScope({ slug });
-  if (!ctx) return { error: "Not authorized." };
+  if (!ctx) return { error: t("notAuthorized") };
   const changed = await db.workspace.updateMany({
     where: { id: ctx.ws.id, ...workspaceScopeWhere(ctx.ws) },
     data: { modelRetryAttempts: attempts },
   });
-  if (!changed.count) return { error: "Not authorized." };
+  if (!changed.count) return { error: t("notAuthorized") };
   revalidatePath(`/app/${slug}/settings`);
   return { savedAt: Date.now() };
 }

@@ -15,6 +15,7 @@ type Registry = Map<string, AbortController>;
 export type WorkRuntimeObserver = Pick<
   RunSandboxAgentTurnOptions,
   | "onTextDelta"
+  | "onTextDiscarded"
   | "onActivity"
   | "onExecutionStage"
   | "onContextUsage"
@@ -345,6 +346,18 @@ export function publishWorkOutput(workSessionId: string, delta: string) {
     type: "delta",
     delta,
   });
+}
+
+/** Drops the partial text of a model attempt that is being retried. */
+export function discardWorkOutput(workSessionId: string, characters: number) {
+  const channel = outputChannel(workSessionId);
+  channel.text = channel.text.slice(0, -characters);
+  channel.activities = channel.activities.map((activity) =>
+    (activity.textOffset ?? 0) > channel.text.length
+      ? { ...activity, textOffset: channel.text.length }
+      : activity,
+  );
+  notifyOutput(channel, { type: "stage", snapshot: outputSnapshot(channel) });
 }
 
 export function finishWorkOutput(workSessionId: string) {

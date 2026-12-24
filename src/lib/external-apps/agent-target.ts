@@ -18,6 +18,7 @@ import {
   taskOutput,
 } from "@/lib/agents/execution/live-output";
 import {
+  RUNTIME_TOOLS_SERVER_ID,
   runtimeFailureText,
   taskRuntimeFailure,
 } from "@/lib/agents/runtime-failure";
@@ -41,8 +42,6 @@ import { holdTaskCredentials, type EndUserCredentials } from "./mcp-identity";
 
 /** Streams stay smooth without one event per token. */
 const COALESCE_MS = 50;
-/** The runtime's own tools arrive through this MCP connection. */
-const RUNTIME_MCP_ID = "toolplane-runtime";
 /** Finds a settlement whose in-process notification was missed. */
 const RECHECK_MS = 5_000;
 
@@ -208,7 +207,7 @@ export async function* agentTurnEvents(
               id: activity.toolCallId ?? activity.id,
               name: originalToolName ?? displayToolName(toolName),
               server:
-                deploymentId && deploymentId !== RUNTIME_MCP_ID
+                deploymentId && deploymentId !== RUNTIME_TOOLS_SERVER_ID
                   ? deploymentId
                   : BUILT_IN_TOOLS,
               status:
