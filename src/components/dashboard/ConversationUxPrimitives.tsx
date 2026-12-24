@@ -22,9 +22,8 @@ import {
   DialogHeader,
 } from "@/components/dashboard/dialog";
 import type { FileUIPart } from "ai";
-import { apiRequest } from "@/lib/client/api";
 import { DisplayError } from "@/components/dashboard/display-error";
-import { STORAGE_QUOTA_EXCEEDED } from "@/components/dashboard/ManageFilesButton";
+import { uploadAttachment } from "@/components/dashboard/attachment-upload";
 import { SPRING_PRESS } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
@@ -310,52 +309,48 @@ export function useSlashFocusSearch(
   }, [enabled, inputRef]);
 }
 
-/** Shared attachment upload helper used across live and draft chat composers. */
+/**
+ * Shared attachment upload helper used across live and draft chat composers.
+ * A rejected file does not lose the others: callers keep `uploaded` and show `error`.
+ */
 export async function uploadWorkspaceAttachments({
   attachmentUploadUrl,
   selected,
   existingCount,
   limit = 5,
   limitReachedMessage,
-  uploadFailedMessage,
+  t,
 }: {
   attachmentUploadUrl: string;
   selected: FileList | File[];
   existingCount: number;
   limit?: number;
   limitReachedMessage: string;
-  uploadFailedMessage: string;
-}): Promise<FileUIPart[]> {
+  t: Parameters<typeof uploadAttachment>[2];
+}): Promise<{ uploaded: FileUIPart[]; error?: DisplayError }> {
   const list = Array.from(selected);
   if (list.length + existingCount > limit) {
     throw new DisplayError(limitReachedMessage);
   }
   const uploaded: FileUIPart[] = [];
+  let error: DisplayError | undefined;
   for (const file of list) {
-    const url = new URL(attachmentUploadUrl, window.location.origin);
-    url.searchParams.set("filename", file.name);
-    const response = await apiRequest<{
-      url?: string;
-      name?: string;
-      mimeType?: string;
-    }>(`${url.pathname}${url.search}`, {
-      method: "POST",
-      headers: { "content-type": file.type || "application/octet-stream" },
-      body: file,
-    });
-    if (!response.ok || !response.data?.url) {
-      throw new DisplayError(
-        !response.ok && response.code === STORAGE_QUOTA_EXCEEDED
-          ? STORAGE_QUOTA_EXCEEDED
-          : (!response.ok && response.message) || uploadFailedMessage,
+    try {
+      const { url, name, mimeType } = await uploadAttachment(
+        attachmentUploadUrl,
+        file,
+        t,
       );
+      uploaded.push({
+        type: "file",
+        url,
+        filename: name,
+        mediaType: mimeType,
+      });
+    } catch (cause) {
+      if (!(cause instanceof DisplayError)) throw cause;
+      error ??= cause;
     }
-    uploaded.push({
-      type: "file",
-      url: response.data.url,
-      filename: response.data.name ?? file.name,
-      mediaType: response.data.mimeType ?? file.type,
-    });
   }
-  return uploaded;
+  return { uploaded, error };
 }
