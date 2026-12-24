@@ -7,6 +7,7 @@ import { setProviderModels } from "@/lib/agents/provider-mutations";
 import {
   fetchProviderModels,
   type ProviderModelFetchConfig,
+  type ProviderModelFetchResult,
 } from "@/lib/agents/models-fetch";
 export function revalidateProviderViews(slug: string) {
   for (const path of [
@@ -21,22 +22,17 @@ export function revalidateProviderViews(slug: string) {
   }
 }
 
-function modelFetchError(
-  result: Exclude<
-    Awaited<ReturnType<typeof fetchProviderModels>>,
-    { ok: true }
-  >,
-): string {
-  if (result.reason === "status") return `Provider returned ${result.status}.`;
-  if (result.reason === "empty") return "No models found at that base URL.";
-  return "Could not reach the provider base URL.";
-}
+type ProviderModelFetchFailure = Exclude<
+  ProviderModelFetchResult,
+  { ok: true }
+>;
 
+/** Returns null on success, or why the provider's model list is unavailable. */
 export async function refreshProviderModels(
   workspaceId: string,
   providerId: string,
   provider: ProviderModelFetchConfig & { name: string },
-): Promise<string | null> {
+): Promise<ProviderModelFetchFailure | null> {
   const builtinModels = providerModelIds(provider);
   if (builtinModels && (builtinModels.length > 0 || !provider.baseUrl.trim())) {
     await setProviderModels(workspaceId, providerId, builtinModels);
@@ -51,7 +47,7 @@ export async function refreshProviderModels(
     ...provider,
     apiKey: resolvedKey,
   });
-  if (!result.ok) return modelFetchError(result);
+  if (!result.ok) return result;
   await setProviderModels(workspaceId, providerId, result.models);
   return null;
 }
