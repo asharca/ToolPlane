@@ -1,9 +1,11 @@
 import { logSystemEvent } from "@/lib/observability/system";
 import "server-only";
 import {
+  assertLocalRuntimeDaemon,
   runtimeCanOperate,
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
+import { isWebOnlyRole } from "@/lib/runtime/role";
 import { withLogContext, enrichLogContext } from "@/lib/observability/context";
 import { recordEvent } from "@/lib/observability/events";
 import type { Prisma } from "@prisma/client";
@@ -91,6 +93,7 @@ type RuntimeSnapshot = {
   providerId?: string | null;
   model?: string | null;
   deploymentIds?: string[];
+  scopedTokenId?: string | null;
 };
 
 type RuntimeMessage = {
@@ -826,6 +829,10 @@ async function executeWork(workSessionId: string) {
           workspaceId: work.workspaceId,
           agentId: work.agentId,
           actorId: work.a2aActorId,
+          ...(typeof initialSnapshot.scopedTokenId === "string" &&
+          initialSnapshot.scopedTokenId
+            ? { scopedTokenId: initialSnapshot.scopedTokenId }
+            : {}),
           messageId: last.id,
           text:
             commandText.trim() ||
@@ -1084,7 +1091,13 @@ async function claimNextWork(
 }
 
 async function drainWorkQueue() {
-  if (state.draining || state.stopping || !runtimeCanOperate()) return;
+  if (
+    isWebOnlyRole() ||
+    state.draining ||
+    state.stopping ||
+    !runtimeCanOperate()
+  )
+    return;
   state.draining = true;
   try {
     const stopping = await db.workSession.findMany({
@@ -1128,12 +1141,24 @@ async function drainWorkQueue() {
 }
 
 export function kickWorkCoordinator() {
+  if (isWebOnlyRole()) {
+    void import("@/lib/runtime/daemon-client")
+      .then(({ daemonRpc }) => daemonRpc.workKick())
+      .catch((error) =>
+        logSystemEvent("work.queue.kick_rpc_failed", {
+          domain: "runtime",
+          error,
+        }),
+      );
+    return;
+  }
   void drainWorkQueue().catch((error) =>
     logSystemEvent("work.queue.drain_failed", { domain: "runtime", error }),
   );
 }
 
 export async function startWorkCoordinator() {
+  assertLocalRuntimeDaemon();
   if (!state.reconciled) {
     const now = new Date();
     await db.$transaction(async (tx) => {

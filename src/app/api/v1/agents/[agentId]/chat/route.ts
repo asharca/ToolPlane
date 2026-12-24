@@ -23,7 +23,8 @@ import {
   AgentModelOverrideError,
   resolveAgentModelOverride,
 } from "@/lib/agents/turn-model";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { enrichLogContext } from "@/lib/observability/context";
 import { withRequestLogging } from "@/lib/observability/http";
@@ -38,11 +39,23 @@ export const POST = withRequestLogging(
     req: Request,
     { params }: { params: Promise<{ agentId: string }> },
   ) {
-    const user = await resolveRequestUser(req);
-    if (!user) return new Response("Unauthorized", { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token") {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    const user = principal.user;
     const { agentId } = await params;
     const liveAgent = await getAgentForRequest(agentId, user.id);
     if (!liveAgent) return new Response("Not found", { status: 404 });
+    const scopedToken =
+      principal.credential === "scoped-token" ? principal.token : null;
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: liveAgent.workspaceId,
+      agentId,
+      route: "/api/v1/agents/[agentId]/chat",
+      requireToolMode: "all",
+    });
+    if (denied) return denied;
     if (liveAgent.runtimeKind !== "pi-sdk" || liveAgent.retiredAt)
       return new Response("Historical Agent sessions are read-only.", {
         status: 409,
@@ -174,6 +187,7 @@ export const POST = withRequestLogging(
               workspaceId: liveAgent.workspaceId,
               agentId,
               actorId: user.id,
+              ...(scopedToken ? { scopedTokenId: scopedToken.id } : {}),
               messageId: userMessageId,
               text,
               chatTextParts: (last.parts as Array<{ text: string }>).map(

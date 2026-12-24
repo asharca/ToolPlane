@@ -45,6 +45,37 @@ export const recordedToolSchema = z
       .max(100),
   })
   .strict();
+export const candidateModelOverrideSchema = z
+  .object({
+    providerId: id,
+    model: id,
+  })
+  .strict();
+
+export const paretoSchema = z.enum([
+  "candidate_dominates",
+  "baseline_dominates",
+  "tradeoff",
+  "equal",
+]);
+
+export const migrationSummarySchema = z
+  .object({
+    baselineModel: candidateModelOverrideSchema.nullable(),
+    candidateModel: candidateModelOverrideSchema,
+    baselineQuality: z.number().min(0).max(1),
+    candidateQuality: z.number().min(0).max(1),
+    qualityDelta: z.number().finite(),
+    baselineCostMicros: money,
+    candidateCostMicros: money,
+    costDeltaMicros: z.string().regex(/^-?\d+$/),
+    baselineToolErrorRate: z.number().min(0).max(1),
+    candidateToolErrorRate: z.number().min(0).max(1),
+    toolErrorRateDelta: z.number().finite(),
+    pareto: paretoSchema,
+  })
+  .strict();
+
 export const casePayload = z
   .object({
     name: text,
@@ -150,18 +181,13 @@ const schemas = {
   case: casePayload,
   evaluation: z
     .object({
-      proposalId: id,
+      proposalId: id.nullable(),
       baselineRevisionId: id,
       candidateRevisionId: id,
+      candidateModelOverride: candidateModelOverrideSchema.optional(),
+      migrationSummary: migrationSummarySchema.nullable().optional(),
       cases: z.array(casePayload.extend({ id }).strict()),
-      pareto: z
-        .enum([
-          "candidate_dominates",
-          "baseline_dominates",
-          "tradeoff",
-          "equal",
-        ])
-        .nullable(),
+      pareto: paretoSchema.nullable(),
       excludedCapabilities: z.array(text).optional(),
     })
     .strict(),
@@ -176,6 +202,8 @@ const schemas = {
       judgeCostMicros: money,
       inputTokens: z.number().nonnegative(),
       outputTokens: z.number().nonnegative(),
+      toolErrorRate: z.number().min(0).max(1).optional(),
+      modelOverride: candidateModelOverrideSchema.optional(),
       failureCode: text.nullable(),
       criterion: z.enum(["exact", "contains", "rubric"]),
       caseSnapshot: casePayload.extend({ id }).strict(),

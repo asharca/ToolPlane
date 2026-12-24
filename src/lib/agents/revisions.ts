@@ -20,6 +20,7 @@ import {
   AgentSkillSnapshotSchema,
   AgentAdvisorSchema,
 } from "./revision-types";
+import { GovernanceRulesSchema } from "@/lib/governance/contract";
 import type {
   AgentRevisionConfig,
   AgentEnvironmentSnapshot,
@@ -288,6 +289,10 @@ export async function captureAgentRevisionConfig(
   }
   if (advisor && !modelProviderIds.includes(advisor.providerId))
     modelProviderIds = [...modelProviderIds, advisor.providerId];
+  const parsedGovernanceRules =
+    Array.isArray(agent.governanceRules) && agent.governanceRules.length > 0
+      ? GovernanceRulesSchema.parse(agent.governanceRules)
+      : undefined;
   return AgentRevisionConfigSchema.parse({
     schemaVersion: 1,
     runtimeKind: agent.runtimeKind,
@@ -309,6 +314,12 @@ export async function captureAgentRevisionConfig(
       : {}),
     ...(agent.streamRules != null ? { streamRules: agent.streamRules } : {}),
     toolApproval: agent.toolApproval ?? { mode: "off" },
+    ...(parsedGovernanceRules
+      ? { governanceRules: parsedGovernanceRules }
+      : {}),
+    ...(agent.toolDiscoveryMode === "deferred"
+      ? { toolDiscoveryMode: "deferred" as const }
+      : {}),
     secretObfuscation: agent.secretObfuscation,
     ...(agent.taskTimeoutSeconds != null
       ? { taskTimeoutSeconds: agent.taskTimeoutSeconds }
@@ -1226,6 +1237,7 @@ export async function resolvePinnedAgent<
       reasoningEffort: config.reasoningEffort ?? null,
       toolApproval: config.toolApproval ?? { mode: "off" },
       secretObfuscation: config.secretObfuscation ?? false,
+      toolDiscoveryMode: config.toolDiscoveryMode ?? "eager",
       advisor: config.advisor,
       disabledBuiltinTools: [
         ...new Set([

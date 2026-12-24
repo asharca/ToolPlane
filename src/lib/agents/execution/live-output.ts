@@ -588,6 +588,55 @@ export function publishTaskActivity(
   } else activities[index] = next;
   notify(taskId);
 }
+
+export function publishTaskMcpProgress(
+  taskId: string,
+  event: {
+    toolCallId: string;
+    deploymentId: string;
+    progress?: number;
+    total?: number;
+    message?: string;
+  },
+) {
+  const capture = captureFor(taskId);
+  if (!capture || !event.toolCallId) return;
+  const toolCallId = event.toolCallId.slice(0, 256);
+  const parts: string[] = [];
+  if (event.progress !== undefined) {
+    parts.push(
+      event.total !== undefined
+        ? `${event.progress}/${event.total}`
+        : String(event.progress),
+    );
+  }
+  if (event.message) {
+    parts.push(redactText(event.message.slice(0, 240), capture.secrets));
+  }
+  const progressText = parts.join(" · ");
+  if (!progressText) return;
+  const index = capture.output.activities.findIndex(
+    (item) => item.type === "tool" && item.toolCallId === toolCallId,
+  );
+  if (index >= 0) {
+    const existing = capture.output.activities[index];
+    capture.output.activities[index] = {
+      ...existing,
+      deploymentId: existing.deploymentId ?? event.deploymentId,
+      text: progressText,
+    };
+  } else {
+    pushActivity(capture, {
+      id: `tool:${toolCallId}`,
+      type: "tool",
+      status: "running",
+      toolCallId,
+      deploymentId: event.deploymentId,
+      text: progressText,
+    });
+  }
+  notify(taskId);
+}
 /** Called using committed ledger state, not merely when the runtime returns. */
 export function finishTaskOutput(
   taskId: string,

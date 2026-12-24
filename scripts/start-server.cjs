@@ -29,6 +29,23 @@ process.env.NODE_ENV = "production";
 process.env.NEXT_MANUAL_SIG_HANDLE = "1";
 process.chdir(appRoot);
 
+const processRole = (process.env.TOOLPLANE_PROCESS_ROLE || "all")
+  .trim()
+  .toLowerCase();
+if (!["all", "web", "runtime"].includes(processRole)) {
+  throw new Error(
+    `Invalid TOOLPLANE_PROCESS_ROLE: ${process.env.TOOLPLANE_PROCESS_ROLE}`,
+  );
+}
+if (
+  processRole === "web" &&
+  process.env.TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE !== "1"
+) {
+  throw new Error(
+    'TOOLPLANE_PROCESS_ROLE="web" is experimental and not yet supported for standalone web nodes. Use TOOLPLANE_PROCESS_ROLE="all" (default), or set TOOLPLANE_ALLOW_EXPERIMENTAL_WEB_ROLE=1 for development testing.',
+  );
+}
+
 const requiredFiles = JSON.parse(
   fs.readFileSync(
     path.join(appRoot, ".next", "required-server-files.json"),
@@ -98,7 +115,8 @@ async function shutdown() {
   for (const server of servers) server.close();
   const timeout = setTimeout(() => process.exit(1), 50_000);
   try {
-    const clean = await globalThis.__toolplaneShutdown?.();
+    const clean =
+      processRole === "web" ? true : await globalThis.__toolplaneShutdown?.();
     for (const server of servers) server.closeAllConnections?.();
     clearTimeout(timeout);
     process.exit(clean === false ? 1 : 0);

@@ -29,7 +29,10 @@ import type { AgentChannelConnectionClientView } from "@/lib/agents/channel-conn
 import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
 import type { AgentComputer } from "@/lib/agents/computer-types";
 import type { QuotaView } from "@/lib/workspace/quota-contract";
-import { isExecutableAgentRuntimeKind } from "@/lib/agents/runtime-kind";
+import {
+  agentRuntimeSupportsProviderFormat,
+  isExecutableAgentRuntimeKind,
+} from "@/lib/agents/runtime-kind";
 import type { ToolApprovalPolicy } from "@/lib/agents/tool-approval-policy";
 import type { ReasoningLevel } from "@/lib/agents/constants";
 import { AgentTriggersPanel } from "./AgentTriggersPanel";
@@ -54,6 +57,7 @@ type SettingsData = {
   model: string | null;
   reasoningEffort: ReasoningLevel | null;
   toolApproval?: ToolApprovalPolicy;
+  toolDiscoveryMode?: "eager" | "deferred";
   secretObfuscation: boolean;
   advisor?: AgentRevisionConfig["advisor"] | null;
   maxSteps: number;
@@ -132,8 +136,25 @@ function resolveSettingsTab({
   ) {
     return "general";
   }
+  if (requested === "streamRules") {
+    return "toolApproval";
+  }
   return requested;
 }
+
+const ADVANCED_OPS_TABS: ReadonlySet<SettingsTab> = new Set([
+  "toolApproval",
+  "streamRules",
+  "piPackages",
+  "subAgents",
+  "memories",
+  "sandboxes",
+  "a2a",
+  "triggers",
+  "evolution",
+  "advanced",
+  "clone",
+]);
 
 export function AgentSettings({
   slug,
@@ -158,64 +179,75 @@ export function AgentSettings({
   const workT = useTranslations("console.work");
   const automationT = useTranslations("console.agentAutomation");
   const usageT = useTranslations("console.agentUsage");
-  const approvalT = useTranslations("console.toolApproval");
   const executable = isExecutableAgentRuntimeKind(settings.runtimeKind);
   const canManageAgents = settings.canManageAgents ?? false;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
     resolveSettingsTab({ initialSettingsTab, executable }),
   );
+  const [advancedManualOpen, setAdvancedManualOpen] = useState(() =>
+    ADVANCED_OPS_TABS.has(
+      resolveSettingsTab({ initialSettingsTab, executable }),
+    ),
+  );
   const [dirtySections, setDirtySections] = useState<AgentSettingsSection[]>(
     [],
   );
   const formSection = isAgentSettingsSection(settingsTab) ? settingsTab : null;
+  const advancedDirty = dirtySections.some((section) =>
+    ADVANCED_OPS_TABS.has(section),
+  );
+  const advancedOpen =
+    advancedManualOpen || ADVANCED_OPS_TABS.has(settingsTab) || advancedDirty;
+  const runtimeKind = settings.runtimeKind;
+  const compatibleProviders = isExecutableAgentRuntimeKind(runtimeKind)
+    ? settings.providers.filter((item) =>
+        agentRuntimeSupportsProviderFormat(runtimeKind, item.format),
+      )
+    : [];
 
-  // Related pages sit together; groups are set apart by whitespace, not titles.
-  const navigationGroups: Array<Array<{ id: SettingsTab; label: string }>> = [
-    [
-      { id: "general", label: t("basic") },
-      { id: "instructions", label: t("instructions") },
-    ],
-    [
-      { id: "builtInTools", label: t("builtInTools") },
-      { id: "mcp", label: t("mcp") },
-      { id: "skills", label: t("skills") },
-      { id: "piPackages", label: t("piPackages") },
-      ...(executable
-        ? [{ id: "subAgents" as const, label: t("subAgents") }]
-        : []),
-      { id: "memories", label: t("memories") },
-    ],
-    [
-      { id: "sandboxes", label: t("sandboxes") },
-      { id: "toolApproval", label: approvalT("title") },
-      ...(executable
-        ? [{ id: "streamRules" as const, label: t("streamRules.title") }]
-        : []),
-      { id: "advanced", label: t("advanced") },
-    ],
-    [
-      ...(executable
-        ? [{ id: "channels" as const, label: t("channelSettingsTab") }]
-        : []),
-      { id: "a2a", label: t("a2a.title") },
-      { id: "triggers", label: automationT("triggers") },
-    ],
-    [
-      { id: "usage", label: usageT("title") },
-      { id: "changelog", label: t("changelogTab") },
-      ...(canManageAgents
-        ? [{ id: "evolution" as const, label: t("evolutionTab") }]
-        : []),
-    ],
-    [{ id: "clone", label: t("cloneAgent") }],
+  const coreItems: Array<{ id: SettingsTab; label: string }> = [
+    { id: "general", label: t("basic") },
+    { id: "instructions", label: t("instructions") },
+    { id: "mcp", label: t("mcp") },
+    { id: "skills", label: t("skills") },
+    { id: "builtInTools", label: t("builtInTools") },
+    ...(executable
+      ? [{ id: "channels" as const, label: t("channelSettingsTab") }]
+      : []),
+    { id: "usage", label: usageT("title") },
+    { id: "changelog", label: t("changelogTab") },
   ];
-  const navigationItems = navigationGroups.flatMap((group, groupIndex) =>
-    group.map((item, index) => ({
+  const advancedItems: Array<{ id: SettingsTab; label: string }> = [
+    { id: "toolApproval", label: t("toolGovernance.title") },
+    { id: "piPackages", label: t("piPackages") },
+    ...(executable
+      ? [{ id: "subAgents" as const, label: t("subAgents") }]
+      : []),
+    { id: "memories", label: t("memories") },
+    { id: "sandboxes", label: t("sandboxes") },
+    { id: "a2a", label: t("a2a.title") },
+    { id: "triggers", label: automationT("triggers") },
+    ...(canManageAgents
+      ? [{ id: "evolution" as const, label: t("evolutionTab") }]
+      : []),
+    { id: "advanced", label: t("advanced") },
+    { id: "clone", label: t("cloneAgent") },
+  ];
+  const navigationItems = [
+    ...coreItems.map((item) => ({
       ...item,
-      separated: groupIndex > 0 && index === 0,
       dirty: dirtySections.includes(item.id as AgentSettingsSection),
     })),
-  );
+    ...advancedItems.map((item) => ({
+      ...item,
+      group: "advancedOps",
+      dirty:
+        item.id === "toolApproval"
+          ? dirtySections.includes("toolApproval") ||
+            dirtySections.includes("streamRules")
+          : dirtySections.includes(item.id as AgentSettingsSection),
+    })),
+  ];
 
   return (
     <div className="h-full min-h-0">
@@ -227,9 +259,21 @@ export function AgentSettings({
           <DialogNav
             label={t("configurationNavigation")}
             items={navigationItems}
+            collapsibleGroup={{
+              id: "advancedOps",
+              label: t("advancedGovernanceOps"),
+              open: advancedOpen,
+              onToggle: () => setAdvancedManualOpen((open) => !open),
+              dirty: advancedDirty,
+            }}
             className="md:w-52 [&_nav_button]:h-8"
             active={settingsTab}
-            onSelect={(id) => setSettingsTab(id as SettingsTab)}
+            onSelect={(id) => {
+              const target = id as SettingsTab;
+              setSettingsTab(
+                target === "streamRules" ? "toolApproval" : target,
+              );
+            }}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {!formSection &&
@@ -249,7 +293,12 @@ export function AgentSettings({
                       size="sm"
                       className="rounded-full"
                       onClick={() =>
-                        setSettingsTab(dirtySections[0] ?? "general")
+                        setSettingsTab(
+                          resolveSettingsTab({
+                            initialSettingsTab: dirtySections[0] ?? "general",
+                            executable,
+                          }),
+                        )
                       }
                     >
                       {workT("agentDraftReview")}
@@ -286,6 +335,7 @@ export function AgentSettings({
                 model={settings.model}
                 reasoningEffort={settings.reasoningEffort}
                 toolApproval={settings.toolApproval}
+                toolDiscoveryMode={settings.toolDiscoveryMode}
                 secretObfuscation={settings.secretObfuscation}
                 advisor={settings.advisor}
                 maxSteps={settings.maxSteps}
@@ -313,7 +363,11 @@ export function AgentSettings({
                     : "basic"
                 }
                 activeSection={formSection ?? undefined}
-                onSectionChange={setSettingsTab}
+                onSectionChange={(section) =>
+                  setSettingsTab(
+                    section === "streamRules" ? "toolApproval" : section,
+                  )
+                }
                 onDirtySectionsChange={setDirtySections}
                 className="flex h-full min-h-0 flex-col"
               />
@@ -325,6 +379,7 @@ export function AgentSettings({
                   agentId={agentId}
                   currentRevisionId={settings.publishedRevision?.id ?? null}
                   canManage={canManageAgents}
+                  providers={compatibleProviders}
                 />
               </div>
             ) : settingsTab === "memories" ? (

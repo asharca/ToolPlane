@@ -39,6 +39,10 @@ import {
 const actor = vi.hoisted(() => ({ id: "" }));
 vi.mock("@/lib/auth/request-user", () => ({
   resolveRequestUser: async () => (actor.id ? { id: actor.id } : null),
+  resolveRequestPrincipal: async () =>
+    actor.id
+      ? { user: { id: actor.id }, credential: "session", token: null }
+      : null,
 }));
 
 const stamp = randomUUID();

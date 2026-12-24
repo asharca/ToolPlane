@@ -1,15 +1,19 @@
 import "server-only";
+import "./approval-webhook";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requestCancellation } from "@/lib/a2a/store";
 import type { LocalA2AGrant } from "@/lib/a2a/principal";
 import { cancelChatRun } from "@/lib/chat/run-control";
 import { db } from "@/lib/db";
 import { writeAudit } from "@/lib/observability/audit";
+import { encryptSecretText } from "@/lib/security/secrets";
 import {
   resolveWorkspaceScope,
   workspaceScopeWhere,
 } from "@/lib/workspace/scope";
 import type { WorkspaceScope } from "@/lib/workspace/scope";
+import { isValidApprovalWebhookUrl } from "./approval-webhook";
 import {
   externalAppTarget,
   generateExternalAppKey,
@@ -56,6 +60,9 @@ export const ExternalAppSettings = z.object({
   rpmLimit: z.number().int().min(1).max(10_000),
   dailyTurnLimit: z.number().int().min(1).max(1_000_000),
   maxConcurrent: z.number().int().min(1).max(100),
+  approvalWebhookUrl: z.string().trim().max(2_048).nullable().optional(),
+  approvalWebhookSecret: z.string().min(1).max(512).nullable().optional(),
+  clearApprovalWebhookSecret: z.boolean().optional(),
 });
 
 export type ExternalAppTargetMcp = ExternalAppMcpView;
@@ -117,6 +124,10 @@ export type ExternalAppDetail = ExternalAppListItem & {
     lastUsedAt: Date | null;
   }>;
   widget: ExternalAppWidgetDetail;
+  approvalWebhook: {
+    url: string | null;
+    hasSecret: boolean;
+  };
 };
 
 const targetNames = {
@@ -257,6 +268,10 @@ export async function getExternalApp(
       maxConcurrent: app.widgetMaxConcurrent,
       config: parseWidgetConfig(app.widgetConfig),
     },
+    approvalWebhook: {
+      url: app.approvalWebhookUrl ?? null,
+      hasSecret: Boolean(app.approvalWebhookSecret),
+    },
   };
 }
 
@@ -348,6 +363,27 @@ export async function updateExternalApp(
     ...new Set(input.sharedMcpIds.filter((mcpId) => linked.has(mcpId))),
   ];
   const takeOver = !(await liveActor(app));
+  let approvalWebhookUrlUpdate: string | null | undefined;
+  if (input.approvalWebhookUrl !== undefined) {
+    const trimmedUrl = input.approvalWebhookUrl?.trim() || null;
+    if (trimmedUrl && !isValidApprovalWebhookUrl(trimmedUrl)) {
+      throw new ExternalAppError("invalid_request", {
+        param: "approvalWebhookUrl",
+      });
+    }
+    approvalWebhookUrlUpdate = trimmedUrl;
+  }
+  let approvalWebhookSecretUpdate:
+    | Prisma.InputJsonValue
+    | typeof Prisma.DbNull
+    | undefined;
+  if (input.clearApprovalWebhookSecret || approvalWebhookUrlUpdate === null) {
+    approvalWebhookSecretUpdate = Prisma.DbNull;
+  } else if (input.approvalWebhookSecret) {
+    approvalWebhookSecretUpdate = encryptSecretText(
+      input.approvalWebhookSecret,
+    ) as unknown as Prisma.InputJsonValue;
+  }
   return db.$transaction(async (tx) => {
     const updated = await tx.externalApp.updateMany({
       where: { id, workspace: workspaceScopeWhere(scope) },
@@ -360,17 +396,31 @@ export async function updateExternalApp(
         ...(input.requireUserMcpTokens !== undefined
           ? { requireUserMcpTokens: input.requireUserMcpTokens }
           : {}),
+        ...(approvalWebhookUrlUpdate !== undefined
+          ? { approvalWebhookUrl: approvalWebhookUrlUpdate }
+          : {}),
+        ...(approvalWebhookSecretUpdate !== undefined
+          ? { approvalWebhookSecret: approvalWebhookSecretUpdate }
+          : {}),
         ...(takeOver ? { actorId: scope.actorUserId } : {}),
       },
     });
     if (!updated.count) return false;
+    const { approvalWebhookSecret: _secret, ...auditInput } = input;
     await writeAudit(tx, {
       actorId: scope.actorUserId,
       workspaceId: scope.id,
       action: "external_app.update",
       targetType: "external-app",
       targetId: id,
-      changes: { ...input, sharedMcpIds, takeOver },
+      changes: {
+        ...auditInput,
+        ...(approvalWebhookSecretUpdate !== undefined
+          ? { approvalWebhookSecretUpdated: true }
+          : {}),
+        sharedMcpIds,
+        takeOver,
+      },
     });
     return true;
   });

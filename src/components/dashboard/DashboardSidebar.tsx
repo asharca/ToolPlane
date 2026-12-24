@@ -3,9 +3,11 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { useAnimatedSidebar } from "@/components/motion/animated-sidebar";
 import { WorkspaceSidebar } from "@/components/workspace/workspace-sidebar";
+import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
+import { cn } from "@/lib/utils";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { AccountMenu } from "./AccountMenu";
@@ -14,7 +16,12 @@ import { DashboardCommandPalette } from "./DashboardCommandPalette";
 import { SystemUpdateButton } from "./SystemUpdateButton";
 import { FeedbackCaptureTrigger } from "./FeedbackCaptureTrigger";
 import { pluginUpdateCountAction } from "@/lib/plugins/actions";
-import { FEEDBACK_NAV_ITEM, WORKSPACE_NAV_GROUPS } from "./workspace-nav";
+import {
+  FEEDBACK_NAV_ITEM,
+  WORKSPACE_CORE_NAV_ITEMS,
+  WORKSPACE_MORE_NAV_ITEMS,
+  type WorkspaceNavItem,
+} from "./workspace-nav";
 
 type Workspace = { id: string; slug: string; name: string };
 
@@ -40,14 +47,26 @@ export function DashboardSidebar({
   const router = useRouter();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const { open, isMobile, setOpenMobile, toggleSidebar } = useAnimatedSidebar();
-  const activePath = pathname.slice(`${base}/`.length);
+  const activePath = pathname.startsWith(`${base}/`)
+    ? pathname.slice(`${base}/`.length)
+    : "";
   const activeSegment = activePath.split("/")[0];
   const activeId = activePath.startsWith("settings/account")
     ? ""
-    : activeSegment === "agents"
-      ? "work"
-      : activeSegment;
+    : activePath.startsWith("settings/tokens")
+      ? "settings/tokens"
+      : activeSegment === "agents"
+        ? "work"
+        : activeSegment;
   const compact = !open && !isMobile;
+  const [morePref, setMorePref] = usePersistentBoolean(
+    `toolplane:sidebar-more:${slug}`,
+    false,
+  );
+  const activeInMore = WORKSPACE_MORE_NAV_ITEMS.some(
+    (item) => item.segment === activeId,
+  );
+  const moreOpen = morePref || activeInMore;
   const [updateCount, setUpdateCount] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: navigation refreshes the update count.
   useEffect(() => {
@@ -97,7 +116,7 @@ export function DashboardSidebar({
     labelKey,
     icon: Icon,
     badgeKey,
-  }: (typeof WORKSPACE_NAV_GROUPS)[number]["items"][number]) => ({
+  }: WorkspaceNavItem) => ({
     id: segment,
     label: t(labelKey),
     icon: <Icon />,
@@ -127,11 +146,17 @@ export function DashboardSidebar({
         }}
         onSelect={(id) => {
           if (id === "search") setPaletteOpen(true);
+          if (id === "more-toggle") {
+            setMorePref((current) => !current);
+            if (isMobile) {
+              requestAnimationFrame(() => setOpenMobile(true));
+            }
+          }
         }}
         groups={[
           {
-            id: WORKSPACE_NAV_GROUPS[0].id,
-            title: t(WORKSPACE_NAV_GROUPS[0].labelKey),
+            id: "workspace",
+            title: t("run"),
             items: [
               {
                 id: "search",
@@ -143,14 +168,33 @@ export function DashboardSidebar({
                   </kbd>
                 ),
               },
-              ...WORKSPACE_NAV_GROUPS[0].items.map(mapNavItem),
+              ...WORKSPACE_CORE_NAV_ITEMS.map(mapNavItem),
             ],
           },
-          ...WORKSPACE_NAV_GROUPS.slice(1).map((group) => ({
-            id: group.id,
-            title: t(group.labelKey),
-            items: group.items.map(mapNavItem),
-          })),
+          {
+            id: "manage",
+            title: t("manage"),
+            items: [
+              {
+                id: "more-toggle",
+                label: t("manage"),
+                icon: (
+                  <ChevronRight
+                    className={cn(
+                      "transition-transform",
+                      moreOpen && "rotate-90",
+                    )}
+                  />
+                ),
+                badge: (
+                  <span className="text-[10px]">
+                    {moreOpen ? t("less") : t("more")}
+                  </span>
+                ),
+              },
+              ...(moreOpen ? WORKSPACE_MORE_NAV_ITEMS.map(mapNavItem) : []),
+            ],
+          },
         ]}
         footer={
           <div className="flex flex-col gap-0.5">

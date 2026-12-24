@@ -4,8 +4,8 @@ import { NextResponse } from "next/server";
 import { resolveRequestUser } from "@/lib/auth/request-user";
 import { db } from "@/lib/db";
 import {
-  getDeploymentRuntimeLogChunk,
-  getDeploymentRuntimeSnapshot,
+  getDeploymentRuntimeLogChunkAsync,
+  getDeploymentRuntimeSnapshotAsync,
 } from "@/lib/process/supervisor";
 
 export const runtime = "nodejs";
@@ -61,8 +61,8 @@ export const GET = withRequestLogging(
     const limit = Math.min(MAX_LOG_BYTES, Math.max(1, requestedLimit));
 
     const [snapshot, logs] = await Promise.all([
-      getDeploymentRuntimeSnapshot(deploymentId),
-      getDeploymentRuntimeLogChunk(deploymentId, {
+      getDeploymentRuntimeSnapshotAsync(deploymentId),
+      getDeploymentRuntimeLogChunkAsync(deploymentId, {
         ...(generation ? { generation } : {}),
         cursor,
         limit,

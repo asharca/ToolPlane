@@ -9,7 +9,7 @@ type TokenContext = NonNullable<
 >;
 export type RequestPrincipal = {
   user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
-  credential: "session" | "personal-token" | "toolkit-token";
+  credential: "session" | "personal-token" | "scoped-token" | "toolkit-token";
   token: TokenContext["token"] | null;
 };
 
@@ -28,10 +28,22 @@ export async function resolveRequestPrincipal(
   if (authorization !== null) {
     const context = await verifyApiTokenContext(authorization);
     if (!context) return null;
-    enrichLogContext({ actorId: context.user.id, tokenId: context.token.id });
+    enrichLogContext({
+      actorId: context.user.id,
+      tokenId: context.token.id,
+      ...(context.token.workspaceId
+        ? { workspaceId: context.token.workspaceId }
+        : {}),
+    });
+    const credential: RequestPrincipal["credential"] =
+      context.token.toolkitId || context.token.scopeKind === "toolkit"
+        ? "toolkit-token"
+        : context.token.scopeKind === "scoped"
+          ? "scoped-token"
+          : "personal-token";
     return {
       ...context,
-      credential: context.token.toolkitId ? "toolkit-token" : "personal-token",
+      credential,
     };
   }
   if (!allowSession) return null;
@@ -49,10 +61,12 @@ export async function resolveRequestPrincipal(
 }
 
 // General routes are account-level by default. Only explicitly scoped toolkit
-// routes may accept installation credentials, using resolveRequestPrincipal.
+// or capability-scoped routes may accept scoped credentials via resolveRequestPrincipal.
 export async function resolveRequestUser(req: Request) {
   const principal = await resolveRequestPrincipal(req);
-  return principal && principal.credential !== "toolkit-token"
+  return principal &&
+    principal.credential !== "toolkit-token" &&
+    principal.credential !== "scoped-token"
     ? principal.user
     : null;
 }

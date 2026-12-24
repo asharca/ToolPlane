@@ -6,7 +6,7 @@ import {
   EXTERNAL_APP_SOURCE_SELECT,
   toExternalAppSource,
 } from "@/lib/external-apps/source";
-import { effectiveStatuses } from "@/lib/process/supervisor";
+import { effectiveStatusesAsync } from "@/lib/process/supervisor";
 import { deploymentLabel } from "@/lib/workspace/deployment-label";
 import { skillLabel } from "@/lib/workspace/skill-label";
 import { AGENT_ENDPOINT_RUNTIME_MANAGED_BY } from "@/lib/agents/public-api/tool-policy";
@@ -177,7 +177,7 @@ export async function listAgentDeploymentOptions(
       },
     },
   });
-  const statuses = effectiveStatuses(deployments);
+  const statuses = await effectiveStatusesAsync(deployments);
 
   return deployments.map((deployment) => {
     const label = deploymentLabel(deployment);
@@ -270,6 +270,7 @@ export async function getAgentPageData(workspaceId: string, agentId: string) {
       maxSteps: true,
       reasoningEffort: true,
       toolApproval: true,
+      toolDiscoveryMode: true,
       secretObfuscation: true,
       taskTimeoutSeconds: true,
       mcpToolTimeoutSeconds: true,

@@ -1,6 +1,7 @@
 import { withRequestLogging } from "@/lib/observability/http";
 import { logSystemEvent } from "@/lib/observability/system";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { ensureAgentConversationSandbox } from "@/lib/agents/conversation-sandbox";
 import {
@@ -23,8 +24,10 @@ export const runtime = "nodejs";
 export const POST = withRequestLogging(
   "/api/v1/work-sessions/prewarm",
   async function POST(req: Request) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     let body: { agentId?: unknown };
     try {
       body = await req.json();
@@ -36,6 +39,13 @@ export const POST = withRequestLogging(
     const agent = await getAgentForRequest(body.agentId, user.id);
     if (!agent)
       return Response.json({ error: "Agent not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      route: "/api/v1/work-sessions/prewarm",
+      requireToolMode: "all",
+    });
+    if (denied) return denied;
     if (agent.runtimeKind !== "pi-sdk" || agent.retiredAt)
       return Response.json({ conversationId: null });
     const identity = { workspaceId: agent.workspaceId, agentId: agent.id };
@@ -71,8 +81,10 @@ export const POST = withRequestLogging(
 export const GET = withRequestLogging(
   "/api/v1/work-sessions/prewarm",
   async function GET(req: Request) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const query = new URL(req.url).searchParams;
     const agentId = query.get("agentId");
     const conversationId = query.get("conversationId");
@@ -88,6 +100,12 @@ export const GET = withRequestLogging(
       }));
     if (!agent || !draft)
       return Response.json({ error: "Not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      route: "/api/v1/work-sessions/prewarm",
+    });
+    if (denied) return denied;
     const sandbox = await getConversationWorkspaceSandbox({
       workspaceId: agent.workspaceId,
       agentId: agent.id,

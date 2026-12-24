@@ -1,5 +1,8 @@
 "use client";
 
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { ArrowUpRight } from "lucide-react";
 import { apiRequest } from "@/lib/client/api";
 import {
   DisplayError,
@@ -22,13 +25,17 @@ export function SandboxMcpExport({
   sandboxId,
   endpoint,
   exportable,
+  workspaceSlug,
 }: {
   sandboxId: string;
   endpoint: string | null;
   exportable: boolean;
+  workspaceSlug?: string;
 }) {
   const t = useTranslations("console.sandboxes");
   const common = useTranslations("common");
+  const params = useParams<{ workspace?: string }>();
+  const slug = workspaceSlug ?? params?.workspace ?? "";
   const [grants, setGrants] = useState<Grant[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -76,9 +83,20 @@ export function SandboxMcpExport({
   }
   return (
     <section className="space-y-3 py-5">
-      <h3 className="text-sm font-semibold text-foreground">
-        {t("mcpExportTitle")}
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-foreground">
+          {t("mcpExportTitle")}
+        </h3>
+        {slug ? (
+          <Link
+            href={`/app/${encodeURIComponent(slug)}/settings/tokens?tab=sandboxes`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+          >
+            {t("mcpManageAllGrants")}
+            <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          </Link>
+        ) : null}
+      </div>
       {!exportable ? (
         <p className="text-xs text-muted-foreground">
           {t("mcpProtectedRuntime")}

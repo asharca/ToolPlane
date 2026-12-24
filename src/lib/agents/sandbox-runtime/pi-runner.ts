@@ -1,5 +1,6 @@
 import "server-only";
 import { StreamRuleTriggerSchema } from "../stream-rules";
+import { assistantTextStreamRules } from "@/lib/governance/evaluate";
 import { serializeSandboxStep } from "../sandbox-execution-gate";
 import { hasNativeConversationHistory } from "../conversation-context";
 import {
@@ -516,7 +517,13 @@ export async function runPiSdk(
           hasNativeConversationHistory(options.messages),
       ),
       reasoningEffort: options.reasoningEffort,
-      streamRules: options.streamRules,
+      streamRules: assistantTextStreamRules({
+        streamRules: options.streamRules,
+        governanceRules:
+          revisionConfig?.runtimeKind === "pi-sdk"
+            ? revisionConfig.governanceRules
+            : undefined,
+      }),
       model: sessionModel,
       systemPrompt: options.systemPrompt?.trim() ?? "",
       contextFiles: options.contextFiles === true,
@@ -598,6 +605,25 @@ export async function runPiSdk(
         }`,
         attributes: { durationMs: event.durationMs },
       });
+      return;
+    }
+    if (event.type === "toolplane_mcp_progress") {
+      if (
+        typeof event.toolCallId === "string" &&
+        typeof event.deploymentId === "string"
+      ) {
+        await options.onMcpProgress?.({
+          toolCallId: event.toolCallId,
+          deploymentId: event.deploymentId,
+          ...(typeof event.progress === "number"
+            ? { progress: event.progress }
+            : {}),
+          ...(typeof event.total === "number" ? { total: event.total } : {}),
+          ...(typeof event.message === "string"
+            ? { message: redact(event.message, turnSecrets) }
+            : {}),
+        });
+      }
       return;
     }
     if (event.type === "toolplane_mcp_unavailable") {
@@ -764,7 +790,12 @@ export async function runPiSdk(
       configPath,
       hostSourceChecksum: hostSources.digest("hex"),
       packageSetChecksum,
-      mcpConfig: JSON.parse(buildPiMcpConfig(mcpServers, maxFileBytes)),
+      mcpConfig: JSON.parse(
+        buildPiMcpConfig(mcpServers, maxFileBytes, {
+          toolDiscoveryMode: options.toolDiscoveryMode,
+          discoverUrl: options.toolDiscoveryUrl,
+        }),
+      ),
       model: sessionModel,
       advisor,
       revisionConfig,

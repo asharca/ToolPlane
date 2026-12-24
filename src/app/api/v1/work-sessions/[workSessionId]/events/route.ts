@@ -5,7 +5,8 @@ import {
   StreamRuleTriggerSchema,
   type StreamRuleTrigger,
 } from "@/lib/agents/stream-rules";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import {
   AGENT_API_SSE_HEADERS,
   encodeSseDone,
@@ -211,11 +212,19 @@ export const GET = withRequestLogging(
     req: Request,
     { params }: { params: Promise<{ workSessionId: string }> },
   ) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const { workSessionId } = await params;
     const work = await getWorkSessionForUser(user.id, workSessionId);
     if (!work) return Response.json({ error: "Not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      route: "/api/v1/work-sessions/[workSessionId]/events",
+    });
+    if (denied) return denied;
 
     const scope = await resolveWorkspaceScope(
       { id: work.workspaceId },

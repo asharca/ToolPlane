@@ -10,7 +10,7 @@ import {
   logFilterSchema,
   logWhere,
 } from "@/lib/observability/queries";
-import { effectiveStatuses } from "@/lib/process/supervisor";
+import { effectiveStatusesAsync } from "@/lib/process/supervisor";
 
 export const ADMIN_OVERVIEW_RANGES = ["1h", "24h", "7d", "30d"] as const;
 export type AdminOverviewRange = (typeof ADMIN_OVERVIEW_RANGES)[number];
@@ -162,7 +162,7 @@ export async function getAdminNavBadges(adminId: string): Promise<{
         select: { id: true, status: true },
       }),
     ]);
-  const statuses = effectiveStatuses(deploymentRows);
+  const statuses = await effectiveStatusesAsync(deploymentRows);
   let abnormalDeployments = 0;
   for (const row of deploymentRows) {
     const status = statuses.get(row.id) ?? row.status;
@@ -488,7 +488,7 @@ export async function getSystemOverview(
   const deployments: Record<string, number> = Object.fromEntries(
     deploymentGroups.map((row) => [row.status, row._count._all]),
   );
-  const statuses = effectiveStatuses(deploymentRows);
+  const statuses = await effectiveStatusesAsync(deploymentRows);
   const abnormalDeployments = deploymentRows.flatMap((row) => {
     const status = statuses.get(row.id) ?? row.status;
     if (status !== row.status) {

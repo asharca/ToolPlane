@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { authorizeLogs } from "@/lib/observability/queries";
 import { logHealth } from "@/lib/observability/events";
-import { effectiveStatuses } from "@/lib/process/supervisor";
+import { effectiveStatusesAsync } from "@/lib/process/supervisor";
 
 export type LogHealthSnapshot = {
   since: Date;
@@ -43,7 +43,7 @@ export async function getLogHealth(
       GROUP BY domain`),
     db.deployment.findMany({ select: { id: true, name: true, status: true } }),
   ]);
-  const statuses = effectiveStatuses(deployments);
+  const statuses = await effectiveStatusesAsync(deployments);
   const abnormal = deployments.flatMap((row) => {
     const status = statuses.get(row.id) ?? row.status;
     return ["failed", "error"].includes(status) ||

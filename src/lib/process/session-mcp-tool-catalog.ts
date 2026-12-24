@@ -10,6 +10,7 @@ import {
 } from "./mcp-tool-catalog";
 import type { SpawnSpec } from "./spawn-spec";
 import { mcpRuntimeCredentialMaterial } from "./supervisor";
+import { indexSessionToolCatalog } from "./mcp-tool-discovery";
 
 /**
  * Everything that fixes a session MCP server's tool list: its pinned
@@ -115,5 +116,6 @@ export function storeSessionToolCatalog(
         },
       }),
     ])
+    .then(() => indexSessionToolCatalog(key, identity.deploymentId, tools))
     .catch(() => undefined);
 }

@@ -8,6 +8,8 @@ import {
   encodeSseHeartbeat,
 } from "@/lib/agents/public-api/sse";
 import { observeWorkspaceStreamRevocation } from "@/lib/workspace/access-stream";
+import { streamDaemonLiveOutput } from "@/lib/runtime/daemon-client";
+import { isWebOnlyRole } from "@/lib/runtime/role";
 import { subscribeTaskOutput, taskOutput } from "./live-output";
 import type {
   LiveTaskDeltaEvent,
@@ -124,6 +126,83 @@ export function executionOutputResponse(
         let sent: Sent | null = null;
         let lastSettled: string | null = null;
         let flushTimer: ReturnType<typeof setTimeout> | undefined;
+        let remoteTaskId: string | null = null;
+        let remoteController: AbortController | null = null;
+        const stopRemoteStream = () => {
+          remoteTaskId = null;
+          if (remoteController) {
+            remoteController.abort();
+            remoteController = null;
+          }
+        };
+        const ensureRemoteStream = (taskId: string) => {
+          if (!isWebOnlyRole() || closed || revoked) return;
+          if (remoteTaskId === taskId) return;
+          stopRemoteStream();
+          remoteTaskId = taskId;
+          const controllerForTask = new AbortController();
+          remoteController = controllerForTask;
+          void (async () => {
+            try {
+              const res = await streamDaemonLiveOutput(taskId, {
+                signal: controllerForTask.signal,
+              });
+              if (!res.body || res.headers.get("x-toolplane-replay-fallback")) {
+                return;
+              }
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = "";
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (
+                  done ||
+                  closed ||
+                  revoked ||
+                  controllerForTask.signal.aborted
+                ) {
+                  break;
+                }
+                buffer += decoder.decode(value, { stream: true });
+                const frames = buffer.split("\n\n");
+                buffer = frames.pop() ?? "";
+                for (const frame of frames) {
+                  const dataLine = frame
+                    .split("\n")
+                    .find((line) => line.startsWith("data: "));
+                  if (!dataLine) continue;
+                  try {
+                    const parsed = JSON.parse(dataLine.slice(6)) as {
+                      taskId?: string;
+                      output?: LiveTaskOutput | null;
+                    };
+                    if (
+                      parsed.taskId === taskId &&
+                      parsed.output &&
+                      current.output?.taskId === taskId
+                    ) {
+                      current = { ...current, output: parsed.output };
+                      if (parsed.output.done) {
+                        void refresh();
+                      } else {
+                        schedule();
+                      }
+                    }
+                  } catch {
+                    /* ignore malformed SSE frame */
+                  }
+                }
+              }
+            } catch {
+              /* fallback to periodic DB refresh */
+            } finally {
+              if (remoteController === controllerForTask) {
+                remoteController = null;
+                remoteTaskId = null;
+              }
+            }
+          })();
+        };
         const unsubscribe = subscribeTaskOutput((taskId, reason) => {
           if (closed || revoked) return;
           if (current.output?.taskId === taskId) {
@@ -139,6 +218,7 @@ export function executionOutputResponse(
         function close() {
           if (closed) return;
           closed = true;
+          stopRemoteStream();
           clearTimeout(flushTimer);
           clearInterval(recheck);
           clearInterval(heartbeat);
@@ -191,6 +271,7 @@ export function executionOutputResponse(
         function revoke() {
           if (closed || revoked) return;
           revoked = true;
+          stopRemoteStream();
           current = { ...current, output: null };
           pendingSnapshot = false;
           pendingSettled = null;
@@ -206,7 +287,12 @@ export function executionOutputResponse(
           const turn = taskId
             ? `${taskId}:${observation.output?.startedAt ?? ""}`
             : null;
-          if (observation.output?.active) lastSettled = null;
+          if (observation.output?.active && taskId) {
+            lastSettled = null;
+            ensureRemoteStream(taskId);
+          } else {
+            stopRemoteStream();
+          }
           if (observation.settled && taskId && turn !== lastSettled) {
             lastSettled = turn;
             pendingSettled = taskId;

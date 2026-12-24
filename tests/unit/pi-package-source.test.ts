@@ -108,6 +108,17 @@ class Container extends EventEmitter {
   }
 }
 const body = Buffer.from("export default function extension() {}\n");
+type FixtureEntry =
+  | { type: "directory"; path: string }
+  | {
+      type: "file";
+      path: string;
+      contentEncoding: "base64";
+      content: string;
+      executable: boolean;
+      sha256: string;
+    };
+
 function fixture(requested = "npm:fixture@1.0.0") {
   return {
     source: {
@@ -143,7 +154,7 @@ function fixture(requested = "npm:fixture@1.0.0") {
         executable: false,
         sha256: createHash("sha256").update(body).digest("hex"),
       },
-    ],
+    ] as FixtureEntry[],
   };
 }
 function sendSnapshot(
@@ -537,7 +548,11 @@ describe("Pi package capture trust boundary", () => {
   }, 30_000);
   it("rejects digest and file-byte tampering even when the outer snapshot digest is valid", async () => {
     const altered = fixture();
-    altered.entries[1].content = Buffer.from("altered").toString("base64");
+    const fileEntry = altered.entries[1];
+    expect(fileEntry?.type).toBe("file");
+    if (fileEntry?.type === "file") {
+      fileEntry.content = Buffer.from("altered").toString("base64");
+    }
     start = (child) => sendSnapshot(child, altered);
     await expect(capturePiPackage("npm:fixture@1.0.0")).rejects.toMatchObject({
       code: "package_capture_failed",

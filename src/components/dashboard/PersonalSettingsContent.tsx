@@ -1,14 +1,17 @@
 import { getLocale, getTranslations } from "next-intl/server";
-import { listApiTokens } from "@/lib/auth/tokens";
+import { ORDINARY_AGENT_FILTER } from "@/lib/agents/queries";
+import { listApiTokens, listWorkspaceTokens } from "@/lib/auth/tokens";
 import { db } from "@/lib/db";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
+import { deploymentLabel } from "@/lib/workspace/deployment-label";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { TimeZoneSettings } from "@/components/timezone/TimeZoneSettings";
 import { LocaleSwitcher } from "@/components/layout/LocaleSwitcher";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { ChangePasswordForm } from "@/components/auth/PasswordRecoveryForms";
 import { DialogBody } from "./dialog";
 import { ModalSidebarLayout } from "./ModalSidebarLayout";
-import { TokenManager } from "./TokenManager";
+import { TokenManager, type TokenView } from "./TokenManager";
 import type { WorkspaceAccountUser } from "./WorkspaceAccountPage";
 
 export type PersonalSettingsSection = "preferences" | "security" | "tokens";
@@ -22,31 +25,106 @@ export async function PersonalSettingsContent({
   section?: PersonalSettingsSection;
   workspaceSlug?: string;
 }) {
-  const [t, workspacesT, authT, locale, tokens, authDetails] =
-    await Promise.all([
-      getTranslations("console.settings"),
-      getTranslations("console.workspaces"),
-      getTranslations("auth"),
-      getLocale(),
-      listApiTokens(user.id),
-      db.user.findUnique({
-        where: { id: user.id },
-        select: {
-          passwordHash: true,
-          oidcIdentities: {
-            orderBy: { createdAt: "asc" },
-            select: { id: true, issuer: true, email: true },
+  const scope = workspaceSlug
+    ? await resolveWorkspaceScope({ slug: workspaceSlug }, user.id)
+    : null;
+
+  const [
+    t,
+    workspacesT,
+    authT,
+    locale,
+    personalTokens,
+    workspaceTokens,
+    deployments,
+    agents,
+    authDetails,
+  ] = await Promise.all([
+    getTranslations("console.settings"),
+    getTranslations("console.workspaces"),
+    getTranslations("auth"),
+    getLocale(),
+    scope ? Promise.resolve(null) : listApiTokens(user.id),
+    scope
+      ? listWorkspaceTokens({
+          workspaceId: scope.id,
+          userId: user.id,
+          includeAllWorkspaceScoped: scope.role !== "member",
+        })
+      : Promise.resolve(null),
+    scope
+      ? db.deployment.findMany({
+          where: {
+            workspaceId: scope.id,
+            OR: [{ source: null }, { source: { not: "sandbox" } }],
           },
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            name: true,
+            serverId: true,
+            source: true,
+            sourceRef: true,
+            server: { select: { name: true } },
+          },
+        })
+      : Promise.resolve([]),
+    scope
+      ? db.agent.findMany({
+          where: {
+            workspaceId: scope.id,
+            ...ORDINARY_AGENT_FILTER,
+          },
+          orderBy: { name: "asc" },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([]),
+    db.user.findUnique({
+      where: { id: user.id },
+      select: {
+        passwordHash: true,
+        oidcIdentities: {
+          orderBy: { createdAt: "asc" },
+          select: { id: true, issuer: true, email: true },
         },
-      }),
-    ]);
+      },
+    }),
+  ]);
   const hasPassword = Boolean(authDetails?.passwordHash);
   const oidcIdentities = authDetails?.oidcIdentities ?? [];
   const timeZone = resolveUserTimeZone(user);
-  const date = (value: Date | null) =>
-    value
-      ? formatInTimeZone(value, timeZone, { dateStyle: "medium" }, locale)
-      : null;
+  const date = (value: Date | string | null | undefined) => {
+    if (!value) return null;
+    const parsed = typeof value === "string" ? new Date(value) : value;
+    if (Number.isNaN(parsed.getTime())) return null;
+    return formatInTimeZone(parsed, timeZone, { dateStyle: "medium" }, locale);
+  };
+
+  const tokenViews: TokenView[] = workspaceTokens
+    ? workspaceTokens.map((token) => ({
+        id: token.id,
+        name: token.name,
+        prefix: token.prefix,
+        scopeKind: token.scopeKind,
+        deploymentIds: token.deploymentIds,
+        agentIds: token.agentIds,
+        toolMode: token.toolMode,
+        allowedTools: token.allowedTools,
+        rpmLimit: token.rpmLimit,
+        expiresAt: date(token.expiresAt),
+        createdAt: date(token.createdAt) ?? "",
+        lastUsedAt: date(token.lastUsedAt),
+      }))
+    : (personalTokens ?? [])
+        .filter((token) => token.scopeKind === "personal")
+        .map((token) => ({
+          id: token.id,
+          name: token.name,
+          prefix: token.prefix,
+          scopeKind: "personal" as const,
+          createdAt: date(token.createdAt) ?? "",
+          lastUsedAt: date(token.lastUsedAt),
+        }));
 
   const sections = [
     {
@@ -131,14 +209,15 @@ export async function PersonalSettingsContent({
       content: (
         <DialogBody>
           <TokenManager
-            workspaceSlug={workspaceSlug}
-            tokens={tokens.map((token) => ({
-              id: token.id,
-              name: token.name,
-              prefix: token.prefix,
-              createdAt: date(token.createdAt) ?? "",
-              lastUsedAt: date(token.lastUsedAt),
+            workspaceSlug={scope?.slug ?? workspaceSlug}
+            tokens={tokenViews}
+            deployments={deployments.map((dep) => ({
+              id: dep.id,
+              name: deploymentLabel(dep).name,
             }))}
+            agents={agents}
+            defaultPreset="personal"
+            showHubLink={Boolean(scope)}
           />
         </DialogBody>
       ),

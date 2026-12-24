@@ -1,5 +1,6 @@
 import { withRequestLogging } from "@/lib/observability/http";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { normalizeReasoningEffort } from "@/lib/agents/constants";
 import { AgentModelOverrideSchema } from "@/lib/agents/chat-body";
@@ -28,14 +29,22 @@ export const runtime = "nodejs";
 export const GET = withRequestLogging(
   "/api/v1/work-sessions",
   async function GET(req: Request) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const agentId = new URL(req.url).searchParams.get("agentId")?.trim();
     if (!agentId)
       return Response.json({ error: "agentId is required" }, { status: 400 });
     const agent = await getAgentForRequest(agentId, user.id);
     if (!agent)
       return Response.json({ error: "Agent not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      route: "/api/v1/work-sessions",
+    });
+    if (denied) return denied;
     const sessions = await listWorkSessions(agent.workspaceId, agent.id);
     return Response.json(
       await Promise.all(
@@ -60,8 +69,10 @@ export const GET = withRequestLogging(
 export const POST = withRequestLogging(
   "/api/v1/work-sessions",
   async function POST(req: Request) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     let body: {
       agentId?: unknown;
       sandboxId?: unknown;
@@ -157,6 +168,13 @@ export const POST = withRequestLogging(
       );
     if (!agent)
       return Response.json({ error: "Agent not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      route: "/api/v1/work-sessions",
+      requireToolMode: "all",
+    });
+    if (denied) return denied;
     if (agent.runtimeKind !== "pi-sdk" || agent.retiredAt)
       return Response.json(
         { error: "Retired Agent history is read-only." },
@@ -195,6 +213,9 @@ export const POST = withRequestLogging(
         a2aActorId: user.id,
         workspaceId: agent.workspaceId,
         agentId: agent.id,
+        ...(principal.credential === "scoped-token" && principal.token
+          ? { scopedTokenId: principal.token.id }
+          : {}),
         sandboxId: body.sandboxId,
         task: body.task,
         ...(references.data.length ? { references: references.data } : {}),

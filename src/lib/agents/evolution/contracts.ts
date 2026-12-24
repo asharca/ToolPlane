@@ -121,9 +121,29 @@ export interface EvolutionCaseDto {
   expected: string;
   createdAt: string;
 }
+export interface CandidateModelOverrideDto {
+  providerId: string;
+  model: string;
+}
+export interface MigrationSummaryDto {
+  baselineModel: CandidateModelOverrideDto | null;
+  candidateModel: CandidateModelOverrideDto;
+  baselineQuality: number;
+  candidateQuality: number;
+  qualityDelta: number;
+  baselineCostMicros: string;
+  candidateCostMicros: string;
+  costDeltaMicros: string;
+  baselineToolErrorRate: number;
+  candidateToolErrorRate: number;
+  toolErrorRateDelta: number;
+  pareto: "candidate_dominates" | "baseline_dominates" | "tradeoff" | "equal";
+}
 export interface EvaluationResultDto {
   executionImageId?: string;
   judgeCostMicros?: string;
+  toolErrorRate?: number;
+  modelOverride?: CandidateModelOverrideDto | null;
   id: string;
   caseId: string;
   variant: "baseline" | "candidate";
@@ -137,11 +157,13 @@ export interface EvaluationResultDto {
 export interface EvaluationDto {
   excludedCapabilities?: string[];
   id: string;
-  proposalId: string;
+  proposalId: string | null;
   status: "queued" | "running" | "succeeded" | "failed";
   failureCode: string | null;
   baselineRevisionId: string;
   candidateRevisionId: string;
+  candidateModelOverride?: CandidateModelOverrideDto | null;
+  migrationSummary?: MigrationSummaryDto | null;
   pareto:
     | "candidate_dominates"
     | "baseline_dominates"
@@ -184,6 +206,7 @@ export const EVOLUTION_ENDPOINTS = {
   playbook: { methods: ["GET", "POST", "PATCH"] },
   proposals: { methods: ["GET", "POST", "PATCH"] },
   cases: { methods: ["GET", "POST", "PATCH", "DELETE"] },
+  "cases-from-feedback": { methods: ["POST"] },
   evaluations: { methods: ["GET", "POST"] },
   rollout: { methods: ["GET", "POST", "PATCH"] },
   reflections: { methods: ["GET", "POST"] },

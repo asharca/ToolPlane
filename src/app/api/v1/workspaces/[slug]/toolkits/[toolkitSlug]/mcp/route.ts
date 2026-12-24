@@ -2,6 +2,10 @@ import { mcpResponseOutcome } from "@/lib/observability/mcp-log-entry";
 import { withRequestLogging } from "@/lib/observability/http";
 import { NextResponse } from "next/server";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import {
+  extractBearerSecret,
+  logScopedTokenDenied,
+} from "@/lib/auth/scoped-token";
 import { db } from "@/lib/db";
 import { toolkitAccessWhere } from "@/lib/auth/toolkit-scope";
 import { liveStatus } from "@/lib/process/supervisor";
@@ -47,6 +51,18 @@ export const POST = withRequestLogging(
 
     const principal = await resolveRequestPrincipal(req);
     if (!principal) return loggedError(null, -32001, "unauthorized", 401);
+    if (principal.credential === "scoped-token") {
+      await logScopedTokenDenied({
+        workspaceId: principal.token?.workspaceId ?? undefined,
+        actorId: principal.user.id,
+        tokenId: principal.token?.id,
+        route: "/api/v1/workspaces/[slug]/toolkits/[toolkitSlug]/mcp",
+        method: req.method,
+        errorCode: "TOKEN_TOOLKIT_FORBIDDEN",
+        secrets: extractBearerSecret(req),
+      });
+      return loggedError(null, -32001, "unauthorized", 401);
+    }
 
     const toolkit = await db.toolkit.findFirst({
       where: toolkitAccessWhere(principal, slug, toolkitSlug),

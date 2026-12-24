@@ -47,6 +47,8 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/lib/runtime/ownership-state", () => ({
   assertRuntimeOwner: vi.fn(),
+  assertLocalRuntimeDaemon: vi.fn(),
+  assertRuntimeOwnerAsync: vi.fn(),
   runtimeAbortSignal: () => undefined,
   beginRuntimeOperation: () => () => undefined,
   trackRuntimeOperation: (operation: () => unknown) => operation(),

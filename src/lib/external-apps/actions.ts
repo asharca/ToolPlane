@@ -54,6 +54,7 @@ async function manage<T>(
     if (value === null || value === false)
       return { ok: false, error: "notFound" };
     revalidatePath(`/app/${slug}/external-apps`, "layout");
+    revalidatePath(`/app/${slug}/settings/tokens`);
     return { ok: true, value };
   } catch (error) {
     if (error instanceof z.ZodError)

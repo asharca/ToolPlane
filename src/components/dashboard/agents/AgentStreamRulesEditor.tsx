@@ -7,14 +7,18 @@ import { Button } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
 import { FormSelect } from "@/components/ui/FormSelect";
 import {
+  StoredStreamRulesSchema,
   StreamRulesSchema,
   streamRuleValidationCode,
   type StreamRule,
 } from "@/lib/agents/stream-rules";
 import { apiRequest } from "@/lib/client/api";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import { DashboardEmptyState } from "../DashboardUI";
 import { DialogField } from "../dialog";
 import { DisplayError } from "../display-error";
+
+export { safeRandomUUID };
 
 export type StreamRulesDraft = {
   rules: StreamRule[] | null;
@@ -60,7 +64,9 @@ export function useStreamRulesDraft(
         setLoadError(result.message ?? "loadFailed");
         return;
       }
-      const parsed = StreamRulesSchema.safeParse(result.data?.streamRules);
+      const parsed = StoredStreamRulesSchema.safeParse(
+        result.data?.streamRules,
+      );
       if (!parsed.success) {
         setLoadError("loadFailed");
         return;
@@ -149,7 +155,7 @@ export function AgentStreamRulesEditor({
         update([
           ...rules,
           {
-            id: crypto.randomUUID(),
+            id: safeRandomUUID(),
             name: "",
             target: "assistant_text",
             pattern: "",

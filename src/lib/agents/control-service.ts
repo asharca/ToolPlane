@@ -13,7 +13,10 @@ import {
   runWorkspaceAgentMessage,
   type AgentMessageResult,
 } from "@/lib/agents/message-service";
-import { effectiveStatus, effectiveStatuses } from "@/lib/process/supervisor";
+import {
+  effectiveStatusAsync,
+  effectiveStatusesAsync,
+} from "@/lib/process/supervisor";
 import { listMcpTools } from "@/lib/process/mcp-client";
 import {
   filterMcpToolsForAi,
@@ -144,9 +147,26 @@ type AgentControlRow = Prisma.AgentGetPayload<{
   select: typeof AGENT_CONTROL_SELECT;
 }>;
 
-function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
+async function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
   const configured = Boolean(agent.provider && agent.model);
   const readOnly = agent.runtimeKind !== "pi-sdk" || Boolean(agent.retiredAt);
+  const statusEntries = [
+    ...agent.servers.map(({ deployment }) => ({
+      id: deployment.id,
+      status: deployment.status,
+    })),
+    ...agent.sandboxes.map(({ sandbox }) => ({
+      id: sandbox.deploymentId,
+      status: sandbox.deployment.status,
+    })),
+    ...agent.externalSandboxes.map(({ sandbox }) => ({
+      id: sandbox.deploymentId,
+      status: sandbox.deployment.status,
+    })),
+  ];
+  const statuses = statusEntries.length
+    ? await effectiveStatusesAsync(statusEntries)
+    : new Map<string, string>();
   return {
     id: agent.id,
     name: agent.name,
@@ -172,7 +192,7 @@ function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
           name: label.name,
           source: label.source,
           ref: label.ref,
-          status: effectiveStatus(deployment.id, deployment.status),
+          status: statuses.get(deployment.id) ?? deployment.status,
         };
       }),
       skills: agent.skills.map(({ installedSkill }) => {
@@ -192,10 +212,7 @@ function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
         name: sandbox.name,
         slug: sandbox.slug,
         kind: sandbox.kind,
-        status: effectiveStatus(
-          sandbox.deploymentId,
-          sandbox.deployment.status,
-        ),
+        status: statuses.get(sandbox.deploymentId) ?? sandbox.deployment.status,
       })),
       externalSandboxes: agent.externalSandboxes.map(({ access, sandbox }) => ({
         id: sandbox.id,
@@ -203,10 +220,7 @@ function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
         slug: sandbox.slug,
         kind: sandbox.kind,
         access,
-        status: effectiveStatus(
-          sandbox.deploymentId,
-          sandbox.deployment.status,
-        ),
+        status: statuses.get(sandbox.deploymentId) ?? sandbox.deployment.status,
       })),
       subAgents: agent.subAgents.map(({ child }) => child),
     },
@@ -291,7 +305,20 @@ export async function listAgentControlResources(workspaceId: string) {
         },
       }),
     ]);
-  const statuses = effectiveStatuses(deployments);
+  const externalSandboxes = sandboxes.filter((sandbox) =>
+    isExternalSandboxCandidate({
+      kind: sandbox.kind,
+      config: sandbox.config,
+      isAgentTemplate: sandbox._count.agentLinks > 0,
+    }),
+  );
+  const statuses = await effectiveStatusesAsync([
+    ...deployments.map((d) => ({ id: d.id, status: d.status })),
+    ...externalSandboxes.map((s) => ({
+      id: s.deploymentId,
+      status: s.deployment.status,
+    })),
+  ]);
   return {
     providers,
     deployments: deployments.map((deployment) => {
@@ -327,24 +354,13 @@ export async function listAgentControlResources(workspaceId: string) {
       skillCount: toolkit._count.skills,
     })),
     // Only attachable sandboxes; each Agent's own sandbox is created with it.
-    externalSandboxes: sandboxes
-      .filter((sandbox) =>
-        isExternalSandboxCandidate({
-          kind: sandbox.kind,
-          config: sandbox.config,
-          isAgentTemplate: sandbox._count.agentLinks > 0,
-        }),
-      )
-      .map((sandbox) => ({
-        id: sandbox.id,
-        name: sandbox.name,
-        slug: sandbox.slug,
-        kind: sandbox.kind,
-        status: effectiveStatus(
-          sandbox.deploymentId,
-          sandbox.deployment.status,
-        ),
-      })),
+    externalSandboxes: externalSandboxes.map((sandbox) => ({
+      id: sandbox.id,
+      name: sandbox.name,
+      slug: sandbox.slug,
+      kind: sandbox.kind,
+      status: statuses.get(sandbox.deploymentId) ?? sandbox.deployment.status,
+    })),
   };
 }
 
@@ -437,7 +453,7 @@ export async function inspectAgentControlDeployment(
   if (!deployment)
     throw new AgentControlError("not_found", "MCP deployment not found.");
   const label = deploymentLabel(deployment);
-  const status = effectiveStatus(deployment.id, deployment.status);
+  const status = await effectiveStatusAsync(deployment.id, deployment.status);
   const tools =
     status === "running"
       ? filterMcpToolsForAi(

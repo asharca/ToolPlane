@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { withRequestLogging } from "@/lib/observability/http";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import {
+  enforceScopedPrincipal,
+  extractBearerSecret,
+  logScopedTokenDenied,
+  ScopedTokenError,
+  scopedTokenErrorResponse,
+} from "@/lib/auth/scoped-token";
 import { getAgentForRequest } from "@/lib/agents/queries";
 import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import {
@@ -47,8 +54,10 @@ const requestSchema = z.discriminatedUnion("mode", [
 export const POST = withRequestLogging(
   "/api/v1/work-sessions/cleanup",
   async function POST(req: Request) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const parsed = requestSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success)
       return Response.json(
@@ -65,6 +74,30 @@ export const POST = withRequestLogging(
         { code: "agent_not_found", error: "Agent not found" },
         { status: 404 },
       );
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      route: "/api/v1/work-sessions/cleanup",
+    });
+    if (denied) return denied;
+    if (
+      principal.credential === "scoped-token" &&
+      principal.token?.toolMode === "readonly"
+    ) {
+      await logScopedTokenDenied({
+        workspaceId: agent.workspaceId,
+        agentId: agent.id,
+        actorId: user.id,
+        tokenId: principal.token.id,
+        route: "/api/v1/work-sessions/cleanup",
+        method: req.method,
+        errorCode: "TOKEN_TOOL_FORBIDDEN",
+        secrets: extractBearerSecret(req),
+      });
+      return scopedTokenErrorResponse(
+        new ScopedTokenError("TOKEN_TOOL_FORBIDDEN", 403),
+      );
+    }
     const input = {
       scope,
       agentId: agent.id,

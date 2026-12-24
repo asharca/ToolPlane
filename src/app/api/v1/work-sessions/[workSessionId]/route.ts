@@ -1,6 +1,13 @@
 import { withRequestLogging } from "@/lib/observability/http";
 import { logSystemEvent } from "@/lib/observability/system";
-import { resolveRequestUser } from "@/lib/auth/request-user";
+import { resolveRequestPrincipal } from "@/lib/auth/request-user";
+import {
+  enforceScopedPrincipal,
+  extractBearerSecret,
+  logScopedTokenDenied,
+  ScopedTokenError,
+  scopedTokenErrorResponse,
+} from "@/lib/auth/scoped-token";
 import { AgentExecutionBusyError } from "@/lib/agents/agent-execution-gate";
 import { SandboxExecutionBusyError } from "@/lib/agents/sandbox-execution-gate";
 import { ConversationSandboxBusyError } from "@/lib/agents/conversation-sandbox";
@@ -23,12 +30,38 @@ type Params = { params: Promise<{ workSessionId: string }> };
 export const GET = withRequestLogging(
   "/api/v1/work-sessions/[workSessionId]",
   async function GET(req: Request, { params }: Params) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const { workSessionId } = await params;
     const titlePending = isWorkSessionTitlePending(workSessionId);
     const work = await getWorkSessionForUser(user.id, workSessionId);
     if (!work) return Response.json({ error: "Not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      route: "/api/v1/work-sessions/[workSessionId]",
+    });
+    if (denied) return denied;
+    if (
+      principal.credential === "scoped-token" &&
+      principal.token?.toolMode === "readonly"
+    ) {
+      await logScopedTokenDenied({
+        workspaceId: work.workspaceId,
+        agentId: work.agentId,
+        actorId: user.id,
+        tokenId: principal.token.id,
+        route: "/api/v1/work-sessions/[workSessionId]",
+        method: req.method,
+        errorCode: "TOKEN_TOOL_FORBIDDEN",
+        secrets: extractBearerSecret(req),
+      });
+      return scopedTokenErrorResponse(
+        new ScopedTokenError("TOKEN_TOOL_FORBIDDEN", 403),
+      );
+    }
     const { conversation, sandbox: assignedSandbox, ...view } = work;
     const bound = await getConversationWorkspaceSandbox({
       workspaceId: work.workspaceId,
@@ -57,11 +90,37 @@ export const GET = withRequestLogging(
 export const DELETE = withRequestLogging(
   "/api/v1/work-sessions/[workSessionId]",
   async function DELETE(req: Request, { params }: Params) {
-    const user = await resolveRequestUser(req);
-    if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const principal = await resolveRequestPrincipal(req);
+    if (!principal || principal.credential === "toolkit-token")
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const user = principal.user;
     const { workSessionId } = await params;
     const work = await getWorkSessionForUser(user.id, workSessionId);
     if (!work) return Response.json({ error: "Not found" }, { status: 404 });
+    const denied = await enforceScopedPrincipal(req, principal, {
+      workspaceId: work.workspaceId,
+      agentId: work.agentId,
+      route: "/api/v1/work-sessions/[workSessionId]",
+    });
+    if (denied) return denied;
+    if (
+      principal.credential === "scoped-token" &&
+      principal.token?.toolMode === "readonly"
+    ) {
+      await logScopedTokenDenied({
+        workspaceId: work.workspaceId,
+        agentId: work.agentId,
+        actorId: user.id,
+        tokenId: principal.token.id,
+        route: "/api/v1/work-sessions/[workSessionId]",
+        method: req.method,
+        errorCode: "TOKEN_TOOL_FORBIDDEN",
+        secrets: extractBearerSecret(req),
+      });
+      return scopedTokenErrorResponse(
+        new ScopedTokenError("TOKEN_TOOL_FORBIDDEN", 403),
+      );
+    }
     try {
       return (await deleteWorkSession(work.workspaceId, work.id))
         ? new Response(null, { status: 204 })

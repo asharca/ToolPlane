@@ -242,6 +242,8 @@ export type RunSandboxAgentTurnOptions = {
   modelProxyBase: string;
   runtimeAccessToken: string;
   nativeUiUrl?: string;
+  toolDiscoveryMode?: "eager" | "deferred";
+  toolDiscoveryUrl?: string;
   systemPrompt?: string | null;
   contextFiles?: boolean;
   piVersion?: string;
@@ -274,6 +276,13 @@ export type RunSandboxAgentTurnOptions = {
   /** The model attempt is retried: drop its last streamed characters. */
   onTextDiscarded?: (characters: number) => void | Promise<void>;
   onActivity?: (activity: SandboxRuntimeActivity) => void | Promise<void>;
+  onMcpProgress?: (event: {
+    toolCallId: string;
+    deploymentId: string;
+    progress?: number;
+    total?: number;
+    message?: string;
+  }) => void | Promise<void>;
   onExecutionStage?: (stage: AgentExecutionStage) => void | Promise<void>;
   /** The model now answering after a fallback switch. */
   onModelSelected?: (model: {
@@ -312,6 +321,9 @@ export type SandboxRuntimeActivity = {
   truncated?: boolean;
   firstChangedLine?: number;
   isError?: boolean;
+  progress?: number;
+  progressTotal?: number;
+  progressMessage?: string;
   source?: {
     subagentId: string;
     subagentVersionId?: string;
@@ -659,6 +671,10 @@ export function buildPiModelsConfig(options: {
 export function buildPiMcpConfig(
   servers: readonly SandboxRuntimeMcpServer[],
   maxFileBytes = attachmentHardLimit(),
+  options?: {
+    toolDiscoveryMode?: "eager" | "deferred";
+    discoverUrl?: string;
+  },
 ): string {
   return JSON.stringify({
     servers: servers.map((server, index) => ({
@@ -675,6 +691,19 @@ export function buildPiMcpConfig(
       ...(server.timeoutMs ? { timeoutMs: server.timeoutMs } : {}),
     })),
     resultFileBytes: maxFileBytes,
+    ...(options?.toolDiscoveryMode === "deferred"
+      ? {
+          toolDiscoveryMode: "deferred",
+          ...(options.discoverUrl
+            ? {
+                discoverUrl: httpUrl(
+                  options.discoverUrl,
+                  "MCP tool discovery URL",
+                ),
+              }
+            : {}),
+        }
+      : {}),
   });
 }
 

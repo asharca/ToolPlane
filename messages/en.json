@@ -337,7 +337,31 @@
         "rotate": "Reset embed ID",
         "rotatePrompt": "Reset the embed ID? Existing snippets and active widget sessions will stop working.",
         "rotated": "Embed ID reset"
-      }
+      },
+      "manageAllKeys": "Manage all keys in Access & Keys",
+      "rateLimitsAndPolicy": "Rate Limits & Permissions",
+      "approvalWebhookTitle": "Approval Webhook",
+      "approvalWebhookDescription": "Receive signed HTTP callbacks when an Agent tool requires user approval.",
+      "approvalWebhookUrl": "Webhook URL",
+      "approvalWebhookSecret": "Signing secret",
+      "approvalWebhookSecretSet": "Configured",
+      "approvalWebhookSecretPlaceholder": "Leave blank to keep existing secret",
+      "clearApprovalWebhookSecret": "Clear signing secret",
+      "saveWebhook": "Save webhook",
+      "usageReportTitle": "Usage Report",
+      "usageRange7d": "Last 7 days",
+      "usageRange30d": "Last 30 days",
+      "usageLoad": "Load usage",
+      "usageLoading": "Loading usage report…",
+      "usageLoadFailed": "Could not load usage report.",
+      "usageTotalTurns": "Total turns",
+      "usageCompleted": "Completed",
+      "usageFailed": "Failed",
+      "usageAvgLatency": "Avg latency",
+      "usageCost": "Total cost",
+      "usageTokens": "Tokens (in / out)",
+      "usageNoData": "No usage recorded in this period.",
+      "usageByEndUser": "Top end users"
     },
     "messageQueue": {
       "steer": "Steer",
@@ -707,7 +731,10 @@
       "sellSkills": "Sell Skills",
       "sourceCode": "Source code",
       "version": "Version",
-      "accountMenu": "Account menu"
+      "accountMenu": "Account menu",
+      "accessKeys": "Access & Keys",
+      "more": "More",
+      "less": "Less"
     },
     "plugins": {
       "catalog": {
@@ -2233,7 +2260,16 @@
         "configureEnv": "Configure env"
       },
       "filterByProvider": "Filter by provider",
-      "allProviders": "All providers"
+      "allProviders": "All providers",
+      "advancedGovernanceOps": "Advanced Governance & Ops",
+      "toolGovernance": {
+        "title": "Tool Governance & Approvals",
+        "description": "Configure approval policies (allow, ask, block) and rule-based reminders or blocks in one place."
+      },
+      "toolDiscoveryMode": "Tool discovery mode",
+      "toolDiscoveryModeDescription": "Deferred discovery loads tool schemas on demand via search_tools and enable_tools.",
+      "toolDiscoveryEager": "Eager (all tools)",
+      "toolDiscoveryDeferred": "Deferred (on-demand)"
     },
     "conversationOperations": {
       "channelCommandOnly": "/new is only available in messaging channels.",
@@ -3170,7 +3206,19 @@
         "samplingQuotaWarning": "When enabled, sampling requests from this MCP use your workspace model provider and consume workspace model quota. Enable only for trusted MCPs.",
         "samplingManageOnly": "Workspace manage permission is required to change sampling settings.",
         "samplingSaved": "Sampling setting updated."
-      }
+      },
+      "configRevisionsCollapse": "Config revisions",
+      "resolvedConfigCollapse": "Resolved runtime configuration",
+      "runtimeFilesCollapse": "Config & runtime files",
+      "placementCollapse": "Agent sandbox placement",
+      "runtimeTargetCollapse": "Runtime target",
+      "samplingCollapse": "MCP sampling",
+      "governancePolicyCollapse": "Gateway governance policy",
+      "governancePolicyDefault": "Default action",
+      "governancePolicyRules": "{count} rule(s)",
+      "governancePolicyEmpty": "No gateway governance rules configured. Calls use the default allow policy.",
+      "cloneCollapse": "Clone MCP",
+      "maintenanceCollapse": "Maintenance"
     },
     "skills": {
       "title": "Skills",
@@ -4137,7 +4185,19 @@
         "FORBIDDEN": "The requester no longer has permission",
         "CONFLICT": "Taken over, or the version changed",
         "INVALID_REQUEST": "Invalid model configuration or response"
-      }
+      },
+      "promoteFeedbackButton": "Promote feedback & failures to Eval Cases",
+      "promoteFeedbackResult": "Promoted {created} new case(s), {skipped} already present.",
+      "modelMigrationTitle": "Cross-Model Migration Regression",
+      "modelMigrationHelp": "Compare the current revision against a target model using selected eval cases.",
+      "targetModel": "Target model",
+      "selectTargetModel": "Choose target model",
+      "baselineVersion": "Baseline version",
+      "runMigrationEval": "Run migration eval",
+      "migrationSummaryLabel": "Model migration",
+      "qualityDelta": "Quality Δ",
+      "costDelta": "Cost Δ",
+      "toolErrorDelta": "Tool error Δ"
     },
     "revisionUpdate": {
       "title": "This conversation uses v{from}; the default configuration is now v{to}.",
@@ -4947,7 +5007,49 @@
       "createOneAboveToConnectAnAgentOrCli": "Create one above to connect an agent or CLI.",
       "untitledToken": "Untitled token",
       "neverUsed": "never used",
-      "created": "created"
+      "created": "created",
+      "hubTitle": "Access & Keys",
+      "hubDescription": "Manage personal tokens, scoped capability tokens, external app keys, and sandbox MCP grants in one place.",
+      "manageAllInHub": "Manage all workspace keys & grants",
+      "tabApiTokens": "API & Scoped Tokens",
+      "tabExternalAppKeys": "External App Keys",
+      "tabSandboxGrants": "Sandbox MCP Grants",
+      "accessPreset": "Access preset",
+      "presetPersonal": "Personal Account",
+      "presetScoped": "Scoped Workspace Capability",
+      "presetPersonalHint": "Full access for your account across your workspaces.",
+      "presetScopedHint": "Restrict access to specific MCP servers, agents, tools, expiry, and rate limits.",
+      "scopeAndQuotas": "Scope & Quotas",
+      "deployments": "MCP servers",
+      "deploymentsAll": "All workspace MCP servers (leave unchecked for all)",
+      "agents": "Agents",
+      "agentsAll": "All workspace agents (leave unchecked for all)",
+      "toolMode": "Tool access",
+      "toolModeAll": "All allowed tools",
+      "toolModeReadonly": "Read-only tools",
+      "toolModeAllowlist": "Specific allowlist",
+      "allowedTools": "Allowed tool names",
+      "allowedToolsPlaceholder": "read_file, list_dir (comma or newline separated)",
+      "expiresInDays": "Expires in (days)",
+      "expiresNever": "Never expires",
+      "rpmLimit": "Rate limit (req/min)",
+      "rpmUnlimited": "Unlimited",
+      "scopeBadgePersonal": "Personal",
+      "scopeBadgeScoped": "Scoped",
+      "expiresAt": "expires {date}",
+      "rpmBadge": "{rpm} RPM",
+      "allDeployments": "All MCPs",
+      "allAgents": "All Agents",
+      "createFailed": "Could not create token.",
+      "revokeFailed": "Could not revoke credential.",
+      "noExternalAppKeys": "No external app keys yet",
+      "noExternalAppKeysDesc": "Create keys inside an External App to call ToolPlane via the OpenAI-compatible API.",
+      "externalAppNoAccess": "You need agent management permission to view external app keys.",
+      "openApp": "Open app",
+      "noSandboxGrants": "No sandbox MCP grants yet",
+      "noSandboxGrantsDesc": "Sandbox MCP grants appear here when created for exportable sandboxes.",
+      "openSandbox": "Open sandbox",
+      "allowedToolsRequired": "Specify at least one allowed tool for allowlist mode."
     },
     "sandboxes": {
       "image": "Image",
@@ -5513,7 +5615,8 @@
         "VM_EGRESS_PROXY_UNAVAILABLE": "The egress proxy is not enabled on this server, so access cannot be restricted.",
         "VM_DESKTOP_UNAVAILABLE": "This computer has no desktop environment yet.",
         "VM_NOT_RUNNING": "The computer is not running. Start it first."
-      }
+      },
+      "mcpManageAllGrants": "Manage all grants in Access & Keys"
     },
     "modelProviderNotice": {
       "title": "Add a model provider first",

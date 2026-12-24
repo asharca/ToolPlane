@@ -1,6 +1,6 @@
 import "server-only";
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type AgentEvolutionRecord, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -8,8 +8,15 @@ import {
   runtimeCanOperate,
   assertRuntimeOwner,
 } from "@/lib/runtime/ownership-state";
-import { requireAgentRevision } from "@/lib/agents/revisions";
+import {
+  AgentRevisionError,
+  requireAgentRevision,
+} from "@/lib/agents/revisions";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
+import {
+  AgentModelOverrideError,
+  resolveAgentModelOverride,
+} from "@/lib/agents/turn-model";
 import {
   isolatedPi,
   cleanupEvolutionContainers,
@@ -27,6 +34,7 @@ import {
   type Scope,
 } from "./service";
 import {
+  candidateModelOverrideSchema,
   casePayload,
   privateSkillSchema,
   reflectionCheckpoint,
@@ -73,45 +81,213 @@ export async function enqueueReflection(scope: Scope) {
     "queued",
   );
 }
+const modelPricingSchema = z.object({
+  input: z.number().finite().nonnegative(),
+  output: z.number().finite().nonnegative(),
+  cacheRead: z.number().finite().nonnegative(),
+  cacheWrite: z.number().finite().nonnegative(),
+});
+
+async function assertModelPricingAvailable(
+  providerId: string,
+  modelId: string,
+) {
+  const priced = await db.providerModel.findFirst({
+    where: {
+      providerId,
+      modelId,
+    },
+    select: { cost: true },
+  });
+  if (!modelPricingSchema.safeParse(priced?.cost).success) {
+    throw new EvolutionError("MODEL_PRICING_UNAVAILABLE");
+  }
+}
+
+export type CandidateModelOverride = z.infer<
+  typeof candidateModelOverrideSchema
+>;
+
+export type EnqueueEvaluationInput = {
+  proposalId?: string | null;
+  baselineRevisionId?: string;
+  candidateModelOverride?: CandidateModelOverride;
+  caseIds: string[];
+  key?: string;
+};
+
 export async function enqueueEvaluation(
   scope: Scope,
   proposalId: string,
   caseIds: string[],
-) {
+): Promise<AgentEvolutionRecord>;
+export async function enqueueEvaluation(
+  scope: Scope,
+  input: EnqueueEvaluationInput,
+): Promise<AgentEvolutionRecord>;
+export async function enqueueEvaluation(
+  scope: Scope,
+  proposalIdOrInput: string | EnqueueEvaluationInput,
+  maybeCaseIds?: string[],
+): Promise<AgentEvolutionRecord> {
+  const input: EnqueueEvaluationInput =
+    typeof proposalIdOrInput === "string"
+      ? { proposalId: proposalIdOrInput, caseIds: maybeCaseIds ?? [] }
+      : proposalIdOrInput;
+
   await assertEvolutionBudget(scope);
-  const proposal = await ownedRecord(scope, "proposal", proposalId),
-    p = payload(proposal);
-  if (proposal.status !== "approved" || !p.candidateRevisionId)
-    throw new EvolutionError("CONFLICT");
-  const cases = [];
-  for (const id of [...new Set(caseIds)]) {
+
+  const proposalId = input.proposalId ?? null;
+  const candidateModelOverride = input.candidateModelOverride
+    ? candidateModelOverrideSchema.parse(input.candidateModelOverride)
+    : undefined;
+
+  if (!proposalId && !candidateModelOverride) {
+    throw new EvolutionError("INVALID_REQUEST");
+  }
+
+  let baselineRevisionId: string;
+  let candidateRevisionId: string;
+
+  if (proposalId) {
+    const proposal = await ownedRecord(scope, "proposal", proposalId);
+    const p = payload(proposal);
+    if (proposal.status !== "approved" || !p.candidateRevisionId) {
+      throw new EvolutionError("CONFLICT");
+    }
+    baselineRevisionId = String(p.baseRevisionId);
+    if (
+      input.baselineRevisionId &&
+      input.baselineRevisionId !== baselineRevisionId
+    ) {
+      throw new EvolutionError("INVALID_REQUEST");
+    }
+    candidateRevisionId = String(p.candidateRevisionId);
+  } else {
+    let baseline: Awaited<ReturnType<typeof requireAgentRevision>>;
+    try {
+      baseline = await requireAgentRevision(
+        db,
+        scope.agentId,
+        input.baselineRevisionId,
+      );
+    } catch (error) {
+      if (error instanceof AgentRevisionError) {
+        throw new EvolutionError(
+          error.code === "AGENT_REVISION_UNRESOLVED" ? "NOT_FOUND" : "CONFLICT",
+        );
+      }
+      throw error;
+    }
+    baselineRevisionId = baseline.id;
+    candidateRevisionId = baseline.id;
+  }
+
+  if (candidateModelOverride) {
+    try {
+      await resolveAgentModelOverride(
+        scope.workspaceId,
+        candidateModelOverride,
+        "pi-sdk",
+      );
+    } catch (error) {
+      if (error instanceof AgentModelOverrideError) {
+        throw new EvolutionError("INVALID_REQUEST");
+      }
+      throw error;
+    }
+    await assertModelPricingAvailable(
+      candidateModelOverride.providerId,
+      candidateModelOverride.model,
+    );
+  }
+
+  const cases: Array<z.infer<typeof casePayload> & { id: string }> = [];
+  for (const id of [...new Set(input.caseIds)]) {
     const row = await ownedRecord(scope, "case", id);
     if (row.status === "archived") throw new EvolutionError("CONFLICT");
-    cases.push({ id: row.id, ...payload(row) });
+    cases.push({ id: row.id, ...casePayload.parse(row.payload) });
   }
   if (!cases.length) throw new EvolutionError("INVALID_REQUEST");
-  return createRecord(
-    db,
-    scope,
-    "evaluation",
-    {
-      proposalId,
-      baselineRevisionId: p.baseRevisionId,
-      candidateRevisionId: p.candidateRevisionId,
-      cases,
-      pareto: null,
-      excludedCapabilities: [
-        "production writable volumes",
-        "environment credentials",
-        "MCP servers",
-        "external sandboxes",
-        "A2A delegation",
-        "native plugin extensions",
-        "network access",
-      ],
-    },
-    "queued",
-  );
+
+  const evaluationPayload = {
+    proposalId,
+    baselineRevisionId,
+    candidateRevisionId,
+    ...(candidateModelOverride ? { candidateModelOverride } : {}),
+    ...(candidateModelOverride ? { migrationSummary: null } : {}),
+    cases,
+    pareto: null,
+    excludedCapabilities: [
+      "production writable volumes",
+      "environment credentials",
+      "MCP servers",
+      "external sandboxes",
+      "A2A delegation",
+      "native plugin extensions",
+      "network access",
+    ],
+  };
+
+  if (candidateModelOverride || input.key) {
+    const casesDigest = createHash("sha256")
+      .update(
+        JSON.stringify(
+          cases
+            .map((c) => [c.id, c.name, c.input, c.expected, c.criterion])
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        ),
+      )
+      .digest("hex")
+      .slice(0, 16);
+    const key =
+      input.key ??
+      `migration:${baselineRevisionId}:${proposalId ?? "none"}:${candidateModelOverride?.providerId ?? "none"}:${candidateModelOverride?.model ?? "none"}:${casesDigest}`;
+
+    const existing = await db.agentEvolutionRecord.findUnique({
+      where: {
+        agentId_kind_key: {
+          agentId: scope.agentId,
+          kind: "evaluation",
+          key,
+        },
+      },
+    });
+    if (existing) {
+      if (existing.status !== "failed") return existing;
+      await db.agentEvolutionRecord.deleteMany({
+        where: {
+          agentId: scope.agentId,
+          workspaceId: scope.workspaceId,
+          kind: "result",
+          payload: { path: ["evaluationId"], equals: existing.id },
+        },
+      });
+      return db.agentEvolutionRecord.update({
+        where: { id: existing.id },
+        data: {
+          status: "queued",
+          failureCode: null,
+          completedAt: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          costMicros: BigInt(0),
+          payload: evaluationPayload as Prisma.InputJsonValue,
+          version: { increment: 1 },
+        },
+      });
+    }
+    return createRecord(
+      db,
+      scope,
+      "evaluation",
+      evaluationPayload,
+      "queued",
+      key,
+    );
+  }
+
+  return createRecord(db, scope, "evaluation", evaluationPayload, "queued");
 }
 async function actorAuthorized(scope: Scope) {
   return Boolean(
@@ -141,6 +317,7 @@ async function runModel(
   prompt: string,
   systemPrompt?: string,
   test?: z.infer<typeof casePayload>,
+  modelOverride?: CandidateModelOverride,
 ) {
   const scope: Scope = {
     agentId: job.agentId,
@@ -148,13 +325,30 @@ async function runModel(
     actorId: job.actorId,
   };
   const revision = await requireAgentRevision(db, scope.agentId, revisionId);
-  if (!revision.config.providerId || !revision.config.model)
+  const effectiveProviderId =
+    modelOverride?.providerId ?? revision.config.providerId;
+  const effectiveModel = modelOverride?.model ?? revision.config.model;
+  if (!effectiveProviderId || !effectiveModel)
     throw new EvolutionError("INVALID_REQUEST");
   const live = await getAgentForRun(scope.agentId, scope.workspaceId);
   if (!live) throw new EvolutionError("FORBIDDEN");
   const authorized = await resolvePinnedAgent(live, revisionId, {
     workspaceId: scope.workspaceId,
   });
+  if (modelOverride) {
+    try {
+      await resolveAgentModelOverride(
+        scope.workspaceId,
+        modelOverride,
+        revision.config.runtimeKind,
+      );
+    } catch (error) {
+      if (error instanceof AgentModelOverrideError) {
+        throw new EvolutionError("INVALID_REQUEST");
+      }
+      throw error;
+    }
+  }
   if (
     test &&
     unsupportedEvaluationTools(
@@ -175,29 +369,17 @@ async function runModel(
       failureCode: "EVALUATION_UNSUPPORTED_CAPABILITY",
     };
   }
-  const priced = await db.providerModel.findFirst({
-    where: {
-      providerId: revision.config.providerId,
-      modelId: revision.config.model,
-    },
-    select: { cost: true },
-  });
-  if (
-    !z
-      .object({
-        input: z.number().finite().nonnegative(),
-        output: z.number().finite().nonnegative(),
-        cacheRead: z.number().finite().nonnegative(),
-        cacheWrite: z.number().finite().nonnegative(),
-      })
-      .safeParse(priced?.cost).success
-  )
-    throw new EvolutionError("MODEL_PRICING_UNAVAILABLE");
+  await assertModelPricingAvailable(effectiveProviderId, effectiveModel);
   return isolatedPi({
     workspaceId: scope.workspaceId,
     identity: { agentId: scope.agentId, actorId: scope.actorId, jobId: job.id },
     config: {
       ...revision.config,
+      providerId: effectiveProviderId,
+      model: effectiveModel,
+      modelProviderIds: [
+        ...new Set([...revision.config.modelProviderIds, effectiveProviderId]),
+      ],
       disabledBuiltinTools: authorized.disabledBuiltinTools,
     },
     prompt,
@@ -212,6 +394,13 @@ async function runModel(
       await resolvePinnedAgent(current, revisionId, {
         workspaceId: scope.workspaceId,
       });
+      if (modelOverride) {
+        await resolveAgentModelOverride(
+          scope.workspaceId,
+          modelOverride,
+          revision.config.runtimeKind,
+        );
+      }
       await assertEvolutionBudget(scope);
       const lease = await db.agentEvolutionRecord.updateMany({
         where: { id: job.id, status: "running", leaseToken: job.leaseToken },
@@ -407,6 +596,9 @@ async function runEvaluation(job: AgentEvolutionRecord) {
   const cases = z
     .array(casePayload.extend({ id: z.string().min(1) }).strict())
     .parse(p.cases);
+  const candidateModelOverride = p.candidateModelOverride
+    ? candidateModelOverrideSchema.parse(p.candidateModelOverride)
+    : undefined;
   for (const test of cases)
     for (const variant of ["baseline", "candidate"] as const) {
       const key = `${job.id}:${test.id}:${variant}`;
@@ -426,12 +618,15 @@ async function runEvaluation(job: AgentEvolutionRecord) {
           variant === "baseline" ? "baselineRevisionId" : "candidateRevisionId"
         ],
       );
+      const variantOverride =
+        variant === "candidate" ? candidateModelOverride : undefined;
       const result = await runModel(
         job,
         revisionId,
         test.input,
         undefined,
         test,
+        variantOverride,
       );
       let quality = result.failed
         ? 0
@@ -441,6 +636,21 @@ async function runEvaluation(job: AgentEvolutionRecord) {
       let failureCode = result.failed
         ? (result.failureCode ?? "PI_EXECUTION_FAILED")
         : null;
+      const recordedCallCount = test.recordedTools.reduce(
+        (sum, tool) => sum + tool.calls.length,
+        0,
+      );
+      const recordedErrorCount = test.recordedTools.reduce(
+        (sum, tool) => sum + tool.calls.filter((call) => call.isError).length,
+        0,
+      );
+      const toolErrorRate =
+        failureCode === "TOOL_REPLAY_MISMATCH" ||
+        failureCode === "EVALUATION_UNSUPPORTED_CAPABILITY"
+          ? 1
+          : recordedCallCount > 0
+            ? recordedErrorCount / recordedCallCount
+            : 0;
       const afterRun = await db.agentEvolutionRecord.findUniqueOrThrow({
         where: { id: job.id },
       });
@@ -488,6 +698,8 @@ async function runEvaluation(job: AgentEvolutionRecord) {
           judgeCostMicros: judgeCost.toString(),
           inputTokens: result.usage.inputTokens,
           outputTokens: result.usage.outputTokens,
+          toolErrorRate,
+          ...(variantOverride ? { modelOverride: variantOverride } : {}),
           failureCode,
           criterion: test.criterion ?? "exact",
           caseSnapshot: test,
@@ -506,22 +718,81 @@ async function runEvaluation(job: AgentEvolutionRecord) {
       payload: { path: ["evaluationId"], equals: job.id },
     },
   });
-  const aggregate = (variant: string) =>
-    rows
-      .filter((row) => payload(row).variant === variant)
-      .reduce(
-        (total, row) => ({
-          quality: total.quality + Number(payload(row).quality),
-          cost: total.cost + Number(payload(row).costMicros),
-        }),
-        { quality: 0, cost: 0 },
-      );
+  const aggregate = (variant: string) => {
+    const matching = rows.filter((row) => payload(row).variant === variant);
+    const totalQuality = matching.reduce(
+      (sum, row) => sum + Number(payload(row).quality),
+      0,
+    );
+    const totalCostMicros = matching.reduce(
+      (sum, row) => sum + BigInt(String(payload(row).costMicros)),
+      BigInt(0),
+    );
+    const totalToolErrorRate = matching.reduce(
+      (sum, row) => sum + Number(payload(row).toolErrorRate ?? 0),
+      0,
+    );
+    return {
+      count: matching.length,
+      quality: totalQuality,
+      avgQuality: matching.length ? totalQuality / matching.length : 0,
+      cost: Number(totalCostMicros),
+      costMicros: totalCostMicros,
+      avgToolErrorRate: matching.length
+        ? totalToolErrorRate / matching.length
+        : 0,
+    };
+  };
+  const baselineAgg = aggregate("baseline");
+  const candidateAgg = aggregate("candidate");
+  const paretoVerdict = pareto(
+    { quality: baselineAgg.quality, cost: baselineAgg.cost },
+    { quality: candidateAgg.quality, cost: candidateAgg.cost },
+  );
+  let migrationSummary: Record<string, unknown> | null | undefined;
+  if (candidateModelOverride) {
+    const baselineRevision = await requireAgentRevision(
+      db,
+      scope.agentId,
+      String(p.baselineRevisionId),
+    );
+    const baselineModel =
+      baselineRevision.config.providerId && baselineRevision.config.model
+        ? {
+            providerId: baselineRevision.config.providerId,
+            model: baselineRevision.config.model,
+          }
+        : null;
+    migrationSummary = {
+      baselineModel,
+      candidateModel: candidateModelOverride,
+      baselineQuality: Number(baselineAgg.avgQuality.toFixed(6)),
+      candidateQuality: Number(candidateAgg.avgQuality.toFixed(6)),
+      qualityDelta: Number(
+        (candidateAgg.avgQuality - baselineAgg.avgQuality).toFixed(6),
+      ),
+      baselineCostMicros: baselineAgg.costMicros.toString(),
+      candidateCostMicros: candidateAgg.costMicros.toString(),
+      costDeltaMicros: (
+        candidateAgg.costMicros - baselineAgg.costMicros
+      ).toString(),
+      baselineToolErrorRate: Number(baselineAgg.avgToolErrorRate.toFixed(6)),
+      candidateToolErrorRate: Number(candidateAgg.avgToolErrorRate.toFixed(6)),
+      toolErrorRateDelta: Number(
+        (candidateAgg.avgToolErrorRate - baselineAgg.avgToolErrorRate).toFixed(
+          6,
+        ),
+      ),
+      pareto: paretoVerdict,
+    };
+  }
   await db.agentEvolutionRecord.updateMany({
     where: { id: job.id, leaseToken: job.leaseToken, status: "running" },
     data: {
       payload: {
         ...p,
-        pareto: pareto(aggregate("baseline"), aggregate("candidate")),
+        pareto: paretoVerdict,
+        ...(migrationSummary !== undefined ? { migrationSummary } : {}),
       } as Prisma.InputJsonValue,
     },
   });

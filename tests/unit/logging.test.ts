@@ -1,7 +1,7 @@
 import { assertDefined } from "../assert-defined";
 // @vitest-environment node
 import { describe, it, expect, vi } from "vitest";
-import { sanitizeLog } from "@/lib/observability/redaction";
+import { redactText, sanitizeLog } from "@/lib/observability/redaction";
 import { getLogContext, withLogContext } from "@/lib/observability/context";
 import { isEntryRootGrant } from "@/lib/observability/views/task-origin";
 import type { LocalA2AGrant, TaskGrant } from "@/lib/a2a/principal";
@@ -163,6 +163,44 @@ describe("structured logging safety", () => {
     expect(Object.hasOwn(result.data as object, "__proto__")).toBe(true);
     expect(Object.getPrototypeOf(result.data)).toBe(Object.prototype);
     expect(JSON.stringify(result.data)).toContain('"constructor":"[REDACTED]"');
+  });
+
+  it("preserves pagination and progress tokens while still redacting secret tokens", () => {
+    const input = {
+      nextPageToken: "cursor_abc_123",
+      pageToken: "page_456",
+      next_page_token: "snake_789",
+      progressToken: "prog_000",
+      token: "real-secret-token",
+      accessToken: "real-access-token",
+      refresh_token: "real-refresh-token",
+      apiKey: "real-api-key",
+      text: '{"nextPageToken":"cursor_json_1","next_page_token":"cursor_json_2","pageToken":"page_json_3","progressToken":"prog_json_4","token":"leak_1","access_token":"leak_2","bearer":"Authorization: Bearer leak_3","known":"known-value"}',
+    };
+    const sanitized = sanitizeLog(input, ["known-value"]).data as Record<
+      string,
+      unknown
+    >;
+    expect(sanitized.nextPageToken).toBe("cursor_abc_123");
+    expect(sanitized.pageToken).toBe("page_456");
+    expect(sanitized.next_page_token).toBe("snake_789");
+    expect(sanitized.progressToken).toBe("prog_000");
+    expect(sanitized.token).toBe("[REDACTED]");
+    expect(sanitized.accessToken).toBe("[REDACTED]");
+    expect(sanitized.refresh_token).toBe("[REDACTED]");
+    expect(sanitized.apiKey).toBe("[REDACTED]");
+    const text = String(sanitized.text);
+    expect(text).toContain('"nextPageToken":"cursor_json_1"');
+    expect(text).toContain('"next_page_token":"cursor_json_2"');
+    expect(text).toContain('"pageToken":"page_json_3"');
+    expect(text).toContain('"progressToken":"prog_json_4"');
+    expect(text).not.toContain("leak_1");
+    expect(text).not.toContain("leak_2");
+    expect(text).not.toContain("leak_3");
+    expect(text).not.toContain("known-value");
+    expect(redactText("nextPageToken=cur_99&token=sec_99")).toBe(
+      'nextPageToken=cur_99&token="[REDACTED]"',
+    );
   });
 
   it("isolates concurrent roots and links child spans without leaking non-context fields", async () => {

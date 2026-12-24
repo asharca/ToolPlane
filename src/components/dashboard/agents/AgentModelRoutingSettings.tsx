@@ -11,6 +11,7 @@ import {
   type ModelSelection,
 } from "@/components/dashboard/models/ModelPicker";
 import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import { DialogField } from "../dialog";
 import { SettingsSection } from "./SettingsSection";
 
@@ -187,7 +188,7 @@ export function AgentModelRoutingSettings({
           </ol>
           {fallbackModels.length < 3
             ? modelPicker(null, t("modelRouting.addFallback"), (selection) => {
-                const item = { id: crypto.randomUUID(), selection };
+                const item = { id: safeRandomUUID(), selection };
                 setFallbackModels((current) =>
                   current.length < 3 ? [...current, item] : current,
                 );

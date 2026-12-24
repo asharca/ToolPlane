@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { getLogContext, withLogContext, type LogContext } from "./context";
 import { sanitizeLog } from "./redaction";
 import { getLogSettings } from "./settings";
+import { enqueueOtlpLogSpan, setOtelDropReporter } from "./otel";
 import type { PayloadPolicy } from "./payload";
 import { version } from "../../../package.json";
 import { z } from "zod";
@@ -67,6 +68,7 @@ const state = globalThis as unknown as {
     failures: number;
     dropped: number;
     stderrDropped: number;
+    otelDropped: number;
     lastSuccess: string | null;
   };
 };
@@ -75,11 +77,16 @@ state.logHealth ??= {
   failures: 0,
   dropped: 0,
   stderrDropped: 0,
+  otelDropped: 0,
   lastSuccess: null,
 };
 // Existing development workers may retain the pre-upgrade global health object.
 state.logHealth.stderrDropped ??= 0;
+state.logHealth.otelDropped ??= 0;
 export const logHealth = state.logHealth;
+setOtelDropReporter(() => {
+  logHealth.otelDropped += 1;
+});
 
 export function errorOutcome(error: unknown): LogOutcome {
   return error instanceof Error && error.name === "TimeoutError"
@@ -454,6 +461,42 @@ async function persistEvent(entry: LogEntry): Promise<void> {
       { maxWait: 500, timeout: 1500 },
     );
     logHealth.lastSuccess = new Date().toISOString();
+    void enqueueOtlpLogSpan({
+      traceId: String(safe.traceId),
+      spanId: String(safe.spanId),
+      parentSpanId:
+        typeof safe.parentSpanId === "string" ? safe.parentSpanId : null,
+      eventName: String(safe.eventName).slice(0, 128),
+      domain: String(safe.domain),
+      outcome: typeof safe.outcome === "string" ? safe.outcome : outcome,
+      workspaceId:
+        typeof safe.workspaceId === "string" ? safe.workspaceId : null,
+      deploymentId:
+        typeof safe.deploymentId === "string" ? safe.deploymentId : null,
+      agentId: typeof safe.agentId === "string" ? safe.agentId : null,
+      errorCode: typeof safe.errorCode === "string" ? safe.errorCode : null,
+      durationMs: typeof safe.durationMs === "number" ? safe.durationMs : null,
+      httpStatus: typeof safe.httpStatus === "number" ? safe.httpStatus : null,
+      rpcMethod: typeof safe.rpcMethod === "string" ? safe.rpcMethod : null,
+      toolName: typeof safe.toolName === "string" ? safe.toolName : null,
+      occurredAt,
+    }).catch(() => undefined);
+    void import("./alerts")
+      .then(({ evaluateAlertsForEvent }) =>
+        evaluateAlertsForEvent({
+          domain: String(safe.domain),
+          eventName: String(safe.eventName).slice(0, 128),
+          outcome: typeof safe.outcome === "string" ? safe.outcome : outcome,
+          workspaceId:
+            typeof safe.workspaceId === "string" ? safe.workspaceId : null,
+          deploymentId:
+            typeof safe.deploymentId === "string" ? safe.deploymentId : null,
+          agentId: typeof safe.agentId === "string" ? safe.agentId : null,
+          errorCode: typeof safe.errorCode === "string" ? safe.errorCode : null,
+          occurredAt,
+        }),
+      )
+      .catch(() => undefined);
   } finally {
     logHealth.pending -= 1;
   }

@@ -29,6 +29,14 @@ import {
   type IntakeEntry,
 } from "@/lib/workspace/mcp-intake";
 import {
+  evaluateToolGovernance,
+  safeCompileGovernancePolicy,
+} from "@/lib/governance/evaluate";
+import {
+  isMcpToolExposedToAi,
+  mcpToolPolicyFromStored,
+} from "@/lib/workspace/mcp-tool-exposure";
+import {
   createIntakeDeployments,
   mcpProcessOptions,
 } from "@/lib/workspace/mcp-intake-creation";
@@ -576,10 +584,50 @@ export const mcpOperations = [
           workspace: workspaceScopeWhere(scope),
           source: { not: "sandbox" },
         },
-        select: { id: true, status: true },
+        select: {
+          id: true,
+          status: true,
+          mcpToolExposure: true,
+          mcpAllowedTools: true,
+          governancePolicy: true,
+        },
       });
       if (!deployment) {
         throw new ControlError("not_found", "MCP deployment not found.", 404);
+      }
+      if (
+        !isMcpToolExposedToAi(
+          mcpToolPolicyFromStored(deployment),
+          input.toolName,
+        )
+      ) {
+        throw new ControlError(
+          "forbidden",
+          `Tool '${input.toolName}' is not exposed by this deployment's allowlist.`,
+          403,
+        );
+      }
+      if (deployment.governancePolicy) {
+        const policy = safeCompileGovernancePolicy({
+          governancePolicy: deployment.governancePolicy,
+        });
+        const gov = evaluateToolGovernance(policy, {
+          target: "tool_call",
+          toolName: input.toolName,
+          deploymentId: deployment.id,
+          argumentsObj: input.arguments,
+          entryKind: "mcp_gateway",
+        });
+        if (gov.action === "block" || gov.action === "ask") {
+          throw new ControlError(
+            gov.action === "block" ? "forbidden" : "approval_required",
+            gov.reason ??
+              (gov.action === "block"
+                ? "Tool call blocked by deployment governance policy."
+                : "Tool call requires approval under deployment governance policy."),
+            403,
+          );
+        }
       }
       const result = await mcpRpc(deployment.id, "tools/call", {
         name: input.toolName,

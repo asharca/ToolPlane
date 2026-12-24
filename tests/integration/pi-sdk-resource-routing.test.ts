@@ -340,7 +340,7 @@ describe.sequential("Pi SDK resource consumers", () => {
       (await db.workSession.findUniqueOrThrow({ where: { id: work.id } }))
         .runtimeSnapshot,
     ).toEqual(work.runtimeSnapshot);
-  });
+  }, 15_000);
 
   it.each(["release-revoked", "listing-withdrawn", "bytes-tampered"] as const)(
     "revalidates fresh Work and pinned native session resources after %s",

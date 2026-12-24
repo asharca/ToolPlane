@@ -5,11 +5,18 @@ import type { Prisma } from "@prisma/client";
 export function toolkitAccessWhere(
   principal: {
     user: { id: string };
-    token: { toolkitId: string | null } | null;
+    credential?: string;
+    token: { toolkitId: string | null; scopeKind?: string | null } | null;
   },
   workspaceSlug: string,
   toolkitSlug: string,
 ): Prisma.ToolkitWhereInput {
+  if (
+    principal.credential === "scoped-token" ||
+    principal.token?.scopeKind === "scoped"
+  ) {
+    return { id: { in: [] } };
+  }
   return {
     ...(principal.token?.toolkitId ? { id: principal.token.toolkitId } : {}),
     slug: toolkitSlug,

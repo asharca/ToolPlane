@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
   access,
   chmod,
@@ -17,6 +18,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { pruneMigrationMetadata } from "./runtime-metadata.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -328,6 +330,282 @@ exec env HOSTNAME="0.0.0.0" node "$APP_ROOT/node_modules/.toolplane-runtime/serv
   }
 }
 
+async function compileDaemonBundle(output) {
+  const daemonRoot = path.join(
+    output,
+    "node_modules",
+    ".toolplane-runtime",
+    "daemon",
+  );
+  const daemonSrcRoot = path.join(daemonRoot, "src");
+  const entryFile = path.join(root, "src", "lib", "runtime", "daemon-entry.ts");
+  await assertPath(entryFile, "runtime daemon TypeScript entrypoint");
+
+  await rm(daemonRoot, { recursive: true, force: true });
+  await mkdir(daemonRoot, { recursive: true });
+
+  const options = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    esModuleInterop: true,
+    resolveJsonModule: true,
+    allowJs: true,
+    skipLibCheck: true,
+    strict: false,
+    rootDir: root,
+    outDir: daemonRoot,
+    baseUrl: root,
+    paths: { "@/*": ["./src/*"] },
+    declaration: false,
+    sourceMap: false,
+    noEmitOnError: false,
+  };
+
+  const host = ts.createCompilerHost(options);
+  const program = ts.createProgram([entryFile], options, host);
+
+  const resolveEsmRelative = (baseSourceDir, specifier) => {
+    const candidate = path.resolve(baseSourceDir, specifier);
+    for (const [ext, outExt] of [
+      ["", ""],
+      [".ts", ".js"],
+      [".tsx", ".js"],
+      [".mts", ".mjs"],
+      [".mjs", ".mjs"],
+      [".js", ".js"],
+      [".cjs", ".cjs"],
+    ]) {
+      const full = candidate + ext;
+      if (ext === "") {
+        if (existsSync(full) && statSync(full).isFile()) {
+          return specifier;
+        }
+        continue;
+      }
+      if (existsSync(full) && statSync(full).isFile()) {
+        return specifier + outExt;
+      }
+    }
+    for (const idx of [
+      ["index.ts", "index.js"],
+      ["index.tsx", "index.js"],
+      ["index.mts", "index.mjs"],
+      ["index.mjs", "index.mjs"],
+      ["index.js", "index.js"],
+    ]) {
+      const full = path.join(candidate, idx[0]);
+      if (existsSync(full) && statSync(full).isFile()) {
+        const clean = specifier.replace(/\/+$/, "");
+        return `${clean}/${idx[1]}`;
+      }
+    }
+    return specifier;
+  };
+
+  const rewriteEsmImports = (outFileName, text) => {
+    const relFromDaemonSrc = path.relative(daemonSrcRoot, outFileName);
+    const sourceFileDir = path.dirname(
+      path.join(root, "src", relFromDaemonSrc),
+    );
+    const outFileDir = path.dirname(outFileName);
+
+    const resolveSpecifier = (specifier) => {
+      if (specifier.startsWith("@/")) {
+        const relToSrc = specifier.slice(2);
+        const targetAbsInSrc = path.join(root, "src", relToSrc);
+        const resolvedInSrc = resolveEsmRelative(
+          path.dirname(targetAbsInSrc),
+          `./${path.basename(targetAbsInSrc)}`,
+        );
+        const finalAbsInOut = path.join(
+          daemonSrcRoot,
+          path.dirname(relToSrc),
+          resolvedInSrc,
+        );
+        let rel = path
+          .relative(outFileDir, finalAbsInOut)
+          .replaceAll("\\", "/");
+        if (!rel.startsWith(".")) rel = `./${rel}`;
+        return rel;
+      }
+      if (specifier.startsWith("./") || specifier.startsWith("../")) {
+        return resolveEsmRelative(sourceFileDir, specifier);
+      }
+      return specifier;
+    };
+
+    const sf = ts.createSourceFile(
+      outFileName,
+      text,
+      ts.ScriptTarget.ESNext,
+      true,
+      ts.ScriptKind.JS,
+    );
+    const replacements = [];
+    let jsonIdx = 0;
+
+    const visit = (node) => {
+      if (
+        ts.isImportDeclaration(node) &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        const rawSpec = node.moduleSpecifier.text;
+        const resolvedSpec = resolveSpecifier(rawSpec);
+        if (resolvedSpec.endsWith(".json")) {
+          const clause = node.importClause;
+          if (
+            clause?.namedBindings &&
+            ts.isNamedImports(clause.namedBindings)
+          ) {
+            const tempId = `__tpJson${jsonIdx++}`;
+            const names = clause.namedBindings.elements
+              .map((el) =>
+                el.propertyName
+                  ? `${el.propertyName.text}: ${el.name.text}`
+                  : el.name.text,
+              )
+              .join(", ");
+            const defaultPart = clause.name
+              ? `const ${clause.name.text} = ${tempId};\n`
+              : "";
+            replacements.push({
+              start: node.getStart(sf),
+              end: node.getEnd(),
+              text: `import ${tempId} from ${JSON.stringify(resolvedSpec)} with { type: "json" };\n${defaultPart}const { ${names} } = ${tempId};`,
+            });
+            return;
+          }
+          if (clause?.name && !node.attributes) {
+            replacements.push({
+              start: node.getStart(sf),
+              end: node.getEnd(),
+              text: `import ${clause.name.text} from ${JSON.stringify(resolvedSpec)} with { type: "json" };`,
+            });
+            return;
+          }
+        }
+        if (resolvedSpec !== rawSpec) {
+          replacements.push({
+            start: node.moduleSpecifier.getStart(sf),
+            end: node.moduleSpecifier.getEnd(),
+            text: JSON.stringify(resolvedSpec),
+          });
+        }
+      } else if (
+        ts.isExportDeclaration(node) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        const rawSpec = node.moduleSpecifier.text;
+        const resolvedSpec = resolveSpecifier(rawSpec);
+        if (resolvedSpec !== rawSpec) {
+          replacements.push({
+            start: node.moduleSpecifier.getStart(sf),
+            end: node.moduleSpecifier.getEnd(),
+            text: JSON.stringify(resolvedSpec),
+          });
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        const arg = node.arguments[0];
+        const rawSpec = arg.text;
+        const resolvedSpec = resolveSpecifier(rawSpec);
+        if (resolvedSpec !== rawSpec) {
+          replacements.push({
+            start: arg.getStart(sf),
+            end: arg.getEnd(),
+            text: JSON.stringify(resolvedSpec),
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+
+    if (replacements.length === 0) return text;
+    replacements.sort((a, b) => b.start - a.start);
+    let out = text;
+    for (const r of replacements) {
+      out = out.slice(0, r.start) + r.text + out.slice(r.end);
+    }
+    return out;
+  };
+
+  const pendingWrites = [];
+  const emitResult = program.emit(undefined, (fileName, text) => {
+    const resolved = path.resolve(fileName);
+    if (!resolved.startsWith(`${daemonSrcRoot}${path.sep}`)) return;
+    if (!resolved.endsWith(".js")) return;
+    const rewritten = rewriteEsmImports(resolved, text);
+    pendingWrites.push(
+      mkdir(path.dirname(resolved), { recursive: true }).then(() =>
+        writeFile(resolved, rewritten, "utf8"),
+      ),
+    );
+  });
+
+  await Promise.all(pendingWrites);
+
+  const serverOnlyDir = path.join(daemonRoot, "node_modules", "server-only");
+  await mkdir(serverOnlyDir, { recursive: true });
+  await writeFile(
+    path.join(serverOnlyDir, "package.json"),
+    JSON.stringify({
+      name: "server-only",
+      version: "0.0.1",
+      type: "module",
+      main: "index.js",
+      exports: { ".": "./index.js" },
+    }),
+    "utf8",
+  );
+  await writeFile(path.join(serverOnlyDir, "index.js"), "export {};\n", "utf8");
+
+  const rootPkg = JSON.parse(
+    readFileSync(path.join(root, "package.json"), "utf8"),
+  );
+  await writeFile(
+    path.join(daemonRoot, "package.json"),
+    JSON.stringify({
+      name: rootPkg.name,
+      version: rootPkg.version,
+      private: true,
+      type: "module",
+    }),
+    "utf8",
+  );
+  await symlink(
+    path.join("..", "..", "..", "scripts"),
+    path.join(daemonRoot, "scripts"),
+    "dir",
+  );
+  await symlink(
+    path.join("..", "..", "..", "packages"),
+    path.join(daemonRoot, "packages"),
+    "dir",
+  );
+
+  const fatalDiagnostics = emitResult.diagnostics.filter(
+    (d) =>
+      d.category === ts.DiagnosticCategory.Error &&
+      d.file &&
+      path.resolve(d.file.fileName).startsWith(path.join(root, "src")),
+  );
+  if (fatalDiagnostics.length > 0) {
+    const preview = ts.formatDiagnostics(fatalDiagnostics.slice(0, 5), {
+      getCurrentDirectory: () => root,
+      getCanonicalFileName: (f) => f,
+      getNewLine: () => "\n",
+    });
+    console.warn(`[assemble-runtime] daemon tsc diagnostics:\n${preview}`);
+  }
+}
+
 await assertPath(
   standaloneRoot,
   "Next standalone output; run `pnpm build` first",
@@ -414,6 +692,7 @@ for (const entry of ["packages", "messages"]) {
   );
 }
 await writeLegacyEntrypointShims(outputRoot);
+await compileDaemonBundle(outputRoot);
 // The client entry imports this subset. Copying every SDK dependency would also
 // ship its unused Express/Hono server stack and consume the release size budget.
 await copyRuntimePackage(
@@ -528,6 +807,11 @@ for (const [entry, description] of [
     "embedded standalone launcher",
   ],
   [
+    "node_modules/.toolplane-runtime/daemon/src/lib/runtime/daemon-entry.js",
+    "compiled runtime daemon entrypoint",
+  ],
+  ["scripts/start-runtime-daemon.mjs", "runtime daemon startup script"],
+  [
     "node_modules/.toolplane-runtime/migrator/node_modules/.bin/prisma",
     "Prisma migration CLI",
   ],
@@ -548,6 +832,9 @@ for (const [entry, description] of [
     "embedded Chinese messages",
   ],
   ["scripts/mcp-server.mjs", "built-in MCP runtime"],
+  ["scripts/mcp-common-watchdog.mjs", "MCP dual-clock watchdog"],
+  ["scripts/mcp-stdio-bridge.mjs", "stdio MCP runtime"],
+  ["scripts/mcp-session-http.mjs", "MCP session HTTP transport"],
   ["scripts/mcp-http-bridge.mjs", "remote MCP runtime"],
   ["scripts/document-text.mjs", "attached document reader"],
   ["scripts/sandbox-mcp-server.mjs", "sandbox MCP runtime"],

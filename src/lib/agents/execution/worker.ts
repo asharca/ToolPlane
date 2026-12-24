@@ -13,11 +13,12 @@ import { Prisma, type A2ATask } from "@prisma/client";
 import { localTargetReason } from "@/lib/a2a/local-policy";
 import { db } from "@/lib/db";
 import {
-  assertRuntimeOwner,
+  assertLocalRuntimeDaemon,
   runtimeAbortSignal,
   runtimeCanOperate,
   trackRuntimeOperation,
 } from "@/lib/runtime/ownership-state";
+import { isWebOnlyRole } from "@/lib/runtime/role";
 import { beginWorkspaceOperation } from "@/lib/workspace/operation-gate";
 import { withLogContext } from "@/lib/observability/context";
 import { recordA2AEvent, taskStateName } from "@/lib/observability/a2a-log";
@@ -878,11 +879,11 @@ async function admitReadyTasks() {
 }
 
 export async function tickAgentWorker() {
-  if (state.stopped || !runtimeCanOperate()) return;
+  if (isWebOnlyRole() || state.stopped || !runtimeCanOperate()) return;
   await Promise.all([maintainAgentTasks(), admitReadyTasks()]);
 }
 export async function startAgentWorker() {
-  assertRuntimeOwner();
+  assertLocalRuntimeDaemon();
   if (state.timer) return;
   // External processes have already been reconciled under the runtime owner.
   // Dirty-owner acknowledgement remains mandatory before reaching this point.
@@ -955,6 +956,17 @@ export function stopAgentWorker() {
     );
 }
 export function wakeAgentWorker() {
+  if (isWebOnlyRole()) {
+    void import("@/lib/runtime/daemon-client")
+      .then(({ daemonRpc }) => daemonRpc.a2aKick())
+      .catch((error) =>
+        logSystemEvent("scheduler.agents.wake_rpc_failed", {
+          domain: "runtime",
+          error,
+        }),
+      );
+    return;
+  }
   void tickAgentWorker().catch((error) =>
     logSystemEvent("scheduler.agents.wake_failed", { error }),
   );

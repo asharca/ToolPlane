@@ -1,6 +1,7 @@
 "use client";
 
 import { apiRequest } from "@/lib/client/api";
+import { safeRandomUUID } from "@/lib/client/uuid";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { AgentPiPackageOption } from "../agents/AgentSettingsForm";
@@ -39,7 +40,7 @@ export function usePluginAgentFlow({
     select.current = onSelect;
   });
   useEffect(() => {
-    setNonce(crypto.randomUUID());
+    setNonce(safeRandomUUID());
   }, []);
   // Refreshes the Agent's installed-plugin options, then selects one into the local draft.
   const receive = useCallback(

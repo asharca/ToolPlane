@@ -1,0 +1,30 @@
+{
+  "name": "@toolplane-official/docs-researcher",
+  "version": "1.0.0",
+  "displayName": "Docs Researcher",
+  "description": "Primary-source technical documentation search, citation verification, and structured synthesis.",
+  "keywords": [
+    "docs",
+    "research",
+    "citations",
+    "official"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/docs-researcher"
+    ]
+  },
+  "toolplane": {
+    "schemaVersion": 1,
+    "mcp": [
+      {
+        "key": "docs",
+        "name": "Documentation Search MCP",
+        "tools": [
+          "search_docs",
+          "fetch_doc_page"
+        ]
+      }
+    ]
+  }
+}

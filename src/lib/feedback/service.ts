@@ -76,7 +76,7 @@ type FeedbackDetailRow = Prisma.FeedbackGetPayload<{
   };
 }>;
 
-function parseFeedbackAttachments(raw: unknown): {
+export function parseFeedbackAttachments(raw: unknown): {
   conversationSnippet: ConversationSnippetItem[] | null;
   screenshotDataUrl: string | null;
   diagnosticLogs: FeedbackDiagnosticLogItem[] | null;
@@ -218,7 +218,7 @@ export function computeSystemFailureFingerprint(params: {
     .digest("hex");
 }
 
-function extractMessageText(parts: unknown): string {
+export function extractMessageText(parts: unknown): string {
   if (typeof parts === "string") return parts.trim();
   if (!Array.isArray(parts)) {
     if (

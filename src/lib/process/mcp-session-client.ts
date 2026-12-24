@@ -29,6 +29,16 @@ export async function callWithCallbacks(
   byteLimit: number,
   tooLarge: () => Error,
   upstreamHeaders?: Readonly<Record<string, string>>,
+  progressOptions?: {
+    resetTimeoutOnProgress?: boolean;
+    maxTotalTimeout?: number;
+    onProgress?: (progress: {
+      progressToken?: string | number;
+      progress?: number;
+      total?: number;
+      message?: string;
+    }) => void;
+  },
 ) {
   const cap = new AbortController();
   const active = AbortSignal.any([signal, cap.signal]);
@@ -142,9 +152,31 @@ export async function callWithCallbacks(
       method === "tools/call" ||
       method === "resources/read" ||
       method === "prompts/get";
+    const trackProgress = Boolean(
+      progressOptions?.onProgress || progressOptions?.resetTimeoutOnProgress,
+    );
     const result = await client.request({ method, params }, ResultSchema, {
       signal: active,
       timeout,
+      ...(trackProgress
+        ? {
+            resetTimeoutOnProgress: true,
+            ...(progressOptions?.maxTotalTimeout
+              ? { maxTotalTimeout: progressOptions.maxTotalTimeout }
+              : {}),
+            onprogress: (progress) => {
+              progressOptions?.onProgress?.({
+                progress: progress.progress,
+                ...(progress.total !== undefined
+                  ? { total: progress.total }
+                  : {}),
+                ...(typeof progress.message === "string"
+                  ? { message: progress.message }
+                  : {}),
+              });
+            },
+          }
+        : {}),
     });
     return { result, bytes };
   } catch (error) {

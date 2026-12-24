@@ -16,12 +16,14 @@ import { assertLocalRuntimeToken } from "@/lib/a2a/local-runtime";
 import { isLocalGrant, type TaskGrant } from "@/lib/a2a/principal";
 import type { AgentRuntimeTokenPayload } from "@/lib/agents/runtime-access";
 import { requireAgentRevision } from "@/lib/agents/revisions";
-import {
-  isFeedbackToolName,
-  toolApprovalDecision,
-} from "@/lib/agents/tool-approval-policy";
 import { sanitizeLog } from "@/lib/observability/redaction";
 import { getLogContext } from "@/lib/observability/context";
+import { recordEvent } from "@/lib/observability/events";
+import {
+  evaluateToolGovernance,
+  safeCompileGovernancePolicy,
+} from "@/lib/governance/evaluate";
+import { dispatchExternalAppApprovalIfConfigured } from "@/lib/external-apps/approval-webhook-contract";
 import { admitChannelSender } from "@/lib/agents/channel-sender-access";
 import type { NormalizedMessagingSource } from "@/lib/agents/messaging";
 import { notifyTaskOutput } from "./live-output";
@@ -33,6 +35,7 @@ export const RuntimeToolApprovalInput = z
     action: z.enum(["request", "poll", "consume"]),
     toolCallId: identifier,
     toolName: identifier,
+    deploymentId: identifier.optional(),
     arguments: z.record(z.string(), z.unknown()),
   })
   .strict();
@@ -183,6 +186,24 @@ export async function runtimeToolApproval(
       },
     });
     let created = false;
+    let externalAppIdForWebhook: string | undefined;
+    let reminderMessage: string | undefined;
+    let blockReason: string | undefined;
+    let matchedRule:
+      | {
+          ruleId: string;
+          ruleName: string;
+          action: "remind" | "block";
+          message?: string;
+        }
+      | undefined;
+    let matchedRemindRules:
+      | Array<{
+          ruleId: string;
+          ruleName: string;
+          message?: string;
+        }>
+      | undefined;
     if (
       approval &&
       (approval.argumentHash !== argumentHash ||
@@ -208,19 +229,89 @@ export async function runtimeToolApproval(
         grant.agentId,
         grant.agentRevisionId,
       );
-      const policy = unattended
-        ? isFeedbackToolName(input.toolName)
-          ? "deny"
-          : "allow"
-        : toolApprovalDecision(
-            revision.config.runtimeKind === "pi-sdk"
-              ? revision.config.toolApproval
-              : undefined,
-            input.toolName,
-          );
-      // Nobody can answer a prompt in an external app's conversation.
-      const decision =
-        policy === "ask" && grant.entryPolicy?.externalAppId ? "deny" : policy;
+      const verifiedDeploymentId =
+        input.deploymentId &&
+        (token.deploymentIds.includes(input.deploymentId) ||
+          token.externalSandboxIds?.includes(input.deploymentId))
+          ? input.deploymentId
+          : undefined;
+      const mcpToolMatch = /^mcp__s\d+_t\d+__(.+)$/.exec(input.toolName);
+      const originalToolName = mcpToolMatch?.[1];
+      const compiledPolicy = safeCompileGovernancePolicy({
+        streamRules:
+          revision.config.runtimeKind === "pi-sdk"
+            ? revision.config.streamRules
+            : undefined,
+        toolApproval:
+          revision.config.runtimeKind === "pi-sdk"
+            ? revision.config.toolApproval
+            : undefined,
+        governanceRules:
+          revision.config.runtimeKind === "pi-sdk"
+            ? revision.config.governanceRules
+            : undefined,
+      });
+      const evaluation = evaluateToolGovernance(compiledPolicy, {
+        target: "tool_call",
+        toolName: input.toolName,
+        originalToolName,
+        deploymentId: verifiedDeploymentId,
+        argumentsObj: input.arguments,
+        entryKind,
+      });
+      let decision: "allow" | "ask" | "deny";
+      if (evaluation.action === "block") {
+        decision = "deny";
+        blockReason = evaluation.reason;
+        const hit = evaluation.matchedRules.find((m) => m.action === "block");
+        if (hit) {
+          matchedRule = {
+            ruleId: hit.ruleId,
+            ruleName: hit.ruleName,
+            action: "block",
+            ...(hit.message ? { message: hit.message } : {}),
+          };
+        }
+      } else if (evaluation.action === "remind") {
+        decision = "allow";
+        reminderMessage = evaluation.reminderMessage;
+        const remindHits = evaluation.matchedRules.filter(
+          (m) => m.action === "remind",
+        );
+        if (remindHits.length > 0) {
+          const hit = remindHits[0];
+          matchedRule = {
+            ruleId: hit.ruleId,
+            ruleName: hit.ruleName,
+            action: "remind",
+            ...(hit.message ? { message: hit.message } : {}),
+          };
+          matchedRemindRules = remindHits.map((m) => ({
+            ruleId: m.ruleId,
+            ruleName: m.ruleName,
+            ...(m.message ? { message: m.message } : {}),
+          }));
+        }
+      } else if (evaluation.action === "ask") {
+        if (unattended) {
+          decision = "deny";
+        } else if (grant.entryPolicy?.externalAppId) {
+          const externalApp = await tx.externalApp.findUnique({
+            where: { id: grant.entryPolicy.externalAppId },
+            select: { approvalWebhookUrl: true },
+          });
+          if (externalApp?.approvalWebhookUrl) {
+            decision = "ask";
+            externalAppIdForWebhook = grant.entryPolicy.externalAppId;
+          } else {
+            decision = "deny";
+          }
+        } else {
+          decision = "ask";
+        }
+      } else {
+        decision = "allow";
+      }
       if (
         decision === "ask" &&
         (await tx.agentToolApproval.count({
@@ -276,11 +367,15 @@ export async function runtimeToolApproval(
           tx,
           approval,
           decision === "allow" ? "success" : "denied",
-          unattended
-            ? decision === "allow"
-              ? "unattended_allow"
-              : "unattended_deny"
-            : `policy_${decision}`,
+          evaluation.action === "block"
+            ? "policy_block"
+            : evaluation.action === "remind"
+              ? "policy_remind"
+              : unattended
+                ? decision === "allow"
+                  ? "unattended_allow"
+                  : "unattended_deny"
+                : `policy_${decision}`,
         );
     }
     if (approval.expiresAt <= new Date() && !approval.consumedAt) {
@@ -303,12 +398,14 @@ export async function runtimeToolApproval(
             status: allowed ? "consumed" : "denied",
           },
         });
-        await audit(
-          tx,
-          approval,
-          allowed ? "success" : "denied",
-          allowed ? "consumed" : "denied",
-        );
+        if (allowed || approval.status !== "denied") {
+          await audit(
+            tx,
+            approval,
+            allowed ? "success" : "denied",
+            allowed ? "consumed" : "denied",
+          );
+        }
       }
       return { allowed, status: allowed ? "consumed" : "denied" };
     }
@@ -316,7 +413,25 @@ export async function runtimeToolApproval(
       allowed: false,
       status: approval.consumedAt ? "denied" : approval.status,
       expiresAt: approval.expiresAt.toISOString(),
-      ...(created ? { created: approval } : {}),
+      ...(reminderMessage ? { reminderMessage } : {}),
+      ...(blockReason ? { blockReason } : {}),
+      ...(matchedRule ? { matchedRule } : {}),
+      ...(matchedRemindRules?.length ? { matchedRemindRules } : {}),
+      ...(created
+        ? {
+            created: approval,
+            ...(externalAppIdForWebhook
+              ? {
+                  webhookTarget: {
+                    appId: externalAppIdForWebhook,
+                    workspaceId: grant.workspaceId,
+                    agentId: grant.agentId,
+                    conversationId: token.conversationId ?? null,
+                  },
+                }
+              : {}),
+          }
+        : {}),
     };
   });
   if ("created" in result && result.created) {
@@ -324,11 +439,46 @@ export async function runtimeToolApproval(
     if (
       result.created.entryKind === "channel" &&
       result.created.status === "pending"
-    )
+    ) {
       await deliverChannelApproval(result.created);
+    } else if (
+      "webhookTarget" in result &&
+      result.webhookTarget &&
+      result.created.status === "pending"
+    ) {
+      try {
+        await dispatchExternalAppApprovalIfConfigured({
+          appId: result.webhookTarget.appId,
+          workspaceId: result.webhookTarget.workspaceId,
+          agentId: result.webhookTarget.agentId,
+          approvalId: result.created.id,
+          taskId,
+          conversationId: result.webhookTarget.conversationId,
+          toolName: input.toolName,
+          argumentSummary: result.created.argumentSummary,
+          shortCode: result.created.shortCode,
+          expiresAt: result.created.expiresAt,
+        });
+      } catch (error) {
+        void recordEvent({
+          domain: "agent",
+          eventName: "agent.tool_approval.webhook_failed",
+          level: "warn",
+          workspaceId: result.webhookTarget.workspaceId,
+          agentId: result.webhookTarget.agentId,
+          taskId,
+          error,
+        }).catch(() => {});
+      }
+    }
   }
-  const { created: _created, ...response } = result as typeof result & {
+  const {
+    created: _created,
+    webhookTarget: _webhookTarget,
+    ...response
+  } = result as typeof result & {
     created?: AgentToolApproval;
+    webhookTarget?: unknown;
   };
   return response;
 }
@@ -371,6 +521,7 @@ export async function decideToolApproval(input: {
   agentId: string;
   conversationId?: string;
   actorId: string;
+  allowExternalApp?: boolean;
 }) {
   return db.$transaction(async (tx) => {
     const initial = await tx.agentToolApproval.findFirst({
@@ -388,6 +539,13 @@ export async function decideToolApproval(input: {
     const current = await tx.agentToolApproval.findUniqueOrThrow({
       where: { id: initial.id },
     });
+    if (current.conversationId && !input.allowExternalApp) {
+      const external = await tx.externalAppConversation.findUnique({
+        where: { conversationId: current.conversationId },
+        select: { id: true },
+      });
+      if (external) throw new TaskNotFoundError();
+    }
     if (
       current.entryKind === "channel" ||
       current.status !== "pending" ||

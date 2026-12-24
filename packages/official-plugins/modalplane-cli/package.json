@@ -1,0 +1,58 @@
+{
+  "name": "@toolplane-official/modalplane-cli",
+  "version": "1.0.0",
+  "displayName": "ModalPlane CLI",
+  "description": "Document parsing, OCR, spreadsheet, and presentation extraction via the official ModalPlane service preset.",
+  "keywords": [
+    "modalplane",
+    "documents",
+    "ocr",
+    "excel",
+    "official"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/modalplane-cli"
+    ]
+  },
+  "toolplane": {
+    "schemaVersion": 1,
+    "mcp": [
+      {
+        "key": "modalplane",
+        "name": "ModalPlane Document MCP",
+        "tools": [
+          "parse_document",
+          "extract_tables",
+          "ocr_image"
+        ]
+      }
+    ],
+    "env": [
+      {
+        "name": "MODALPLANE_URL",
+        "required": true,
+        "secret": false,
+        "kind": "url",
+        "description": "ModalPlane document parsing server base URL."
+      },
+      {
+        "name": "MODALPLANE_API_KEY",
+        "required": true,
+        "secret": true,
+        "kind": "string",
+        "description": "ModalPlane server API key managed via platform preset or workspace env."
+      }
+    ],
+    "httpProxies": [
+      {
+        "key": "modalplane",
+        "baseUrlEnv": "MODALPLANE_URL",
+        "auth": {
+          "type": "bearer",
+          "secretEnv": "MODALPLANE_API_KEY"
+        }
+      }
+    ]
+  }
+}
