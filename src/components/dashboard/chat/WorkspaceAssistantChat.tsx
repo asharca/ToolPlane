@@ -467,7 +467,7 @@ export function WorkspaceAssistantChat({
   const [branchRefreshPending, startBranchRefresh] = useTransition();
   const [listOptionsOpen, setListOptionsOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<"sidebar" | "chat">(
-    activeThread ? "chat" : "sidebar",
+    activeThread || !assistants.length ? "chat" : "sidebar",
   );
   const [editing, setEditing] = useState<ChatAssistantItem | null | "new">(
     startCreating ? "new" : startEditing ? activeAssistant : null,
