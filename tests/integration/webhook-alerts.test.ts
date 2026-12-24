@@ -2,11 +2,16 @@
 import { createHmac, randomUUID } from "node:crypto";
 import http from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GET as alertsGet } from "@/app/api/v1/workspaces/[slug]/alerts/route";
+import { createApiToken } from "@/lib/auth/tokens";
 import { db } from "@/lib/db";
 import {
   createAlertRule,
   evaluateAlertsForEvent,
+  getAlertRule,
   isPublicHttpsOrOptInUrl,
+  listAlertRules,
+  redactAlertWebhookUrl,
   signAlertPayload,
   sweepPeriodicAlerts,
   testFireAlertRule,
@@ -325,5 +330,61 @@ describe("Webhook alerting & SSRF/HMAC invariants", () => {
       },
     });
     expect(deliveries.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("redacts webhookUrl path and query secrets in API responses while delivering to the full URL", async () => {
+    const secretPath = "secret-hook-path-xyz";
+    const secretQuery = "supersecret-token-value";
+    const fullUrl = `${webhookUrl}/${secretPath}?token=${secretQuery}`;
+    const workspace = await db.workspace.findUniqueOrThrow({
+      where: { id: workspaceId },
+      select: { slug: true },
+    });
+    const personal = await createApiToken(userId, "alerts-redact-check");
+
+    const created = await createAlertRule(workspaceId, userId, {
+      name: "Redacted Webhook Rule",
+      kind: "budget_exceeded",
+      enabled: true,
+      webhookUrl: fullUrl,
+      threshold: 1,
+      windowSeconds: 300,
+      cooldownSeconds: 300,
+    });
+    expect(created.webhookUrl).toBe(redactAlertWebhookUrl(fullUrl));
+    expect(created.webhookUrl).not.toContain(secretPath);
+    expect(created.webhookUrl).not.toContain(secretQuery);
+
+    const fetched = await getAlertRule(workspaceId, created.id);
+    expect(fetched?.webhookUrl).not.toContain(secretPath);
+    expect(fetched?.webhookUrl).not.toContain(secretQuery);
+
+    const listed = await listAlertRules(workspaceId);
+    expect(listed.find((r) => r.id === created.id)?.webhookUrl).not.toContain(
+      secretPath,
+    );
+
+    const apiRes = await alertsGet(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspace.slug}/alerts`,
+        {
+          headers: { authorization: `Bearer ${personal.token}` },
+        },
+      ),
+      { params: Promise.resolve({ slug: workspace.slug }) },
+    );
+    expect(apiRes.status).toBe(200);
+    const apiBodyText = await apiRes.text();
+    expect(apiBodyText).not.toContain(secretPath);
+    expect(apiBodyText).not.toContain(secretQuery);
+
+    // Delivery still uses the unredacted DB URL.
+    receivedWebhooks.length = 0;
+    const delivery = await testFireAlertRule(workspaceId, created.id, userId, {
+      allowLocalhost: true,
+    });
+    expect(delivery?.status).toBe("sent");
+    expect(delivery?.httpStatus).toBe(200);
+    expect(receivedWebhooks).toHaveLength(1);
   });
 });

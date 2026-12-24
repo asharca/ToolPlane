@@ -7,6 +7,7 @@ import { Button } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
 import { FormSelect } from "@/components/ui/FormSelect";
 import {
+  StoredStreamRulesSchema,
   StreamRulesSchema,
   streamRuleValidationCode,
   type StreamRule,
@@ -63,7 +64,9 @@ export function useStreamRulesDraft(
         setLoadError(result.message ?? "loadFailed");
         return;
       }
-      const parsed = StreamRulesSchema.safeParse(result.data?.streamRules);
+      const parsed = StoredStreamRulesSchema.safeParse(
+        result.data?.streamRules,
+      );
       if (!parsed.success) {
         setLoadError("loadFailed");
         return;

@@ -1,3 +1,4 @@
+import { isLegacySafeStreamPattern } from "@/lib/agents/stream-rules";
 import {
   compileGovernancePolicy,
   GOVERNANCE_ACTION_PRECEDENCE,
@@ -120,8 +121,12 @@ export function extractGovernanceArgPath(
 export function safeGovernanceRegexMatch(
   pattern: string,
   text: string,
+  options?: { allowLegacyStreamPattern?: boolean },
 ): string | null {
-  if (!isSafeGovernancePattern(pattern)) return null;
+  const safe = options?.allowLegacyStreamPattern
+    ? isLegacySafeStreamPattern(pattern)
+    : isSafeGovernancePattern(pattern);
+  if (!safe) return null;
   try {
     const regex = new RegExp(pattern);
     const match = regex.exec(text);
@@ -213,11 +218,17 @@ export function evaluateToolGovernance(
   for (const rule of policy.rules) {
     if (rule.target !== target) continue;
 
+    const regexOptions =
+      rule.source === "stream_rule"
+        ? { allowLegacyStreamPattern: true }
+        : undefined;
+
     if (target === "assistant_text") {
       if (!rule.pattern) continue;
       const matchedText = safeGovernanceRegexMatch(
         rule.pattern,
         input.text ?? "",
+        regexOptions,
       );
       if (matchedText === null) continue;
       matchedRules.push({
@@ -257,19 +268,31 @@ export function evaluateToolGovernance(
         );
         if (!extracted.found || extracted.text === null) continue;
         if (rule.pattern !== undefined) {
-          const hit = safeGovernanceRegexMatch(rule.pattern, extracted.text);
+          const hit = safeGovernanceRegexMatch(
+            rule.pattern,
+            extracted.text,
+            regexOptions,
+          );
           if (hit === null) continue;
           matchedText = hit;
         }
       } else if (rule.pattern !== undefined && input.text !== undefined) {
-        const hit = safeGovernanceRegexMatch(rule.pattern, input.text);
+        const hit = safeGovernanceRegexMatch(
+          rule.pattern,
+          input.text,
+          regexOptions,
+        );
         if (hit === null) continue;
         matchedText = hit;
       } else {
         continue;
       }
     } else if (rule.pattern !== undefined) {
-      const hit = safeGovernanceRegexMatch(rule.pattern, serializedArgs);
+      const hit = safeGovernanceRegexMatch(
+        rule.pattern,
+        serializedArgs,
+        regexOptions,
+      );
       if (hit === null) continue;
       matchedText = hit;
     }

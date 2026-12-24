@@ -38,6 +38,19 @@ export const maxDuration = 300;
 
 type Context = { params: Promise<{ slug: string }> };
 
+const SCOPED_TOKEN_ALLOWED_ACTIONS = new Set([
+  "workspace.get",
+  "agents.list",
+  "agents.get",
+  "agents.chat.send",
+  "mcp.list",
+  "mcp.get",
+  "mcp.inspect_tools",
+  "mcp.call_tool",
+  "logs.agent_runs",
+  "logs.mcp_calls",
+]);
+
 const ExecuteBodySchema = z
   .object({
     action: z.string().trim().min(1).max(120),
@@ -116,7 +129,22 @@ export const GET = withRequestLogging(
       }
       domain = rawDomain as ControlDomain;
     }
-    const actions = listControlCatalog({ domain, callerKind: "user" });
+    const rawActions = listControlCatalog({ domain, callerKind: "user" });
+    const actions = scopedToken
+      ? rawActions.filter((action) => {
+          if (!SCOPED_TOKEN_ALLOWED_ACTIONS.has(action.name)) return false;
+          if (scopedToken.toolMode === "readonly" && !action.readOnly) {
+            return false;
+          }
+          if (
+            scopedToken.toolMode === "allowlist" &&
+            action.name === "agents.chat.send"
+          ) {
+            return false;
+          }
+          return true;
+        })
+      : rawActions;
     return controlJsonResponse({
       workspaceSlug: caller.workspaceSlug,
       domains: CONTROL_DOMAINS,
@@ -220,6 +248,13 @@ export const POST = withRequestLogging(
           }
         };
 
+        if (!SCOPED_TOKEN_ALLOWED_ACTIONS.has(parsed.data.action)) {
+          return denyScope(
+            "TOKEN_ACTION_FORBIDDEN",
+            "Scoped tokens cannot execute administrative or unpermitted control actions.",
+          );
+        }
+
         const directDenied = await checkScopedTarget({
           agentId: targetAgentId,
           deploymentId: targetDeploymentId,
@@ -239,6 +274,41 @@ export const POST = withRequestLogging(
           return denyScope(
             "TOKEN_READONLY_FORBIDDEN",
             "Readonly scoped token cannot execute mutating operations.",
+          );
+        }
+
+        if (
+          parsed.data.action === "agents.chat.send" &&
+          scopedToken.toolMode !== "all"
+        ) {
+          return denyScope(
+            "TOKEN_TOOL_FORBIDDEN",
+            "Tool-restricted scoped tokens cannot execute agents.chat.send.",
+          );
+        }
+
+        if (
+          (parsed.data.action === "agents.get" ||
+            parsed.data.action === "agents.chat.send") &&
+          scopedToken.agentIds.length > 0 &&
+          !targetAgentId
+        ) {
+          return denyScope(
+            "TOKEN_AGENT_FORBIDDEN",
+            "agentId is required for agent-scoped tokens.",
+          );
+        }
+
+        if (
+          (parsed.data.action === "mcp.get" ||
+            parsed.data.action === "mcp.inspect_tools" ||
+            parsed.data.action === "mcp.call_tool") &&
+          scopedToken.deploymentIds.length > 0 &&
+          !targetDeploymentId
+        ) {
+          return denyScope(
+            "TOKEN_DEPLOYMENT_FORBIDDEN",
+            "deploymentId is required for deployment-scoped tokens.",
           );
         }
 
@@ -503,6 +573,40 @@ export const POST = withRequestLogging(
         !Array.isArray(result)
       ) {
         const record = result as Record<string, unknown>;
+        if (
+          parsed.data.action === "mcp.inspect_tools" &&
+          scopedToken.toolMode !== "all" &&
+          Array.isArray(record.tools)
+        ) {
+          const tools = record.tools.filter(
+            (
+              item,
+            ): item is {
+              name: string;
+              annotations?: {
+                readOnlyHint?: boolean;
+                destructiveHint?: boolean;
+              };
+            } =>
+              Boolean(item) &&
+              typeof item === "object" &&
+              typeof (item as { name?: unknown }).name === "string",
+          );
+          const clipped = intersectScopedToolPolicy(
+            { mode: "all", allowedTools: [] },
+            scopedToken,
+            tools,
+          );
+          const filtered =
+            clipped.mode === "allowlist"
+              ? tools.filter((tool) => clipped.allowedTools.includes(tool.name))
+              : tools;
+          return controlJsonResponse({
+            ok: true,
+            action: parsed.data.action,
+            result: { ...record, tools: filtered },
+          });
+        }
         if (scopedToken.agentIds.length > 0 && Array.isArray(record.agents)) {
           const filtered = record.agents.filter(
             (item) =>

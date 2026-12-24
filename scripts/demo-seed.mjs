@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { execFile } from "node:child_process";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { hashPassword } from "@/lib/auth/password";
 import { PI_SDK_VERSION } from "@/lib/agents/pi-version";
@@ -38,7 +40,42 @@ async function safeSandboxImageDigest() {
   return `${image.split("@")[0]}@sha256:${"0".repeat(64)}`;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+export function assertSafeDemoSeedEnvironment(env = process.env) {
+  if (env.NODE_ENV === "production") {
+    throw new Error(
+      "Refusing to run demo seed when NODE_ENV=production. Demo seed creates a weak-password admin account.",
+    );
+  }
+  const rawUrl = env.DATABASE_URL?.trim();
+  if (!rawUrl) {
+    throw new Error("DATABASE_URL is required before running demo seed.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("DATABASE_URL is not a valid URL.");
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error(
+      "DATABASE_URL must use the postgres:// or postgresql:// protocol.",
+    );
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !LOOPBACK_HOSTS.has(host) &&
+    env.TOOLPLANE_ALLOW_NONLOCAL_DEMO_SEED !== "1"
+  ) {
+    throw new Error(
+      `Refusing to seed a weak-password admin account into non-local database host "${host}". Set TOOLPLANE_ALLOW_NONLOCAL_DEMO_SEED=1 only for an isolated disposable database.`,
+    );
+  }
+}
+
 async function main() {
+  assertSafeDemoSeedEnvironment(process.env);
   const passwordHash = await hashPassword(DEMO_PASSWORD);
   const sandboxImageDigest = await safeSandboxImageDigest();
 
@@ -349,9 +386,15 @@ async function main() {
   );
 }
 
-main()
-  .catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  })
-  .finally(() => db.$disconnect());
+const isDirectExecution =
+  typeof process.argv[1] === "string" &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectExecution) {
+  main()
+    .catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    })
+    .finally(() => db.$disconnect());
+}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isLegacySafeStreamPattern } from "@/lib/agents/stream-rules";
 
 export const GOVERNANCE_ACTIONS = ["allow", "remind", "ask", "block"] as const;
 export const GovernanceActionSchema = z.enum(GOVERNANCE_ACTIONS);
@@ -286,6 +287,60 @@ export const GovernanceRuleSchema = z
 export type GovernanceRuleInput = z.input<typeof GovernanceRuleSchema>;
 export type GovernanceRule = z.output<typeof GovernanceRuleSchema>;
 
+const legacyStreamPatternSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .superRefine((pattern, ctx) => {
+    try {
+      new RegExp(pattern);
+    } catch {
+      ctx.addIssue({
+        code: "custom",
+        message: "GOVERNANCE_RULE_PATTERN_INVALID",
+      });
+      return;
+    }
+    if (!isLegacySafeStreamPattern(pattern)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "GOVERNANCE_RULE_PATTERN_UNSAFE",
+      });
+    }
+  });
+
+const LegacyStreamGovernanceRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(240),
+    name: z.string().trim().min(1).max(240),
+    target: GovernanceTargetSchema,
+    toolName: z.string().trim().min(1).max(240).optional(),
+    deploymentId: z.string().trim().min(1).max(240).optional(),
+    pattern: legacyStreamPatternSchema.optional(),
+    argPath: z.string().trim().min(1).max(240).optional(),
+    action: GovernanceActionSchema,
+    message: z.string().min(1).max(2000).optional(),
+    priority: z.number().int().min(0).max(1000).default(100),
+  })
+  .strict()
+  .superRefine((rule, ctx) => {
+    if (
+      rule.target === "assistant_text" &&
+      (rule.action === "block" ||
+        rule.action === "ask" ||
+        rule.toolName !== undefined ||
+        rule.deploymentId !== undefined ||
+        rule.argPath !== undefined ||
+        rule.pattern === undefined)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "GOVERNANCE_RULE_INVALID_TARGET",
+        path: ["target"],
+      });
+    }
+  });
+
 export const GovernanceRulesSchema = z
   .array(GovernanceRuleSchema)
   .max(200)
@@ -383,7 +438,7 @@ export function compileGovernancePolicy(
   }
 
   for (const streamRule of input.streamRules ?? []) {
-    const parsed = GovernanceRuleSchema.parse({
+    const parsed = LegacyStreamGovernanceRuleSchema.parse({
       id: `stream:${streamRule.id}`,
       name: streamRule.name,
       target: streamRule.target,

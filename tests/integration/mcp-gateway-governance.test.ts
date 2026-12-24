@@ -77,12 +77,19 @@ import {
 import { POST as runtimeMcpPost } from "@/app/api/v1/agent-runtime/mcp/[deploymentId]/rpc/route";
 import { POST as rpcPost } from "@/app/api/v1/mcp/[deploymentId]/rpc/route";
 import { POST as decideApprovalPost } from "@/app/api/v1/workspaces/[slug]/approvals/[approvalId]/decide/route";
-import { POST as controlPost } from "@/app/api/v1/workspaces/[slug]/control/route";
+import {
+  GET as controlGet,
+  POST as controlPost,
+} from "@/app/api/v1/workspaces/[slug]/control/route";
+import { POST as toolkitMcpPost } from "@/app/api/v1/workspaces/[slug]/toolkits/[toolkitSlug]/mcp/route";
 import {
   POST as createTokensPost,
   GET as listTokensGet,
 } from "@/app/api/v1/workspaces/[slug]/tokens/route";
 import { DELETE as revokeTokenDelete } from "@/app/api/v1/workspaces/[slug]/tokens/[tokenId]/route";
+import { POST as workCancelPost } from "@/app/api/v1/work-sessions/[workSessionId]/cancel/route";
+import { POST as workSandboxPost } from "@/app/api/v1/work-sessions/[workSessionId]/sandbox/[[...path]]/route";
+import { POST as workPrewarmPost } from "@/app/api/v1/work-sessions/prewarm/route";
 
 const suffix = randomUUID();
 const createdUsers: string[] = [];
@@ -893,5 +900,285 @@ describe("MCP gateway scoped tokens & governance integration", () => {
     };
     expect(rtBlockJson.error.code).toBe(-32602);
     expect(rtBlockJson.error.data.reason).toBe("TOOL_GOVERNANCE_BLOCKED");
+  });
+
+  it("rejects scoped tokens on toolkit MCP, enforces tool mode on sandbox/work routes, and restricts /control to an explicit allowlist", async () => {
+    // 1. Toolkit MCP must reject even toolMode: "all" scoped tokens.
+    const toolkit = await db.toolkit.create({
+      data: {
+        workspaceId,
+        name: "Gov Toolkit",
+        slug: `gov-tk-${suffix.slice(0, 8)}`,
+        enabled: true,
+        servers: { create: { deploymentId } },
+      },
+    });
+    const allScoped = await createScopedApiToken({
+      userId,
+      workspaceId,
+      name: "all-scoped-boundaries",
+      toolMode: "all",
+    });
+
+    const tkListRes = await toolkitMcpPost(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspaceSlug}/toolkits/${toolkit.slug}/mcp`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${allScoped.token}`,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        },
+      ),
+      {
+        params: Promise.resolve({
+          slug: workspaceSlug,
+          toolkitSlug: toolkit.slug,
+        }),
+      },
+    );
+    expect(tkListRes.status).toBe(401);
+
+    const tkCallRes = await toolkitMcpPost(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspaceSlug}/toolkits/${toolkit.slug}/mcp`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${allScoped.token}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: `${deploymentId}__get_status`, arguments: {} },
+          }),
+        },
+      ),
+      {
+        params: Promise.resolve({
+          slug: workspaceSlug,
+          toolkitSlug: toolkit.slug,
+        }),
+      },
+    );
+    expect(tkCallRes.status).toBe(401);
+    expect(toolCalls).toHaveLength(0);
+
+    // 2. /control denies administrative actions by default for scoped tokens.
+    const adminActions = [
+      {
+        action: "workspace.members.invite",
+        input: { email: "attacker@example.test", role: "admin" },
+      },
+      { action: "workspace.update", input: { name: "Hijacked" } },
+      {
+        action: "providers.create",
+        input: {
+          name: "Rogue",
+          format: "openai",
+          baseUrl: "https://example.test/v1",
+          apiKey: "sk-rogue",
+          models: ["gpt-4o-mini"],
+        },
+      },
+      { action: "agents.delete", input: { agentId: "missing" } },
+      {
+        action: "mcp.set_env",
+        input: { deploymentId, env: { FOO: "bar" } },
+      },
+    ];
+    for (const attempt of adminActions) {
+      const res = await controlPost(
+        new Request(
+          `http://localhost/api/v1/workspaces/${workspaceSlug}/control`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${allScoped.token}`,
+            },
+            body: JSON.stringify(attempt),
+          },
+        ),
+        { params: Promise.resolve({ slug: workspaceSlug }) },
+      );
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        error: "TOKEN_ACTION_FORBIDDEN",
+      });
+    }
+
+    const catalogRes = await controlGet(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspaceSlug}/control`,
+        {
+          headers: { authorization: `Bearer ${allScoped.token}` },
+        },
+      ),
+      { params: Promise.resolve({ slug: workspaceSlug }) },
+    );
+    expect(catalogRes.status).toBe(200);
+    const catalogJson = (await catalogRes.json()) as {
+      actions: Array<{ name: string }>;
+    };
+    const names = catalogJson.actions.map((a) => a.name);
+    expect(names).toContain("workspace.get");
+    expect(names).not.toContain("workspace.members.invite");
+    expect(names).not.toContain("providers.create");
+    expect(names).not.toContain("mcp.set_env");
+
+    const wsGetRes = await controlPost(
+      new Request(
+        `http://localhost/api/v1/workspaces/${workspaceSlug}/control`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${allScoped.token}`,
+          },
+          body: JSON.stringify({ action: "workspace.get", input: {} }),
+        },
+      ),
+      { params: Promise.resolve({ slug: workspaceSlug }) },
+    );
+    expect(wsGetRes.status).toBe(200);
+
+    // 3. Sandbox & work-session mutation routes enforce readonly and allowlist tool modes.
+    const workAgent = await db.agent.create({
+      data: {
+        workspaceId,
+        name: `Sandbox Scope Agent ${suffix.slice(0, 6)}`,
+        slug: `sbx-scope-agent-${suffix.slice(0, 8)}`,
+        runtimeKind: "pi-sdk",
+      },
+    });
+    const conv = await db.conversation.create({
+      data: { agentId: workAgent.id, title: "sbx-scope" },
+    });
+    const workSession = await db.workSession.create({
+      data: {
+        workspaceId,
+        agentId: workAgent.id,
+        conversationId: conv.id,
+        runtimeKind: "pi-sdk",
+        status: "idle",
+        legacyRevisionUnresolved: true,
+      },
+    });
+    const readonlyToken = await createScopedApiToken({
+      userId,
+      workspaceId,
+      name: "readonly-sandbox",
+      agentIds: [workAgent.id],
+      toolMode: "readonly",
+    });
+    const allowlistToken = await createScopedApiToken({
+      userId,
+      workspaceId,
+      name: "allowlist-read-only-file",
+      agentIds: [workAgent.id],
+      toolMode: "allowlist",
+      allowedTools: ["read_file"],
+    });
+
+    for (const [token, path, body] of [
+      [
+        readonlyToken.token,
+        ["rpc"],
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "shell_exec", arguments: { command: "id" } },
+        },
+      ],
+      [
+        readonlyToken.token,
+        ["rpc"],
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "write_file",
+            arguments: { path: "a", content: "b" },
+          },
+        },
+      ],
+      [
+        readonlyToken.token,
+        ["rpc"],
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "delete_file", arguments: { path: "a" } },
+        },
+      ],
+      [readonlyToken.token, ["terminal"], {}],
+      [readonlyToken.token, ["wake"], {}],
+      [
+        allowlistToken.token,
+        ["rpc"],
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "shell_exec", arguments: { command: "id" } },
+        },
+      ],
+      [allowlistToken.token, ["terminal"], {}],
+    ] as const) {
+      const res = await workSandboxPost(
+        new Request(
+          `http://localhost/api/v1/work-sessions/${workSession.id}/sandbox/${path.join("/")}`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(body),
+          },
+        ),
+        {
+          params: Promise.resolve({
+            workSessionId: workSession.id,
+            path: [...path],
+          }),
+        },
+      );
+      expect(res.status).toBe(403);
+    }
+
+    const prewarmDenied = await workPrewarmPost(
+      new Request("http://localhost/api/v1/work-sessions/prewarm", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${readonlyToken.token}`,
+        },
+        body: JSON.stringify({ agentId: workAgent.id }),
+      }),
+    );
+    expect(prewarmDenied.status).toBe(403);
+
+    const cancelDenied = await workCancelPost(
+      new Request(
+        `http://localhost/api/v1/work-sessions/${workSession.id}/cancel`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${readonlyToken.token}`,
+          },
+        },
+      ),
+      { params: Promise.resolve({ workSessionId: workSession.id }) },
+    );
+    expect(cancelDenied.status).toBe(403);
   });
 });

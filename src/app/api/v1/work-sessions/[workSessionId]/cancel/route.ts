@@ -1,6 +1,12 @@
 import { withRequestLogging } from "@/lib/observability/http";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
-import { enforceScopedPrincipal } from "@/lib/auth/scoped-token";
+import {
+  enforceScopedPrincipal,
+  extractBearerSecret,
+  logScopedTokenDenied,
+  ScopedTokenError,
+  scopedTokenErrorResponse,
+} from "@/lib/auth/scoped-token";
 import {
   cancelWorkSession,
   finalizeWorkSessionCancellation,
@@ -29,6 +35,24 @@ export const POST = withRequestLogging(
       route: "/api/v1/work-sessions/[workSessionId]/cancel",
     });
     if (denied) return denied;
+    if (
+      principal.credential === "scoped-token" &&
+      principal.token?.toolMode === "readonly"
+    ) {
+      await logScopedTokenDenied({
+        workspaceId: work.workspaceId,
+        agentId: work.agentId,
+        actorId: user.id,
+        tokenId: principal.token.id,
+        route: "/api/v1/work-sessions/[workSessionId]/cancel",
+        method: req.method,
+        errorCode: "TOKEN_READONLY_FORBIDDEN",
+        secrets: extractBearerSecret(req),
+      });
+      return scopedTokenErrorResponse(
+        new ScopedTokenError("TOKEN_READONLY_FORBIDDEN", 403),
+      );
+    }
 
     const result = await cancelWorkSession(work.workspaceId, work.id);
     if (!result.ok) {

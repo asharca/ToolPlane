@@ -269,6 +269,15 @@ const defaultWebhookTransport: AlertWebhookTransport = async (
   });
 };
 
+export function redactAlertWebhookUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname !== "/" || parsed.search ? "/..." : ""}`;
+  } catch {
+    return "[redacted]";
+  }
+}
+
 function toPublicRule(row: {
   id: string;
   workspaceId: string | null;
@@ -290,7 +299,7 @@ function toPublicRule(row: {
     name: row.name,
     kind: row.kind as AlertRuleKind,
     enabled: row.enabled,
-    webhookUrl: row.webhookUrl,
+    webhookUrl: redactAlertWebhookUrl(row.webhookUrl),
     hasSecret:
       row.encryptedSecret !== null && row.encryptedSecret !== undefined,
     threshold: row.threshold,
@@ -545,6 +554,12 @@ async function deliverRuleAlert(input: {
     errorText = err instanceof Error ? err.message : String(err);
   }
 
+  const safeErrorText = errorText
+    ? errorText
+        .replaceAll(rule.webhookUrl, redactAlertWebhookUrl(rule.webhookUrl))
+        .slice(0, 1000)
+    : null;
+
   return db.alertDelivery.create({
     data: {
       ruleId: rule.id,
@@ -553,7 +568,7 @@ async function deliverRuleAlert(input: {
       fingerprint: input.fingerprint,
       status,
       httpStatus,
-      error: errorText ? errorText.slice(0, 1000) : null,
+      error: safeErrorText,
       payload: payload as Prisma.InputJsonValue,
     },
   });

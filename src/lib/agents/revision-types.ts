@@ -1,7 +1,7 @@
 import type { Sandbox } from "@prisma/client";
 import type { SkillBundleFile } from "@/lib/skills/bundle";
 import { z } from "zod";
-import { StreamRulesSchema } from "./stream-rules";
+import { StoredStreamRulesSchema } from "./stream-rules";
 import {
   AGENT_STEP_BOUNDS,
   AGENT_TASK_TIMEOUT_BOUNDS,
@@ -213,7 +213,7 @@ const PiRevisionConfigSchema = z
       .strict()
       .optional(),
     reasoningEffort: z.enum(REASONING_LEVELS).optional(),
-    streamRules: StreamRulesSchema.optional(),
+    streamRules: StoredStreamRulesSchema.optional(),
     toolApproval: ToolApprovalPolicySchema.optional(),
     // Omitted when null/empty so historical revision JSON and checksums remain unchanged.
     governanceRules: GovernanceRulesSchema.optional(),
