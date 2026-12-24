@@ -511,7 +511,7 @@ export default async function SandboxesPage({
                           ),
                           width: "7.25rem",
                         },
-                        { label: t("snapshots"), width: "4.25rem" },
+                        { label: t("snapshots"), width: "6.5rem" },
                         { label: t("created"), width: "7.5rem" },
                         {
                           label: t("actions"),

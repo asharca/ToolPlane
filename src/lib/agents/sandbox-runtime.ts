@@ -271,6 +271,8 @@ export type RunSandboxAgentTurnOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   onTextDelta?: (text: string) => void | Promise<void>;
+  /** The model attempt is retried: drop its last streamed characters. */
+  onTextDiscarded?: (characters: number) => void | Promise<void>;
   onActivity?: (activity: SandboxRuntimeActivity) => void | Promise<void>;
   onExecutionStage?: (stage: AgentExecutionStage) => void | Promise<void>;
   /** The model now answering after a fallback switch. */

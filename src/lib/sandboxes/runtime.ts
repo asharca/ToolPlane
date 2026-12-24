@@ -169,7 +169,17 @@ export async function resolveDockerImageDigest(
   if (!DOCKER_IMAGE_REFERENCE.test(image))
     throw new Error("Invalid Docker image reference.");
   if (/@sha256:[a-f0-9]{64}$/i.test(image)) return image;
-  await pullDockerImage(image, timeoutMs);
+  try {
+    await pullDockerImage(image, timeoutMs);
+  } catch (cause) {
+    logSystemEvent("runtime.image.pull_failed", {
+      domain: "runtime",
+      errorCode: "PI_RUNTIME_IMAGE_UNAVAILABLE",
+      error: cause,
+      attributes: { ref: image },
+    });
+    throw new Error("PI_RUNTIME_IMAGE_UNAVAILABLE", { cause });
+  }
   const raw = await runDocker(
     ["image", "inspect", "--format", "{{json .RepoDigests}}", image],
     timeoutMs,

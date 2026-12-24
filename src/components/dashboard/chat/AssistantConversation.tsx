@@ -2,6 +2,10 @@
 
 import { useAgentUiLabels } from "../agent-ui-labels";
 import { apiRequest } from "@/lib/client/api";
+import type {
+  AssistantUIMessage,
+  ChatMessageMetadata,
+} from "@/lib/chat/message-outcome";
 import { chatRunFailures } from "@/lib/chat/run-failures";
 import {
   DisplayError,
@@ -13,7 +17,7 @@ import {
 } from "@/components/dashboard/ManageFilesButton";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import type { FileUIPart, UIMessage } from "ai";
+import type { FileUIPart } from "ai";
 import {
   memo,
   useCallback,
@@ -31,6 +35,7 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Database,
   Globe,
   GitBranch,
@@ -54,7 +59,10 @@ import {
   conversationUserBubbleClassName,
 } from "@/components/dashboard/ConversationMessage";
 import { ConversationContentBlocks } from "@/components/dashboard/ConversationContentBlocks";
-import { replyText } from "@/lib/conversation/content-projection";
+import {
+  projectContent,
+  replyText,
+} from "@/lib/conversation/content-projection";
 import type {
   ContentStep,
   ContentToolOverride,
@@ -80,7 +88,6 @@ import {
 import { MessageScroller } from "@/components/agents/message-scroller";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { cn } from "@/lib/utils";
-import type { AgentUIMessage } from "@/lib/agents/message-segments";
 import {
   CHAT_EXECUTION_LABELS,
   readChatExecutionProgress,
@@ -155,7 +162,6 @@ function readToolbar() {
 
 type ToolbarOption = { id: string; label: string; icon: LucideIcon };
 
-type AssistantUIMessage = UIMessage<unknown, Record<string, unknown>>;
 type Confirmation = {
   id: string;
   toolCallId: string;
@@ -177,6 +183,7 @@ type Snapshot = {
     id: string;
     role?: string;
     parts: AssistantUIMessage["parts"];
+    metadata?: ChatMessageMetadata;
   }>;
   confirmations: Confirmation[];
 };
@@ -271,6 +278,7 @@ const AssistantConversationMessage = memo(
     showIdentity,
     last,
     streaming,
+    failureShown,
     activeLabel,
     liveModelName,
     providers,
@@ -296,6 +304,8 @@ const AssistantConversationMessage = memo(
     showIdentity: boolean;
     last: boolean;
     streaming: boolean;
+    /** The conversation's error card already reports this reply's failure. */
+    failureShown: boolean;
     activeLabel?: string;
     /** The model a streaming reply runs on before it records its own. */
     liveModelName?: string;
@@ -331,6 +341,21 @@ const AssistantConversationMessage = memo(
       : streaming
         ? ""
         : replyText(message.parts);
+    const failure = message.metadata?.failure;
+    const outcome =
+      !assistant || streaming
+        ? null
+        : failure
+          ? failureShown
+            ? null
+            : t(
+                `runFailures.${CHAT_RUN_FAILURE_BY_TEXT.get(failure) ?? "CHAT_RUN_FAILED"}`,
+              )
+          : !extraSteps &&
+              !projectContent(message.id, message.parts, { streaming: false })
+                .length
+            ? t("emptyReply")
+            : null;
     const actionVisibility = last || branchNav ? "" : hoverActionClassName;
     const inlineBranchPager =
       branchNav && onSwitchBranch ? (
@@ -442,6 +467,15 @@ const AssistantConversationMessage = memo(
         {assistant ? (
           <>
             {messageBody}
+            {outcome ? (
+              <p className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+                <CircleAlert
+                  aria-hidden="true"
+                  className="mt-0.5 size-3.5 shrink-0"
+                />
+                {outcome}
+              </p>
+            ) : null}
             {!streaming ? (
               <MessageFooter className={cn("gap-0.5", actionVisibility)}>
                 {text ? (
@@ -639,7 +673,7 @@ export function AssistantConversation({
   readOnly: boolean;
   observeOnly?: boolean;
   pinnedRevision?: number | null;
-  initialMessages: AgentUIMessage[];
+  initialMessages: AssistantUIMessage[];
   draftText: string;
   onDraftTextChange: Dispatch<SetStateAction<string>>;
   onConversationChanged: () => void;
@@ -1050,7 +1084,7 @@ export function AssistantConversation({
         merged.push(
           existing && existing.parts.length >= message.parts.length
             ? existing
-            : (message as AssistantUIMessage),
+            : message,
         );
         seen.add(message.id);
       }
@@ -1362,14 +1396,15 @@ export function AssistantConversation({
     setUploading(true);
     setError(null);
     try {
-      const uploaded = await uploadWorkspaceAttachments({
+      const result = await uploadWorkspaceAttachments({
         attachmentUploadUrl,
         selected: list,
         existingCount: files.length,
         limitReachedMessage: composerT("attachmentLimitReached", { count: 5 }),
-        uploadFailedMessage: composerT("attachmentUploadFailed"),
+        t: composerT,
       });
-      setFiles((previous) => [...previous, ...uploaded]);
+      setFiles((previous) => [...previous, ...result.uploaded]);
+      if (result.error) setError(result.error.message);
     } catch (cause) {
       setError(displayErrorText(cause, composerT("attachmentUploadFailed")));
     } finally {
@@ -1776,6 +1811,7 @@ export function AssistantConversation({
               }
               last={last}
               streaming={streaming}
+              failureShown={last && Boolean(snapshot?.error || error)}
               activeLabel={streaming ? executionLabel : undefined}
               liveModelName={
                 streaming
