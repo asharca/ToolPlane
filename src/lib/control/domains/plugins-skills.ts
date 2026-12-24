@@ -23,6 +23,7 @@ import {
 } from "@/lib/plugins/sources";
 import { parseCreateSkill } from "@/lib/skills/custom-skill";
 import { fetchGithubSkillBundles } from "@/lib/skills/bundle";
+import { skillSlugAllocator } from "@/lib/skills/slug";
 import {
   ControlError,
   defineControlOperation,
@@ -417,7 +418,7 @@ export const pluginAndSkillOperations = [
     allowInternalAgent: true,
     schema: CreateSkillInput,
     async execute({ scope }, input) {
-      let parsed: { name: string; description: string; slug: string };
+      let parsed: { name: string; description: string };
       try {
         parsed = parseCreateSkill({
           name: input.name,
@@ -436,7 +437,7 @@ export const pluginAndSkillOperations = [
           skillId: null,
           source: "custom",
           name: parsed.name,
-          slug: parsed.slug,
+          slug: (await skillSlugAllocator(scope.id))(parsed.name),
           description: parsed.description || null,
           content: input.content ?? DEFAULT_SKILL_CONTENT,
           status: "published",
@@ -504,6 +505,7 @@ export const pluginAndSkillOperations = [
     schema: ImportSkillGithubInput,
     async execute({ scope }, input) {
       const bundles = await fetchGithubSkillBundles(input.source);
+      const nextSlug = await skillSlugAllocator(scope.id);
       const created = [];
       for (const bundle of bundles) {
         const row = await db.installedSkill.create({
@@ -513,7 +515,7 @@ export const pluginAndSkillOperations = [
             source: "github",
             sourceRef: bundle.source.normalized,
             name: bundle.name,
-            slug: bundle.slugHint,
+            slug: nextSlug(bundle.name),
             description: bundle.description,
             content: bundle.content,
             files: bundle.files.length ? bundle.files : undefined,
