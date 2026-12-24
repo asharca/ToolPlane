@@ -295,6 +295,9 @@
       "deleted": "应用已删除",
       "errors": {
         "invalid": "请检查填写内容后重试",
+        "invalidOrigins": "“允许嵌入的域名”有无效地址：每行填一个完整源地址（如 https://example.com），不带路径或通配符",
+        "invalidAccentColor": "“主色调”需为 6 位十六进制颜色（如 #111827）或留空",
+        "invalidStarterPrompts": "“快捷提问”最多 4 条，每条不超过 120 个字符",
         "notFound": "对象不存在、不可用或已达上限",
         "busy": "部分会话仍在停止，应用已停用，请稍后再次删除",
         "failed": "操作失败"

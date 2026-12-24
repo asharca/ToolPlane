@@ -296,6 +296,9 @@
       "errors": {
         "invalid": "Check the values and try again",
         "notFound": "Not found, or the limit was reached",
+        "invalidOrigins": "“Allowed origins” has an invalid address: enter one full origin per line (like https://example.com), with no path or wildcard",
+        "invalidAccentColor": "“Accent color” must be a 6-digit hex color (like #111827) or empty",
+        "invalidStarterPrompts": "“Starter prompts” allows up to 4 lines of 120 characters each",
         "busy": "Some conversations are still stopping. The app is disabled; delete it again shortly.",
         "failed": "The operation failed"
       },
