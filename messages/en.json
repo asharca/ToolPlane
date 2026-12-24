@@ -2687,6 +2687,7 @@
         "showSecret": "Show",
         "hideSecret": "Hide",
         "unreachableWarning": "Could not reach this endpoint right now. You can still save it.",
+        "notMcpWarning": "The address responded, but not as an MCP endpoint. Check the path (often /mcp). You can still save it.",
         "setupRequiredNote": "Leaving required fields empty saves the MCP as {status} until configured.",
         "signInWith": "Sign in with {name}",
         "signingIn": "Signing in…",
