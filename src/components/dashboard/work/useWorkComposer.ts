@@ -21,7 +21,7 @@ import {
   DisplayError,
   displayErrorText,
 } from "@/components/dashboard/display-error";
-import { STORAGE_QUOTA_EXCEEDED } from "@/components/dashboard/ManageFilesButton";
+import { uploadAttachment } from "@/components/dashboard/attachment-upload";
 import {
   selectionSupportsReasoning,
   type ReasoningEffort,
@@ -280,25 +280,17 @@ export function useWorkComposer({
   async function uploadAttachments(): Promise<string[]> {
     const uploaded: string[] = [];
     for (const file of attachments) {
-      const query = new URLSearchParams({ filename: file.name });
-      const result = await apiRequest<{ id?: string }>(
-        `/api/v1/workspaces/${workspaceId}/attachments?${query}`,
-        {
-          method: "POST",
-          headers: { "content-type": file.type || "application/octet-stream" },
-          body: file,
-        },
-      );
-      if (!result.ok || !result.data?.id) {
-        await discardUploaded(uploaded);
-        throw new DisplayError(
-          !result.ok && result.code === STORAGE_QUOTA_EXCEEDED
-            ? STORAGE_QUOTA_EXCEEDED
-            : (!result.ok && result.message) ||
-                tAgents("attachmentUploadFailed"),
+      try {
+        const { id } = await uploadAttachment(
+          `/api/v1/workspaces/${workspaceId}/attachments`,
+          file,
+          tAgents,
         );
+        uploaded.push(id);
+      } catch (error) {
+        await discardUploaded(uploaded);
+        throw error;
       }
-      uploaded.push(result.data.id);
     }
     return uploaded;
   }

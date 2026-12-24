@@ -35,6 +35,8 @@
     var(--font-geist-sans), ui-sans-serif, system-ui, "PingFang SC",
     "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --font-display: var(--font-sans);
+  /* The mobile sidebar is portalled to body, outside the provider that sets this. */
+  --sidebar-width-mobile: 18rem;
   --z-sticky: 20;
   --z-drawer: 40;
   --z-modal: 80;
