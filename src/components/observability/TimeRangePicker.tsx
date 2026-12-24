@@ -54,7 +54,7 @@ export function TimeRangePicker({
             setRange(next);
             onRangeChange?.(next);
           }}
-          className="w-32"
+          className="w-40"
           options={["1h", "24h", "7d", "30d", "custom"].map((value) => ({
             value,
             label: t(`ranges.${value}`),
