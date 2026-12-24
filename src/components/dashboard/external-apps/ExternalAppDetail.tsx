@@ -186,7 +186,7 @@ export function ExternalAppDetailView({
 }
 
 function CancelLabel() {
-  return useTranslations("console.common")("close");
+  return useTranslations("common")("cancel");
 }
 
 function Keys({ slug, app }: SectionProps) {
@@ -283,7 +283,13 @@ function Keys({ slug, app }: SectionProps) {
               </div>
               <form
                 action={() =>
-                  run(() => revokeExternalAppKeyAction(slug, app.id, key.id))
+                  run(
+                    () => revokeExternalAppKeyAction(slug, app.id, key.id),
+                    () =>
+                      setCreated((token) =>
+                        token?.startsWith(key.prefix) ? null : token,
+                      ),
+                  )
                 }
               >
                 <ConfirmSubmitButton

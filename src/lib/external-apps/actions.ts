@@ -21,10 +21,27 @@ import {
 } from "./service";
 
 /** Reasons the console can translate; details stay in the log. */
-export type ExternalAppActionError = "invalid" | "notFound" | "busy" | "failed";
+export type ExternalAppActionError =
+  | "invalid"
+  | "invalidOrigins"
+  | "invalidAccentColor"
+  | "invalidStarterPrompts"
+  | "notFound"
+  | "busy"
+  | "failed";
 export type ExternalAppActionResult<T = undefined> =
   | { ok: true; value: T }
   | { ok: false; error: ExternalAppActionError };
+
+/** Free-text widget fields have no input constraint, so name the rejected one. */
+function invalidReason(
+  path: ReadonlyArray<PropertyKey | undefined>,
+): ExternalAppActionError {
+  if (path.includes("allowedOrigins")) return "invalidOrigins";
+  if (path.includes("accentColor")) return "invalidAccentColor";
+  if (path.includes("starterPrompts")) return "invalidStarterPrompts";
+  return "invalid";
+}
 
 async function manage<T>(
   slug: string,
@@ -40,7 +57,8 @@ async function manage<T>(
     revalidatePath(`/app/${slug}/settings/tokens`);
     return { ok: true, value };
   } catch (error) {
-    if (error instanceof z.ZodError) return { ok: false, error: "invalid" };
+    if (error instanceof z.ZodError)
+      return { ok: false, error: invalidReason(error.issues[0]?.path ?? []) };
     if (error instanceof ExternalAppError)
       return {
         ok: false,
@@ -49,7 +67,7 @@ async function manage<T>(
             ? "busy"
             : error.code === "invalid_request" ||
                 error.code === "origin_not_allowed"
-              ? "invalid"
+              ? invalidReason([error.details.param])
               : "notFound",
       };
     logSystemEvent("external_app.management_failed", {

@@ -19,6 +19,10 @@ export const workFailures = defineFailures({
     "The model request failed. Check the provider and try again.",
   PI_MCP_TOOLS_UNAVAILABLE:
     "A required MCP server is unavailable. Check the Agent's MCP settings.",
+  PI_RUNTIME_TOOLS_UNAVAILABLE:
+    "The sandbox could not get ToolPlane's built-in tools. Try again later, or ask an administrator to check the sandbox network.",
+  PI_SANDBOX_TOOLS_UNAVAILABLE:
+    "An attached external sandbox or computer is unavailable. Check that it is running and retry.",
   PI_SDK_PACKAGE_SET_CHANGED:
     "Enabled packages changed. Start a new Work to use them.",
   PI_PACKAGE_UNAVAILABLE:

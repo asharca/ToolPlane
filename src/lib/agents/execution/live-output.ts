@@ -270,6 +270,28 @@ export function publishTaskText(taskId: string, delta: string) {
   appendReply(capture, delta);
   notify(taskId);
 }
+/** Drops the partial text of a model attempt that is being retried. */
+export function discardTaskText(taskId: string, characters: number) {
+  const capture = captureFor(taskId);
+  // Truncated output no longer ends with the discarded attempt.
+  if (!capture || capture.output.truncated) return;
+  const text = capture.output.text.slice(0, -characters);
+  capture.output.text = text;
+  capture.output.activities = capture.output.activities.map((activity) =>
+    (activity.textOffset ?? 0) > text.length
+      ? { ...activity, textOffset: text.length }
+      : activity,
+  );
+  resetRedaction(capture);
+  const reply = capture.reply;
+  if (reply?.open) {
+    const segment = (reply.segments.pop() ?? "").slice(0, -characters);
+    reply.size -= characters;
+    if (segment) reply.segments.push(segment);
+    else reply.open = false;
+  }
+  notify(taskId);
+}
 export function publishTaskStage(taskId: string, stage: AgentExecutionStage) {
   const capture = captureFor(taskId);
   if (!capture || capture.output.executionStage === stage) return;

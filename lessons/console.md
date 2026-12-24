@@ -19,7 +19,8 @@
 - **错误与原因**：系统更新面板桌面实测正常，但在 390px 宽移动侧栏内打开后，左边界为 -196px，裁掉了标题、当前版本及大部分日志；定位 hook 只监听尺寸、滚动和窗口变化，没有随浮层打开重测侧栏动画后的坐标。
 - **下次怎么验证**：真实打开移动侧栏，再打开弹层，检查完整标题、两列版本和内容滚动；同时检查弹层视口边界，而不是只检查 DOM 文本存在。本次修复后左边界 14px、右边界 388px，390px 视口内完整可读。
 - **证据**：[Popover 打开测量](../src/components/motion/popover.tsx)、[定位 hook](../src/components/motion/popover-position.ts)、[系统更新面板](../src/components/dashboard/SystemUpdateButton.tsx)；本次实际浏览器截图与视口边界检查。
-- **确认日期**：2026-11-01。
+- **Portal 变量补充（2026-12-23，体验走查）**：移动抽屉的宽度取自定义在 provider 容器上的 `--sidebar-width-mobile`，抽屉经 Portal 挂到 `body` 后取不到，宽度退化为 `auto`，实测只有 153–181px。Portal 内容用到的 CSS 变量要定义在 `:root`；验收移动抽屉时量一次实际宽度。
+- **确认日期**：2026-11-01；2026-12-23。
 
 ### TP-L013：新增翻译必须同时验证新页面和已打开页面
 
@@ -265,6 +266,15 @@
 - **约束层（结构＋检查）**：[`error-capture.ts`](../src/lib/feedback/error-capture.ts)、[`FeedbackScreenshotCapture.tsx`](../src/components/dashboard/FeedbackScreenshotCapture.tsx)、[`FeedbackClient.tsx`](../src/components/dashboard/FeedbackClient.tsx)；单元回归见 [`feedback-capture.test.ts`](../tests/unit/feedback-capture.test.ts)。
 - **确认日期**：2026-11-27（用户反馈）。
 
+### TP-L085：在 React 之外监听表单事件并更新状态，必须等 React 的 `onChange` 先执行
+
+**规则**：`document` 级的 `input`／`change` 委托监听若会 `setState`，只能用冒泡阶段。捕获阶段的监听早于 React 的 `onChange`，状态更新会让受控输入框先按旧值重新渲染，用户这次输入随之丢失。
+
+- **错误与原因（2026-12-23，体验走查）**：`useDirtyFields` 在捕获阶段更新 `dirtyNames`，新建助手的名称必丢前两个字符，新建外挂沙箱的名称丢第一个。整体填充或粘贴后再改动不易察觉，jsdom 的 `dispatchEvent` 也不会在两个监听之间执行微任务，因此单元测试复现不了。
+- **下次怎么验证**：在真实浏览器里打开弹窗，从空输入框开始逐个按键，核对完整的值；同时检查非受控字段修改和还原时“已修改”标记是否正确。
+- **约束层（结构）**：[`useDirtyFields.ts`](../src/components/dashboard/dialog/useDirtyFields.ts) 的 `input`、`change` 监听使用冒泡阶段，原因写在注释里。
+- **确认日期**：2026-12-23。
+
 ### TP-L076：逐帧追加的正文不能交给 Streamdown 的 transition 提交，要在真实浏览器里逐帧测 DOM 增长
 
 **规则**：正文按帧平滑输出时，Streamdown 必须同步提交块。它在 `mode="streaming"` 下默认用 transition 提交块，每帧的更新和每次增量引发的整段转写重渲染都会打断这个 transition，结果文字停住，直到输出暂停才整段跳出。判断是否平滑，要在真实浏览器里逐帧记录正文 DOM 的长度，并同时记录 SSE 增量到达的时间；单测里 hook 返回值逐帧增长，不代表页面真的在逐帧变化。
@@ -284,3 +294,12 @@
 - **下次怎么验证**：在含多轮的真实会话中数同屏重复的清单与标题；运行中的过程块分别检查展开和折叠时标题与最后一行是否相同。改动过程分组后，再分别展开「一组工具＋末尾思考」「只有一次调用」「带待办」这三种过程段，检查相邻两行是否说同一件事；按工具统计持久化输出的形状，确认没有工具以外壳 JSON 显示。
 - **约束层（结构）**：[`coordinator.ts`](../src/lib/work/coordinator.ts) 只在本轮会话清单与开始时不同才落库；[`WorkTranscript.tsx`](../src/components/dashboard/work/WorkTranscript.tsx) 隐藏与上一轮相同的清单（覆盖既有记录）；[`ConversationContentBlocks.tsx`](../src/components/dashboard/ConversationContentBlocks.tsx) 展开时标题固定为“正在处理”，组标题按组数省略，单次调用的过程段直接显示该调用一行；[`projectContent`](../src/lib/conversation/content-projection.ts) 在显示清单时去掉 `todo` 调用行；[`toolOutputText`](../src/components/dashboard/ConversationMessage.tsx) 对纯文本外壳只取文本。
 - **确认日期**：2026-12-04（用户反馈）。
+
+### TP-L084：操作结果会让宿主组件卸载时，不能用 effect 接结果
+
+**规则**：表单的 action 会触发页面数据刷新。如果刷新后宿主分支被替换（例如空状态变成列表），弹窗会在 effect 执行前卸载。后续动作要放在包装后的 action 里、拿到结果后直接调用。
+
+- **错误与原因（2026-12-23，体验走查）**：第一个模型提供商从空状态的弹窗创建，成功后空状态连同弹窗一起卸载，`AddProviderDialog` 用 `useEffect` 调用的 `onCreated` 没有执行，模型列表不会自动获取。从列表里添加的后续提供商一直正常，所以没有被发现。
+- **下次怎么验证**：带空状态的列表页，分别用“从零创建第一个”和“已有数据时再创建一个”走一遍完整流程。
+- **约束层（文字）**：现有写法见 [`ProviderDialogs.tsx`](../src/components/dashboard/agents/ProviderDialogs.tsx)。
+- **确认日期**：2026-12-23。

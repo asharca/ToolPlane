@@ -80,6 +80,7 @@ import {
   publishWorkStreamRule,
   publishWorkOutput,
   publishWorkMessageQueue,
+  discardWorkOutput,
   resetWorkMessageOutput,
   registerWorkRun,
   startWorkOutput,
@@ -151,6 +152,8 @@ type WorkTracePart =
       type: "work-runtime";
       runtimeKind: string;
       status: "completed" | "failed" | "cancelled";
+      /** Why this turn failed; the session only keeps its latest failure. */
+      text?: WorkFailureValue;
     };
 
 type WorkProcessPart = Exclude<WorkTracePart, { type: "work-runtime" }>;
@@ -339,6 +342,7 @@ async function executeWork(workSessionId: string) {
   let activeReasoningStartedAt: number | undefined;
   const stageMarks: NonNullable<WorkTurnTiming["stages"]> = [];
   let runtimeStatus: "completed" | "failed" | "cancelled" = "completed";
+  let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
   let tracePersisted = false;
   let contextUsage: ContextUsageSnapshot | undefined;
   let budgetWarning: BudgetWarning | undefined;
@@ -651,20 +655,22 @@ async function executeWork(workSessionId: string) {
     }
   };
   /** The final reply text comes from the committed task; streamed segments only
-   * place it among the process parts. Without a matching stream, keep it last. */
-  const traceParts = (replyText = ""): WorkTracePart[] => {
+   * place it among the process parts. Without a matching stream, keep it last.
+   * An interrupted turn commits no reply, so what was streamed is all there is. */
+  const traceParts = (replyText?: string): WorkTracePart[] => {
     const streamed = trace
       .map((part) => (part.type === "text" ? part.text : ""))
       .join("");
     const compact = (value: string) => value.replace(/\s+/g, "");
-    const interleaved =
-      Boolean(replyText) && compact(streamed) === compact(replyText);
+    const keepStreamed =
+      replyText === undefined ||
+      (Boolean(replyText) && compact(streamed) === compact(replyText));
     const parts = trace.flatMap<WorkTracePart>((part) => {
       if (part.type !== "text") return [part];
       const text = part.text.trim();
-      return interleaved && text ? [{ ...part, text }] : [];
+      return keepStreamed && text ? [{ ...part, text }] : [];
     });
-    if (replyText && !interleaved)
+    if (replyText && !keepStreamed)
       parts.push({ type: "text", text: replyText, state: "done" });
     return runtimeStatus === "completed" &&
       parts.some((part) => part.type !== "text")
@@ -675,10 +681,10 @@ async function executeWork(workSessionId: string) {
             type: "work-runtime",
             runtimeKind: work.runtimeKind,
             status: runtimeStatus,
+            ...(runtimeStatus === "failed" ? { text: failureCode } : {}),
           },
         ];
   };
-  let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
   try {
     const stillRunning = await db.workSession.count({
       where: { id: work.id, status: "running" },
@@ -756,6 +762,18 @@ async function executeWork(workSessionId: string) {
               completedAt: at,
             });
           publishWorkOutput(work.id, delta);
+        },
+        onTextDiscarded: (characters) => {
+          let remaining = characters;
+          for (let index = trace.length - 1; index >= 0 && remaining; index--) {
+            const part = trace[index];
+            if (part.type !== "text") continue;
+            const dropped = Math.min(remaining, part.text.length);
+            remaining -= dropped;
+            part.text = part.text.slice(0, -dropped);
+            if (!part.text) trace.splice(index, 1);
+          }
+          discardWorkOutput(work.id, characters);
         },
         onActivity,
         onStreamRule: (trigger) => {

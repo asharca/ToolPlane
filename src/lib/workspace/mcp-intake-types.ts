@@ -49,7 +49,13 @@ export type McpIntakeOrigin =
   | "command"
   | "link";
 
-export type McpIntakeReachability = "ok" | "auth" | "unreachable" | "skipped";
+export type McpIntakeReachability =
+  | "ok"
+  | "auth"
+  /** Something answered, but not with MCP (wrong path or an ordinary site). */
+  | "notMcp"
+  | "unreachable"
+  | "skipped";
 
 export type McpIntakeDraft = {
   /** Stable within one analysis result. */

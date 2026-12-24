@@ -84,7 +84,11 @@ export function InviteMemberDialogContent({
   }, [normalized, created]);
 
   const submit = async () => {
-    if (pending || lookupPending || !EMAIL.test(normalized)) return;
+    if (pending || lookupPending) return;
+    if (!EMAIL.test(normalized)) {
+      setError(workspaces("errors.invalidEmail"));
+      return;
+    }
     setError("");
     if (!current) {
       await runLookup(normalized);
@@ -242,7 +246,7 @@ export function InviteMemberDialogContent({
           type="submit"
           variant="primary"
           size="md"
-          disabled={pending || lookupPending || !EMAIL.test(normalized)}
+          disabled={pending || lookupPending || !normalized}
         >
           {pending
             ? t("inviting")

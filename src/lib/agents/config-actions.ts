@@ -59,6 +59,7 @@ import {
 import type { AgentResourceReview } from "./resource-apply";
 import type { ActionState } from "./action-state";
 import { isManageableAgent } from "./action-access";
+import { parseRuntimeFailure } from "./runtime-failure";
 
 const resourceReviewPublicErrors: Record<string, true> = {
   resourceChanged: true,
@@ -112,7 +113,17 @@ function resourceReviewError(error: unknown) {
     resourceReviewPublicErrors[error.message] === true
   )
     return error.message;
-  return "resource_binding_unavailable";
+  if (
+    error instanceof AgentConfigurationError ||
+    error instanceof AgentRevisionError
+  )
+    return "resource_binding_unavailable";
+  const code = parseRuntimeFailure(
+    error instanceof Error ? error.message : null,
+  )?.code;
+  // The agent domain hides error details, which operators need here.
+  logSystemEvent("agent.configuration_failed", { errorCode: code, error });
+  return code ?? "agentConfigurationFailed";
 }
 
 function agentMaxSteps(formData: FormData): number {

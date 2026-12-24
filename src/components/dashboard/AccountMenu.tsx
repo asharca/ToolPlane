@@ -63,22 +63,25 @@ export function AccountMenu({
         open={compact ? undefined : false}
         side="right"
       >
-        <DropdownMenuTrigger>
-          <button
-            type="button"
-            aria-label={sidebar("accountMenu")}
-            className="flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg px-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
-              {workspaceInitials(userLabel)}
-            </span>
-            {!compact && (
-              <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                {userLabel}
+        {/* DropdownMenuTrigger takes no ref, so the tooltip needs its own element. */}
+        <div>
+          <DropdownMenuTrigger>
+            <button
+              type="button"
+              aria-label={sidebar("accountMenu")}
+              className="flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg px-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
+                {workspaceInitials(userLabel)}
               </span>
-            )}
-          </button>
-        </DropdownMenuTrigger>
+              {!compact && (
+                <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                  {userLabel}
+                </span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+        </div>
       </Tooltip>
       <DropdownMenuContent
         side="top"
