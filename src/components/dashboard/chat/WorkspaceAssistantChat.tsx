@@ -96,6 +96,7 @@ import {
 } from "@/components/motion/popover-morph";
 import { STORAGE_QUOTA_EXCEEDED } from "@/components/dashboard/ManageFilesButton";
 import type { ChatBranchNavigation } from "@/lib/chat/branches";
+import type { AssistantUIMessage } from "@/lib/chat/message-outcome";
 import {
   CenterMorphModal,
   CenterMorphModalContent,
@@ -119,7 +120,6 @@ import {
   type SidebarGroupPreferences,
 } from "@/lib/sidebar-groups";
 import { usePersistentSidebarGroups } from "@/lib/use-persistent-sidebar-groups";
-import type { AgentUIMessage } from "@/lib/agents/message-segments";
 import type { ExternalAppSource } from "@/lib/external-apps/source";
 import type { RevisionMcpToolChange } from "@/lib/revisions/upgrade-diff";
 import { McpToolsUpdatedNote } from "@/components/dashboard/RevisionUpgradeNotice";
@@ -192,7 +192,7 @@ export type ChatAssistantItem = {
 
 const EMPTY_EXPANDED_ASSISTANTS: Record<string, boolean> = {};
 const EMPTY_RUNNING_THREADS: string[] = [];
-const EMPTY_INITIAL_MESSAGES: AgentUIMessage[] = [];
+const EMPTY_INITIAL_MESSAGES: AssistantUIMessage[] = [];
 const EMPTY_BRANCH_NAVIGATION: ChatBranchNavigation[] = [];
 const UNGROUPED_SIDEBAR_GROUP_ID = "__ungrouped__";
 
@@ -238,7 +238,7 @@ export function WorkspaceAssistantChat({
   assistants: ChatAssistantItem[];
   branch?: ChatBranchState | null;
   deployments: McpOption[];
-  initialMessages: AgentUIMessage[];
+  initialMessages: AssistantUIMessage[];
   providers: ProviderOption[];
   hasProviders: boolean;
   defaultModelSelection?: ModelSelection | null;

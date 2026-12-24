@@ -4197,6 +4197,7 @@
         "CHAT_MODEL_NOT_AVAILABLE": "The selected model is not in this provider's available model list.",
         "CHAT_MODEL_CAPABILITY_UNSUPPORTED": "The selected model does not support the text, tool, reasoning, or attachment capabilities needed for this turn."
       },
+      "emptyReply": "The model returned no content. Regenerate the reply or switch to another model.",
       "runFailures": {
         "CHAT_RUN_OUTCOME_UNKNOWN": "Chat execution was interrupted; remote effect outcome is unknown. Do not replay.",
         "CHAT_RUN_CANCELLED": "Chat turn cancelled.",
