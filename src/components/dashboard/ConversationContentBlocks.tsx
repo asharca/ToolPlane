@@ -25,6 +25,7 @@ import { FileCategoryGlyph } from "@/components/dashboard/FilePreviewDialog";
 import { SafeStreamdown } from "@/components/dashboard/SafeStreamdown";
 import { ConversationToolDiff } from "./ConversationToolDiff";
 import { ConversationToolOutput } from "@/components/dashboard/ConversationToolOutput";
+import { useRuntimeErrorText } from "@/components/dashboard/useRuntimeErrorText";
 import { SubagentActivity } from "./agents/SubagentActivity";
 import { ConversationTodoLists } from "./ConversationTodoLists";
 import { HookActivity, HookActivitySchema } from "./agents/HookActivity";
@@ -65,6 +66,7 @@ type DataStep = Extract<ContentStep, { kind: "data" }>;
 function dataStepContent(
   step: DataStep,
   t: ReturnType<typeof useTranslations<"console.work">>,
+  runtimeErrorText: ReturnType<typeof useRuntimeErrorText>,
 ): ReactNode | null {
   switch (step.type) {
     case "data-subagent-activity":
@@ -74,31 +76,15 @@ function dataStepContent(
       return parsed.success ? <HookActivity value={parsed.data} /> : null;
     }
     case "data-work-runtime": {
-      const data = step.data as {
-        runtimeKind?: string;
-        status?: string;
-        text?: string;
-      };
-      const runtime =
-        data.runtimeKind === "pi-sdk" || data.runtimeKind === "pi"
-          ? "Pi"
-          : data.runtimeKind === "omp"
-            ? "OMP"
-            : data.runtimeKind === "claude-code"
-              ? "Claude Code"
-              : data.runtimeKind === "dsh"
-                ? "DeepSeek Harness"
-                : "—";
-      if (data.status === "cancelled") {
+      // The process heading already says the turn was stopped or failed.
+      const data = step.data as { status?: string; text?: string };
+      const text = typeof data.text === "string" ? data.text.trim() : "";
+      if (text) {
         return (
           <p className="text-xs text-muted-foreground">
-            {t("runtimeCancelled", { runtime })}
+            {runtimeErrorText(text)?.text ??
+              (t.has(`failures.${text}`) ? t(`failures.${text}`) : text)}
           </p>
-        );
-      }
-      if (typeof data.text === "string" && data.text.trim()) {
-        return (
-          <p className="text-xs text-muted-foreground">{data.text.trim()}</p>
         );
       }
       return null;
@@ -539,6 +525,7 @@ function ConversationStepGroup({
   headless?: boolean;
 }) {
   const t = useTranslations("console.work");
+  const runtimeErrorText = useRuntimeErrorText();
   const summarize = useActionSummary();
   const [open, toggle] = useStepOpen(true);
   const rows = entries.map(({ step, thought, followUp }) =>
@@ -551,7 +538,7 @@ function ConversationStepGroup({
       />
     ) : (
       <div key={step.id} className="min-w-0 py-0.5 text-[13px]">
-        {dataStepContent(step, t)}
+        {dataStepContent(step, t, runtimeErrorText)}
       </div>
     ),
   );
@@ -634,13 +621,20 @@ function ConversationProcessBlockView({
   const p = useTranslations("console.work.process");
   const formatDuration = useProcessDuration();
   const summarize = useActionSummary();
+  const runtimeErrorText = useRuntimeErrorText();
   const working = block.status === "working";
   const visibleTimeline = useMemo(
     () =>
       timelineSteps(block.steps).filter(
-        ({ step }) => step.kind !== "data" || dataStepContent(step, t) != null,
+        ({ step }) =>
+          step.kind !== "data" ||
+          // The attached error card already says why this turn failed.
+          (!(
+            suppressEmptyProcessFailure && step.type === "data-work-runtime"
+          ) &&
+            dataStepContent(step, t, runtimeErrorText) != null),
       ),
-    [block.steps, t],
+    [block.steps, runtimeErrorText, suppressEmptyProcessFailure, t],
   );
   const items = useMemo(() => processItems(visibleTimeline), [visibleTimeline]);
   // Running, awaiting, failed and stopped work stays open; finished work folds

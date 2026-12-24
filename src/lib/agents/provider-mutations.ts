@@ -5,6 +5,7 @@ import {
 } from "@/lib/workspace/scope";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { defineFailures, type FailureCodeOf } from "@/lib/errors/registry";
 import { writeAudit } from "@/lib/observability/audit";
 import {
   defaultProviderModel,
@@ -296,7 +297,18 @@ export async function setProviderModels(
   });
 }
 
-export class ProviderModelError extends Error {}
+const providerModelFailures = defineFailures({
+  provider_not_found: "Provider not found.",
+  model_not_found: "Model not found.",
+  model_id_taken: "A model with that ID already exists.",
+  model_in_use: "This model is in use and cannot be removed.",
+});
+
+export class ProviderModelError extends Error {
+  constructor(readonly code: FailureCodeOf<typeof providerModelFailures>) {
+    super(providerModelFailures.text(code));
+  }
+}
 
 export async function addProviderModels(
   workspaceId: string,
@@ -305,13 +317,13 @@ export async function addProviderModels(
 ) {
   await db.$transaction(async (tx) => {
     const provider = await lockProvider(tx, workspaceId, providerId);
-    if (!provider) throw new ProviderModelError("Provider not found.");
+    if (!provider) throw new ProviderModelError("provider_not_found");
     const requestedIds = models.map(({ modelId }) => modelId);
     if (
       new Set(requestedIds).size !== requestedIds.length ||
       requestedIds.some((modelId) => provider.models.includes(modelId))
     ) {
-      throw new ProviderModelError("A model with that ID already exists.");
+      throw new ProviderModelError("model_id_taken");
     }
     await tx.providerModel.createMany({
       data: models.map((model) => ({
@@ -344,9 +356,9 @@ export async function updateProviderModel(
 ) {
   await db.$transaction(async (tx) => {
     const provider = await lockProvider(tx, workspaceId, providerId);
-    if (!provider) throw new ProviderModelError("Provider not found.");
+    if (!provider) throw new ProviderModelError("provider_not_found");
     if (!provider.models.includes(model.modelId)) {
-      throw new ProviderModelError("Model not found.");
+      throw new ProviderModelError("model_not_found");
     }
     const stored = await tx.providerModel.findUnique({
       where: { providerId_modelId: { providerId, modelId: model.modelId } },
@@ -380,14 +392,14 @@ export async function deleteProviderModel(
 ) {
   await db.$transaction(async (tx) => {
     if (!(await lockProvider(tx, workspaceId, providerId))) {
-      throw new ProviderModelError("Provider not found.");
+      throw new ProviderModelError("provider_not_found");
     }
     const provider = await tx.modelProvider.findUnique({
       where: { id: providerId },
       select: { models: true },
     });
     if (!provider?.models.includes(modelId))
-      throw new ProviderModelError("Model not found.");
+      throw new ProviderModelError("model_not_found");
     const [agent, assistant, knowledgeBase, workspace] = await Promise.all([
       tx.agent.findFirst({
         where: { workspaceId, providerId, model: modelId },
@@ -413,9 +425,7 @@ export async function deleteProviderModel(
       }),
     ]);
     if (agent || assistant || knowledgeBase || workspace) {
-      throw new ProviderModelError(
-        "This model is in use and cannot be removed.",
-      );
+      throw new ProviderModelError("model_in_use");
     }
     await tx.providerModel.deleteMany({ where: { providerId, modelId } });
     await tx.modelProvider.update({
