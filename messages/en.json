@@ -4718,7 +4718,6 @@
         "attributes": "Attributes"
       },
       "runtimeWorking": "{runtime} is working in the sandbox",
-      "runtimeCancelled": "{runtime} stopped",
       "usingTool": "Using {tool}",
       "toolRunning": "Running",
       "toolAwaiting": "Awaiting confirmation",
