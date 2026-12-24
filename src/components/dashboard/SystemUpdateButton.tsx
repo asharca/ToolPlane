@@ -425,34 +425,37 @@ export function SystemUpdateButton({
           open={compact ? undefined : false}
           side="right"
         >
-          <MorphPopoverTrigger>
-            <Button
-              type="button"
-              aria-label={triggerLabel}
-              variant="ghost"
-              className="relative h-9 w-full shrink-0 justify-start gap-2 rounded-lg px-2 text-sm font-normal text-foreground hover:bg-foreground/5"
-            >
-              <span
-                aria-hidden="true"
-                className="grid size-5 shrink-0 place-items-center"
+          {/* MorphPopoverTrigger takes no ref, so the tooltip needs its own element. */}
+          <div>
+            <MorphPopoverTrigger>
+              <Button
+                type="button"
+                aria-label={triggerLabel}
+                variant="ghost"
+                className="relative h-9 w-full shrink-0 justify-start gap-2 rounded-lg px-2 text-sm font-normal text-foreground hover:bg-foreground/5"
               >
-                {busy ? (
-                  <RefreshCw className="size-[18px] shrink-0 animate-spin" />
-                ) : (
-                  <ArrowUpCircle className="size-[18px] shrink-0" />
-                )}
-              </span>
-              {compact ? null : (
-                <span className="truncate">{settingsT("systemUpdate")}</span>
-              )}
-              {hasUpdate ? (
                 <span
                   aria-hidden="true"
-                  className={`absolute size-2 rounded-full bg-(--color-warning) ${compact ? "right-1.5 top-1.5" : "right-2 top-1/2 -translate-y-1/2"}`}
-                />
-              ) : null}
-            </Button>
-          </MorphPopoverTrigger>
+                  className="grid size-5 shrink-0 place-items-center"
+                >
+                  {busy ? (
+                    <RefreshCw className="size-[18px] shrink-0 animate-spin" />
+                  ) : (
+                    <ArrowUpCircle className="size-[18px] shrink-0" />
+                  )}
+                </span>
+                {compact ? null : (
+                  <span className="truncate">{settingsT("systemUpdate")}</span>
+                )}
+                {hasUpdate ? (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute size-2 rounded-full bg-(--color-warning) ${compact ? "right-1.5 top-1.5" : "right-2 top-1/2 -translate-y-1/2"}`}
+                  />
+                ) : null}
+              </Button>
+            </MorphPopoverTrigger>
+          </div>
         </Tooltip>
 
         <MorphPopoverContent
