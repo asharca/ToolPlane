@@ -28,14 +28,21 @@ const WORKSPACE_SECTIONS = new Set([
   "work",
 ]);
 
+const FULL_WIDTH_LETTER =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
 export function workspaceInitials(name: string): string {
   const words = name.trim().split(/\s+/u);
-  return (
+  const letters =
     words.length > 1
       ? words.map((word) => Array.from(word)[0])
-      : Array.from(words[0] || "W")
-  )
-    .slice(0, 2)
+      : Array.from(words[0] || "W");
+  // One full-width letter fills the avatar; two would wrap.
+  return letters
+    .slice(
+      0,
+      letters.slice(0, 2).some((l) => FULL_WIDTH_LETTER.test(l)) ? 1 : 2,
+    )
     .join("")
     .toLocaleUpperCase();
 }

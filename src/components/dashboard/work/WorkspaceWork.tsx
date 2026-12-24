@@ -653,6 +653,8 @@ export function WorkspaceWork({
       : selected
         ? workHref(slug, selected.id)
         : `/app/${encodeURIComponent(slug)}/work`;
+  const needsFirstAgent = providers.length > 0 && !agents.length;
+  const newAgentHref = `/app/${encodeURIComponent(slug)}/agents?create=1&returnTo=${encodeURIComponent(workReturnTo)}`;
   const selectedStatus = selected?.status;
   const selectedActive = Boolean(
     selectedStatus && ACTIVE_STATUSES.has(selectedStatus),
@@ -1462,9 +1464,7 @@ export function WorkspaceWork({
                             size="sm"
                             onClick={() => {
                               setAgentSwitcherOpen(false);
-                              router.push(
-                                `/app/${encodeURIComponent(slug)}/agents?create=1&returnTo=${encodeURIComponent(workReturnTo)}`,
-                              );
+                              router.push(newAgentHref);
                             }}
                             className="w-full justify-start gap-2 rounded-lg text-sm"
                           >
@@ -1746,7 +1746,9 @@ export function WorkspaceWork({
                     className={
                       selected || conversation || composer.pendingTurn
                         ? "min-h-0 flex-1"
-                        : "mt-auto min-h-0 flex-none"
+                        : needsFirstAgent
+                          ? "my-auto min-h-0 flex-none"
+                          : "mt-auto min-h-0 flex-none"
                     }
                   >
                     {selected || conversation || composer.pendingTurn ? (
@@ -1843,8 +1845,23 @@ export function WorkspaceWork({
                             {agent?.description &&
                             agent.description.trim() !== agent.name.trim()
                               ? agent.description
-                              : t("emptyDescription")}
+                              : t(
+                                  needsFirstAgent
+                                    ? "noAgentsDescription"
+                                    : "emptyDescription",
+                                )}
                           </p>
+                          {needsFirstAgent ? (
+                            <Button
+                              onClick={() => router.push(newAgentHref)}
+                              variant="primary"
+                              size="sm"
+                              className="mt-6 gap-2 rounded-full px-5"
+                            >
+                              <Plus className="size-4" />
+                              {t("newAgent")}
+                            </Button>
+                          ) : null}
                           {agent?.mcpToolsUpdated ? (
                             <McpToolsUpdatedNote {...agent.mcpToolsUpdated} />
                           ) : null}
