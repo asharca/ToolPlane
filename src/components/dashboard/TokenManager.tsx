@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useMemo, useState } from "react";
-import { useLocale, useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -161,7 +161,7 @@ export function TokenManager({
 }) {
   const t = useTranslations("console.tokens");
   const common = useTranslations("common");
-  const locale = useLocale();
+  const format = useFormatter();
   const router = useRouter();
   const idPrefix = useId();
   const [state, formAction] = useActionState<TokenState, FormData>(
@@ -214,9 +214,7 @@ export function TokenManager({
   const formatShortDate = (iso: string) => {
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return iso;
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(
-      parsed,
-    );
+    return format.dateTime(parsed, { dateStyle: "medium" });
   };
 
   const activeNewToken =
@@ -729,6 +727,9 @@ export function TokenManager({
                       if (activeNewToken?.startsWith(token.prefix)) {
                         setDismissedToken(activeNewToken);
                       }
+                      setApiCreatedToken((current) =>
+                        current?.startsWith(token.prefix) ? null : current,
+                      );
                     }}
                     className="shrink-0"
                   />

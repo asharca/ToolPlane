@@ -72,9 +72,13 @@ export function DashboardChrome({
   const commonT = useTranslations("common");
   const pathname = usePathname() ?? "";
   const workspaceBase = `/app/${slug}/`;
-  const activeSegment = pathname.startsWith(workspaceBase)
-    ? pathname.slice(workspaceBase.length).split("/")[0]
+  const activePath = pathname.startsWith(workspaceBase)
+    ? pathname.slice(workspaceBase.length)
     : "";
+  const activeSegment = activePath.split("/")[0];
+  const mobileSegment = activePath.startsWith("settings/tokens")
+    ? "settings/tokens"
+    : activeSegment;
   const isDualSidebarRoute =
     activeSegment === "chat" ||
     activeSegment === "work" ||
@@ -104,7 +108,7 @@ export function DashboardChrome({
     FEEDBACK_NAV_ITEM,
     { segment: "agents", labelKey: "agents" },
     { segment: "notifications", labelKey: "notifications" },
-  ].find((item) => item.segment === activeSegment);
+  ].find((item) => item.segment === mobileSegment);
   const mobilePageTitle = mobilePageItem ? t(mobilePageItem.labelKey) : null;
 
   useEffect(() => {
