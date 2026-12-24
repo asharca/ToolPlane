@@ -20,7 +20,6 @@ import {
   Activity,
   ArrowLeft,
   ArrowUpRight,
-  ChevronDown,
   CopyPlus,
   KeyRound,
   LogIn,
@@ -805,32 +804,13 @@ export default async function DeploymentInspectorPage({
                   deploymentId={deploymentId}
                   view={configView}
                 />
-                <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span className="flex items-center gap-2">
-                      <span>{t("configRevisionsCollapse")}</span>
-                      <AnimatedBadge
-                        status="neutral"
-                        size="sm"
-                        showIcon={false}
-                      >
-                        {configView.revisions.length}
-                      </AnimatedBadge>
-                    </span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <McpConfigRevisions
-                      workspace={slug}
-                      deploymentId={deploymentId}
-                      revisions={configView.revisions}
-                      canManage={configView.canManage}
-                    />
-                  </div>
-                </details>
+
+                <McpConfigRevisions
+                  workspace={slug}
+                  deploymentId={deploymentId}
+                  revisions={configView.revisions}
+                  canManage={configView.canManage}
+                />
               </div>
               <div className="min-w-0 space-y-6">
                 <McpConfigVariablesPanel
@@ -840,80 +820,40 @@ export default async function DeploymentInspectorPage({
                   variables={configView.variables}
                   canManage={configView.canManage}
                 />
-                <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span>{t("resolvedConfigCollapse")}</span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <McpConfigResolvedPanel
-                      workspace={slug}
-                      deploymentId={deploymentId}
-                      resolved={configView.resolved}
-                      canManage={configView.canManage}
-                    />
-                  </div>
-                </details>
+
+                <McpConfigResolvedPanel
+                  workspace={slug}
+                  deploymentId={deploymentId}
+                  resolved={configView.resolved}
+                  canManage={configView.canManage}
+                />
+
                 {configView.kind !== "remote" ? (
-                  <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                      <span className="flex items-center gap-2">
-                        <span>{t("runtimeFilesCollapse")}</span>
-                        <AnimatedBadge
-                          status="neutral"
-                          size="sm"
-                          showIcon={false}
-                        >
-                          {dep.configFiles.length}
-                        </AnimatedBadge>
-                      </span>
-                      <ChevronDown
-                        className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    <div className="border-t border-border p-4">
-                      <RuntimeFilesEditor
-                        workspace={slug}
-                        deploymentId={deploymentId}
-                        relativePathArgumentsWork={
-                          dep.source === "config" && envCfg.command !== "docker"
-                        }
-                        initialFiles={dep.configFiles.map((file) => ({
-                          id: file.id,
-                          path: file.path,
-                          size: file.size,
-                          updatedAt: file.updatedAt.toISOString(),
-                        }))}
-                      />
-                    </div>
-                  </details>
+                  <RuntimeFilesEditor
+                    workspace={slug}
+                    deploymentId={deploymentId}
+                    relativePathArgumentsWork={
+                      dep.source === "config" && envCfg.command !== "docker"
+                    }
+                    initialFiles={dep.configFiles.map((file) => ({
+                      id: file.id,
+                      path: file.path,
+                      size: file.size,
+                      updatedAt: file.updatedAt.toISOString(),
+                    }))}
+                  />
                 ) : null}
                 {supportsAgentSandboxPlacement(dep) ? (
-                  <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                      <span>{t("placementCollapse")}</span>
-                      <ChevronDown
-                        className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    <div className="border-t border-border p-4">
-                      <DashboardPanel
-                        title={t("agentSandboxPlacement")}
-                        description={t("agentSandboxPlacementDescription")}
-                      >
-                        <McpSandboxPlacementEditor
-                          workspace={slug}
-                          deploymentId={deploymentId}
-                          initialEnabled={mcpRunsInAgentSandbox(dep)}
-                        />
-                      </DashboardPanel>
-                    </div>
-                  </details>
+                  <DashboardPanel
+                    title={t("agentSandboxPlacement")}
+                    description={t("agentSandboxPlacementDescription")}
+                  >
+                    <McpSandboxPlacementEditor
+                      workspace={slug}
+                      deploymentId={deploymentId}
+                      initialEnabled={mcpRunsInAgentSandbox(dep)}
+                    />
+                  </DashboardPanel>
                 ) : null}
               </div>
             </div>
@@ -926,27 +866,17 @@ export default async function DeploymentInspectorPage({
                 canManage={canManage}
               />
               {supportsAgentSandboxPlacement(dep) ? (
-                <details className="group max-w-4xl overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span>{t("placementCollapse")}</span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <DashboardPanel
-                      title={t("agentSandboxPlacement")}
-                      description={t("agentSandboxPlacementDescription")}
-                    >
-                      <McpSandboxPlacementEditor
-                        workspace={slug}
-                        deploymentId={deploymentId}
-                        initialEnabled={mcpRunsInAgentSandbox(dep)}
-                      />
-                    </DashboardPanel>
-                  </div>
-                </details>
+                <DashboardPanel
+                  className="max-w-4xl"
+                  title={t("agentSandboxPlacement")}
+                  description={t("agentSandboxPlacementDescription")}
+                >
+                  <McpSandboxPlacementEditor
+                    workspace={slug}
+                    deploymentId={deploymentId}
+                    initialEnabled={mcpRunsInAgentSandbox(dep)}
+                  />
+                </DashboardPanel>
               ) : null}
             </div>
           )
@@ -1037,66 +967,43 @@ export default async function DeploymentInspectorPage({
                 {(configView?.kind ??
                   (dep.source === "remote" ? "remote" : "stdio")) ===
                 "stdio" ? (
-                  <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                      <span>{t("runtimeTargetCollapse")}</span>
-                      <ChevronDown
-                        className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    <div className="border-t border-border p-4">
-                      <McpRuntimeTargetControl
-                        workspace={slug}
-                        deploymentId={deploymentId}
-                        kind="stdio"
-                        initialTarget={
-                          configView?.runtime.target ??
-                          (dep as { runtimeTarget?: McpRuntimeTarget })
-                            .runtimeTarget ??
-                          "managed"
-                        }
-                        initialSandboxId={
-                          configView?.runtime.sandboxId ??
-                          (dep as { runtimeSandboxId?: string | null })
-                            .runtimeSandboxId ??
-                          null
-                        }
-                        sandboxes={configView?.runtime.sandboxes ?? []}
-                        canManage={configView?.canManage ?? canManage}
-                      />
-                    </div>
-                  </details>
+                  <McpRuntimeTargetControl
+                    workspace={slug}
+                    deploymentId={deploymentId}
+                    kind="stdio"
+                    initialTarget={
+                      configView?.runtime.target ??
+                      (dep as { runtimeTarget?: McpRuntimeTarget })
+                        .runtimeTarget ??
+                      "managed"
+                    }
+                    initialSandboxId={
+                      configView?.runtime.sandboxId ??
+                      (dep as { runtimeSandboxId?: string | null })
+                        .runtimeSandboxId ??
+                      null
+                    }
+                    sandboxes={configView?.runtime.sandboxes ?? []}
+                    canManage={configView?.canManage ?? canManage}
+                  />
                 ) : null}
 
-                <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span>{t("samplingCollapse")}</span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <McpSamplingToggle
-                      workspace={slug}
-                      deploymentId={deploymentId}
-                      initialEnabled={
-                        configView?.samplingEnabled ??
-                        Boolean(
-                          (dep as { samplingEnabled?: boolean })
-                            .samplingEnabled,
-                        )
-                      }
-                      canManage={configView?.canManage ?? canManage}
-                    />
-                  </div>
-                </details>
+                <McpSamplingToggle
+                  workspace={slug}
+                  deploymentId={deploymentId}
+                  initialEnabled={
+                    configView?.samplingEnabled ??
+                    Boolean(
+                      (dep as { samplingEnabled?: boolean }).samplingEnabled,
+                    )
+                  }
+                  canManage={configView?.canManage ?? canManage}
+                />
 
-                <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
+                <DashboardPanel
+                  title={
                     <span className="flex items-center gap-2">
-                      <span>{t("governancePolicyCollapse")}</span>
+                      {t("governancePolicy")}
                       <AnimatedBadge
                         status="neutral"
                         size="sm"
@@ -1107,231 +1014,187 @@ export default async function DeploymentInspectorPage({
                         })}
                       </AnimatedBadge>
                     </span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="space-y-3 border-t border-border px-5 py-4 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-muted-foreground">
-                        {t("governancePolicyDefault")}
-                      </span>
-                      <AnimatedBadge
-                        status="neutral"
-                        size="sm"
-                        showIcon={false}
-                      >
-                        {parsedGovernancePolicy?.defaultAction ?? "allow"}
-                      </AnimatedBadge>
-                    </div>
-                    {parsedGovernancePolicy?.rules.length ? (
-                      <ul className="divide-y divide-border rounded-lg border border-border">
-                        {parsedGovernancePolicy.rules.map((rule) => (
-                          <li
-                            key={rule.id}
-                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">
-                                {rule.name}
-                              </p>
-                              {rule.toolName || rule.argPath ? (
-                                <p className="truncate font-mono text-[11px] text-muted-foreground">
-                                  {[rule.toolName, rule.argPath, rule.pattern]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </p>
-                              ) : null}
-                            </div>
-                            <AnimatedBadge
-                              status={
-                                rule.action === "block"
-                                  ? "danger"
-                                  : rule.action === "ask"
-                                    ? "warning"
-                                    : "neutral"
-                              }
-                              size="sm"
-                              showIcon={false}
-                            >
-                              {rule.action}
-                            </AnimatedBadge>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="text-muted-foreground">
-                        {t("governancePolicyEmpty")}
-                      </p>
-                    )}
+                  }
+                  bodyClassName="space-y-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      {t("governancePolicyDefault")}
+                    </span>
+                    <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                      {parsedGovernancePolicy?.defaultAction ?? "allow"}
+                    </AnimatedBadge>
                   </div>
-                </details>
+                  {parsedGovernancePolicy?.rules.length ? (
+                    <ul className="divide-y divide-border rounded-lg border border-border">
+                      {parsedGovernancePolicy.rules.map((rule) => (
+                        <li
+                          key={rule.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-foreground">
+                              {rule.name}
+                            </p>
+                            {rule.toolName || rule.argPath ? (
+                              <p className="truncate font-mono text-[11px] text-muted-foreground">
+                                {[rule.toolName, rule.argPath, rule.pattern]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                            ) : null}
+                          </div>
+                          <AnimatedBadge
+                            status={
+                              rule.action === "block"
+                                ? "danger"
+                                : rule.action === "ask"
+                                  ? "warning"
+                                  : "neutral"
+                            }
+                            size="sm"
+                            showIcon={false}
+                          >
+                            {rule.action}
+                          </AnimatedBadge>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      {t("governancePolicyEmpty")}
+                    </p>
+                  )}
+                </DashboardPanel>
               </div>
 
               <div className="min-w-0 space-y-5">
-                <details
-                  open={queryError === "mcpVersionResolutionFailed"}
-                  className="group overflow-hidden rounded-xl border border-border bg-card"
+                <DashboardPanel
+                  title={t("cloneMcp")}
+                  description={t("cloneMcpDescription")}
                 >
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span>{t("cloneCollapse")}</span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
+                  <form action={cloneDeploymentAction} className="space-y-4">
+                    <input type="hidden" name="workspace" value={slug} />
+                    <input
+                      type="hidden"
+                      name="deploymentId"
+                      value={deploymentId}
                     />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <DashboardPanel
-                      title={t("cloneMcp")}
-                      description={t("cloneMcpDescription")}
+                    <input
+                      type="hidden"
+                      name="copyEnvironmentVariables"
+                      value="false"
+                    />
+                    <input
+                      type="hidden"
+                      name="copyRuntimeFiles"
+                      value="false"
+                    />
+                    <label
+                      htmlFor="deployment-copy-name"
+                      className="block space-y-1.5 text-xs font-medium text-muted-foreground"
                     >
-                      <form
-                        action={cloneDeploymentAction}
-                        className="space-y-4"
-                      >
+                      {t("copyName")}
+                      <Input
+                        id="deployment-copy-name"
+                        name="name"
+                        defaultValue={defaultCloneName}
+                        required
+                        maxLength={80}
+                        pattern=".*\S.*"
+                        title={t("nameCannotBeBlank")}
+                      />
+                    </label>
+                    <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                      {t("cloneSensitiveDataHint")}
+                    </p>
+                    <div className="space-y-2.5">
+                      <div className="space-y-1 rounded-lg border border-border p-3">
+                        <FormCheckbox
+                          name="copyEnvironmentVariables"
+                          value="true"
+                          defaultChecked
+                          label={t("copyEnvironmentVariables")}
+                        />
+                        <span className="block pl-7 text-xs leading-5 text-muted-foreground">
+                          {t("copyEnvironmentVariablesDescription")}
+                        </span>
+                      </div>
+                      <div className="space-y-1 rounded-lg border border-border p-3">
+                        <FormCheckbox
+                          name="copyRuntimeFiles"
+                          value="true"
+                          defaultChecked
+                          label={t("copyRuntimeFiles")}
+                        />
+                        <span className="block pl-7 text-xs leading-5 text-muted-foreground">
+                          {t("copyRuntimeFilesDescription")}
+                        </span>
+                      </div>
+                    </div>
+                    <SubmitButton
+                      flash={false}
+                      pendingLabel={t("cloning")}
+                      variant="secondary"
+                      size="sm"
+                    >
+                      <CopyPlus className="size-3.5" />
+                      {t("clone")}
+                    </SubmitButton>
+                  </form>
+                </DashboardPanel>
+
+                <DashboardPanel
+                  title={t("maintenance")}
+                  description={t("maintenanceDescription")}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Activity className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                      <p className="text-sm leading-6 text-muted-foreground">
+                        {t("rebuildDescription")}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {running ? (
+                        <form action={restartDeploymentAction}>
+                          <input type="hidden" name="workspace" value={slug} />
+                          <input
+                            type="hidden"
+                            name="deploymentId"
+                            value={deploymentId}
+                          />
+                          <SubmitButton
+                            flash={false}
+                            pendingLabel={t("restarting")}
+                            variant="secondary"
+                            size="sm"
+                          >
+                            <RefreshCw className="size-3.5" />
+                            {t("restart")}
+                          </SubmitButton>
+                        </form>
+                      ) : null}
+                      <form action={rebuildDeploymentAction}>
                         <input type="hidden" name="workspace" value={slug} />
                         <input
                           type="hidden"
                           name="deploymentId"
                           value={deploymentId}
                         />
-                        <input
-                          type="hidden"
-                          name="copyEnvironmentVariables"
-                          value="false"
-                        />
-                        <input
-                          type="hidden"
-                          name="copyRuntimeFiles"
-                          value="false"
-                        />
-                        <label
-                          htmlFor="deployment-copy-name"
-                          className="block space-y-1.5 text-xs font-medium text-muted-foreground"
-                        >
-                          {t("copyName")}
-                          <Input
-                            id="deployment-copy-name"
-                            name="name"
-                            defaultValue={defaultCloneName}
-                            required
-                            maxLength={80}
-                            pattern=".*\S.*"
-                            title={t("nameCannotBeBlank")}
-                          />
-                        </label>
-                        <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                          {t("cloneSensitiveDataHint")}
-                        </p>
-                        <div className="space-y-2.5">
-                          <div className="space-y-1 rounded-lg border border-border p-3">
-                            <FormCheckbox
-                              name="copyEnvironmentVariables"
-                              value="true"
-                              defaultChecked
-                              label={t("copyEnvironmentVariables")}
-                            />
-                            <span className="block pl-7 text-xs leading-5 text-muted-foreground">
-                              {t("copyEnvironmentVariablesDescription")}
-                            </span>
-                          </div>
-                          <div className="space-y-1 rounded-lg border border-border p-3">
-                            <FormCheckbox
-                              name="copyRuntimeFiles"
-                              value="true"
-                              defaultChecked
-                              label={t("copyRuntimeFiles")}
-                            />
-                            <span className="block pl-7 text-xs leading-5 text-muted-foreground">
-                              {t("copyRuntimeFilesDescription")}
-                            </span>
-                          </div>
-                        </div>
                         <SubmitButton
                           flash={false}
-                          pendingLabel={t("cloning")}
+                          pendingLabel={t("rebuilding")}
                           variant="secondary"
                           size="sm"
                         >
-                          <CopyPlus className="size-3.5" />
-                          {t("clone")}
+                          <RefreshCw className="size-3.5" />
+                          {t("rebuild")}
                         </SubmitButton>
                       </form>
-                    </DashboardPanel>
+                    </div>
                   </div>
-                </details>
-
-                <details className="group overflow-hidden rounded-xl border border-border bg-card">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-                    <span>{t("maintenanceCollapse")}</span>
-                    <ChevronDown
-                      className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                  </summary>
-                  <div className="border-t border-border p-4">
-                    <DashboardPanel
-                      title={t("maintenance")}
-                      description={t("maintenanceDescription")}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-start gap-2.5">
-                          <Activity className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                          <p className="text-sm leading-6 text-muted-foreground">
-                            {t("rebuildDescription")}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {running ? (
-                            <form action={restartDeploymentAction}>
-                              <input
-                                type="hidden"
-                                name="workspace"
-                                value={slug}
-                              />
-                              <input
-                                type="hidden"
-                                name="deploymentId"
-                                value={deploymentId}
-                              />
-                              <SubmitButton
-                                flash={false}
-                                pendingLabel={t("restarting")}
-                                variant="secondary"
-                                size="sm"
-                              >
-                                <RefreshCw className="size-3.5" />
-                                {t("restart")}
-                              </SubmitButton>
-                            </form>
-                          ) : null}
-                          <form action={rebuildDeploymentAction}>
-                            <input
-                              type="hidden"
-                              name="workspace"
-                              value={slug}
-                            />
-                            <input
-                              type="hidden"
-                              name="deploymentId"
-                              value={deploymentId}
-                            />
-                            <SubmitButton
-                              flash={false}
-                              pendingLabel={t("rebuilding")}
-                              variant="secondary"
-                              size="sm"
-                            >
-                              <RefreshCw className="size-3.5" />
-                              {t("rebuild")}
-                            </SubmitButton>
-                          </form>
-                        </div>
-                      </div>
-                    </DashboardPanel>
-                  </div>
-                </details>
+                </DashboardPanel>
 
                 <DashboardPanel
                   title={t("dangerZone")}

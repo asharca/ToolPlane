@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const navigationState = {
@@ -294,85 +294,40 @@ function stubAgentSettingsFetch() {
 }
 
 describe("Console progressive disclosure & key consolidation", () => {
-  it("hides secondary sidebar items by default, persists toggle, and highlights Access & Keys on settings/tokens", async () => {
-    const user = userEvent.setup();
+  it("shows every sidebar destination and highlights Access & Keys on settings/tokens", () => {
     const { unmount } = renderSidebar("/app/acme/settings");
-
-    expect(
-      screen.getByRole("link", { name: "Assistants" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Agents" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "MCP" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Plugins" })).toBeInTheDocument();
+    for (const name of ["Agents", "Skills", "Sandboxes", "Access & Keys"])
+      expect(screen.getByRole("link", { name })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    expect(
-      screen.queryByRole("link", { name: "Access & Keys" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("link", { name: "Sandboxes" }),
-    ).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /Manage/i }));
-    expect(
-      screen.getByRole("link", { name: "Access & Keys" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sandboxes" })).toBeInTheDocument();
-    expect(localStorage.getItem("toolplane:sidebar-more:acme")).toBe("true");
-
     unmount();
-    localStorage.clear();
 
     renderSidebar("/app/acme/settings/tokens");
-    const accessLink = screen.getByRole("link", { name: "Access & Keys" });
-    expect(accessLink).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Access & Keys" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     expect(screen.getByRole("link", { name: "Settings" })).not.toHaveAttribute(
       "aria-current",
       "page",
     );
   });
 
-  it("collapses AgentSettings advanced group by default and resolves both toolApproval and streamRules to merged governance view", async () => {
+  it("lists every AgentSettings section and resolves streamRules to the merged governance view", async () => {
     stubAgentSettingsFetch();
     const user = userEvent.setup();
-
     const { unmount } = render(
       <CenterMorphModal open>
         <AgentSettings {...makeAgentSettingsProps()} />
       </CenterMorphModal>,
     );
-    const nav = screen.getByRole("navigation", {
-      name: "Agent configuration",
-    });
+    for (const name of ["Basic", "Sandboxes", "Tool Governance & Approvals"])
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
 
-    expect(nav.querySelector('button[aria-current="page"]')).toHaveTextContent(
-      "Basic",
-    );
-    expect(
-      screen.queryByRole("button", { name: "Sandboxes" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Tool Governance & Approvals" }),
-    ).not.toBeInTheDocument();
-
-    // Verify toolDiscoveryMode is exposed under MCP section
     await user.click(screen.getByRole("button", { name: "MCP" }));
     expect(screen.getByText("Tool discovery mode")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Basic" }));
-
-    const toggle = screen.getByRole("button", {
-      name: "Advanced Governance & Ops",
-    });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(
-      screen.getByRole("button", { name: "Tool Governance & Approvals" }),
-    ).toBeInTheDocument();
-
     unmount();
 
     render(
@@ -382,54 +337,14 @@ describe("Console progressive disclosure & key consolidation", () => {
         />
       </CenterMorphModal>,
     );
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "Advanced Governance & Ops" }),
-      ).toHaveAttribute("aria-expanded", "true");
-    });
     expect(
       screen.getByRole("button", { name: "Tool Governance & Approvals" }),
     ).toHaveAttribute("aria-current", "page");
-    expect(
-      screen.getByRole("heading", { name: "Tool Governance & Approvals" }),
-    ).toBeInTheDocument();
     expect(screen.getByText("Approval mode")).toBeInTheDocument();
     expect(screen.getByText("Streaming rules")).toBeInTheDocument();
   });
 
-  it("auto-expands AgentSettings advanced group when an advanced field becomes dirty", async () => {
-    stubAgentSettingsFetch();
-    const user = userEvent.setup();
-    render(
-      <CenterMorphModal open>
-        <AgentSettings {...makeAgentSettingsProps()} />
-      </CenterMorphModal>,
-    );
-
-    const toggle = screen.getByRole("button", {
-      name: "Advanced Governance & Ops",
-    });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-
-    // Open Advanced via mobile/hidden or expand, modify maxSteps, then collapse?
-    // Even simpler: open Advanced, change maxSteps to dirty, toggle closed -> stays expanded!
-    await user.click(toggle);
-    await user.click(screen.getByRole("button", { name: "Advanced" }));
-    const maxStepsInput = screen.getByLabelText(/Maximum tool-call rounds/i);
-    await user.clear(maxStepsInput);
-    await user.type(maxStepsInput, "25");
-    await user.click(screen.getByRole("button", { name: "Basic" }));
-
-    // Clicking toggle when dirty keeps advanced group expanded
-    await user.click(toggle);
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "Advanced Governance & Ops" }),
-      ).toHaveAttribute("aria-expanded", "true");
-    });
-  });
-
-  it("progressively discloses Scope & Quotas in TokenManager and renders AccessKeysHub inventory", async () => {
+  it("shows Scope & Quotas in TokenManager and renders AccessKeysHub inventory", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(
       async () =>
@@ -491,13 +406,6 @@ describe("Console progressive disclosure & key consolidation", () => {
       />,
     );
 
-    // Scope & Quotas toggle is present for scoped preset and collapsed by default.
-    const scopeToggle = screen.getByRole("button", { name: "Scope & Quotas" });
-    expect(scopeToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("GitHub MCP")).not.toBeInTheDocument();
-
-    await user.click(scopeToggle);
-    expect(scopeToggle).toHaveAttribute("aria-expanded", "true");
     // Shows human-readable deployment/agent names, never raw CUIDs.
     expect(screen.getByText("GitHub MCP")).toBeInTheDocument();
     expect(screen.getByText("Ops Bot")).toBeInTheDocument();
@@ -541,12 +449,10 @@ describe("Console progressive disclosure & key consolidation", () => {
     await user.click(
       screen.getByRole("button", { name: "Scoped Workspace Capability" }),
     );
-    expect(
-      screen.getByRole("button", { name: "Scope & Quotas" }),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Scope & Quotas")).toBeInTheDocument();
   });
 
-  it("collapses secondary panels on ExternalAppDetail and loads Usage Report on expand", async () => {
+  it("loads the usage report when ExternalAppDetail opens", async () => {
     const fetchMock = vi.fn(
       async () =>
         new Response(
@@ -581,7 +487,7 @@ describe("Console progressive disclosure & key consolidation", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const { container } = render(
+    render(
       <ExternalAppDetailView
         slug="acme"
         endpoint="https://app.example.com/api/openai/v1"
@@ -635,18 +541,6 @@ describe("Console progressive disclosure & key consolidation", () => {
     expect(
       screen.getByRole("link", { name: /Manage all keys in Access & Keys/i }),
     ).toHaveAttribute("href", "/app/acme/settings/tokens?tab=externalApps");
-
-    // All 4 secondary panels are <details> collapsed by default
-    const details = Array.from(container.querySelectorAll("details"));
-    expect(details).toHaveLength(4);
-    for (const el of details) {
-      expect(el.open).toBe(false);
-    }
-
-    // Open Usage Report
-    const usageDetails = details[3];
-    usageDetails.open = true;
-    fireEvent(usageDetails, new Event("toggle"));
 
     await waitFor(() => {
       expect(screen.getByText("$2.50")).toBeInTheDocument();
