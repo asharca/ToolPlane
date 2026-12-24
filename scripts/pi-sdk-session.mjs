@@ -1117,6 +1117,14 @@ function toolPatch(event) {
       : {}),
   };
 }
+// A retried attempt leaves the model context, so its partial text must leave
+// the reply and every live view of it too.
+function discardFailedReply() {
+  if (failedTextIndex === undefined) return;
+  texts.splice(failedTextIndex, 1);
+  failedTextIndex = undefined;
+  emit({ type: "reply_discarded" });
+}
 function event(event, source, sourceModel) {
   if (!active) return;
   if (!source && event.type === "queue_update" && queueRequest) {
@@ -1155,14 +1163,18 @@ function event(event, source, sourceModel) {
       emitQueue();
     }
   }
-  if (!source && event.type === "auto_retry_start")
+  if (!source && event.type === "auto_retry_start") {
     modelRetried = event.attempt;
+    discardFailedReply();
+  }
   if (
     !source &&
     event.type === "message_start" &&
     event.message?.role === "assistant"
-  )
+  ) {
     ruleText = "";
+    emit({ type: "reply_start" });
+  }
   if (event.type === "message_update") {
     const update = event.assistantMessageEvent;
     if (
@@ -1335,8 +1347,7 @@ function allowTransientStreamRetry(session) {
     // A fallback model gets a fresh retry budget.
     session._retryAttempt = 0;
     modelRetried = 0;
-    if (failedTextIndex !== undefined) texts.splice(failedTextIndex, 1);
-    failedTextIndex = undefined;
+    discardFailedReply();
     session._omitRecoveryAttempt(message);
     return true;
   };

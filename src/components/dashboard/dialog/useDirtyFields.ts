@@ -72,7 +72,9 @@ export function useDirtyFields(formRef: RefObject<HTMLFormElement | null>) {
     update();
   }, [formRef, update]);
 
-  // Delegation also covers forms mounted later inside a modal's portal.
+  // Delegation also covers forms mounted later inside a modal's portal. Edits are
+  // read while bubbling, after React's onChange: updating state in the capture
+  // phase re-renders controlled inputs with their old value and drops the edit.
   useEffect(() => {
     const onEdit = (event: Event) => {
       if (
@@ -88,12 +90,12 @@ export function useDirtyFields(formRef: RefObject<HTMLFormElement | null>) {
         });
       }
     };
-    document.addEventListener("input", onEdit, true);
-    document.addEventListener("change", onEdit, true);
+    document.addEventListener("input", onEdit);
+    document.addEventListener("change", onEdit);
     document.addEventListener("reset", onReset, true);
     return () => {
-      document.removeEventListener("input", onEdit, true);
-      document.removeEventListener("change", onEdit, true);
+      document.removeEventListener("input", onEdit);
+      document.removeEventListener("change", onEdit);
       document.removeEventListener("reset", onReset, true);
     };
   }, [formRef, update]);

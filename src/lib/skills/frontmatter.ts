@@ -85,6 +85,19 @@ export function parseSkillFrontmatter(content: string): Record<string, string> {
   return result;
 }
 
+/**
+ * Lists and agent prompts read the stored description, so saving SKILL.md must
+ * carry its frontmatter description over. Without the key, keep the stored one.
+ */
+export function frontmatterDescriptionUpdate(content: string): {
+  description?: string | null;
+} {
+  const description = parseSkillFrontmatter(content).description;
+  return description === undefined
+    ? {}
+    : { description: description.trim() || null };
+}
+
 export function normalizedSkillDescription(
   description: string | null | undefined,
   content?: string | null,
