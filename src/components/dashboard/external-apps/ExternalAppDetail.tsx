@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowUpRight, ChevronDown, KeyRound, Trash2 } from "lucide-react";
+import { ArrowUpRight, KeyRound, Trash2 } from "lucide-react";
 import { ConfirmSubmitButton } from "@/components/dashboard/ConfirmSubmitButton";
 import { CopyButton } from "@/components/dashboard/CopyButton";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
@@ -57,7 +57,6 @@ export function ExternalAppDetailView({
   appOrigin,
 }: SectionProps & { endpoint: string; appOrigin: string }) {
   const t = useTranslations("console.externalApps");
-  const widgetT = useTranslations("console.externalApps.widget");
   const router = useRouter();
   const { pending, run } = useExternalAppAction();
   return (
@@ -105,21 +104,12 @@ export function ExternalAppDetailView({
         </div>
       </DashboardPanel>
 
-      <details className="group overflow-hidden rounded-xl border border-border bg-card">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-          <span>{t("rateLimitsAndPolicy")}</span>
-          <ChevronDown
-            className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </summary>
-        <div className="border-t border-border p-4">
-          <Settings slug={slug} app={app} />
-        </div>
-      </details>
+      <DashboardPanel title={t("rateLimitsAndPolicy")}>
+        <Settings slug={slug} app={app} />
+      </DashboardPanel>
 
-      <details className="group overflow-hidden rounded-xl border border-border bg-card">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
+      <DashboardPanel
+        title={
           <span className="flex items-center gap-2">
             <span>{t("approvalWebhookTitle")}</span>
             {app.approvalWebhook?.url ? (
@@ -128,32 +118,12 @@ export function ExternalAppDetailView({
               </AnimatedBadge>
             ) : null}
           </span>
-          <ChevronDown
-            className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </summary>
-        <div className="border-t border-border p-4">
-          <ApprovalWebhookSettings slug={slug} app={app} />
-        </div>
-      </details>
+        }
+      >
+        <ApprovalWebhookSettings slug={slug} app={app} />
+      </DashboardPanel>
 
-      <details className="group overflow-hidden rounded-xl border border-border bg-card">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-          <span>{widgetT("title")}</span>
-          <ChevronDown
-            className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
-        </summary>
-        <div className="border-t border-border p-4">
-          <ExternalAppWidgetSection
-            slug={slug}
-            app={app}
-            appOrigin={appOrigin}
-          />
-        </div>
-      </details>
+      <ExternalAppWidgetSection slug={slug} app={app} appOrigin={appOrigin} />
 
       <UsageReportSection slug={slug} appId={app.id} />
 
@@ -541,6 +511,11 @@ function UsageReportSection({ slug, appId }: { slug: string; appId: string }) {
     }
   }
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load once per app; range changes load themselves.
+  useEffect(() => {
+    void loadUsage(range);
+  }, [slug, appId]);
+
   const formatCost = (usd: number | null) => {
     if (usd === null) return "—";
     return new Intl.NumberFormat(locale, {
@@ -552,148 +527,132 @@ function UsageReportSection({ slug, appId }: { slug: string; appId: string }) {
   };
 
   return (
-    <details
-      className="group overflow-hidden rounded-xl border border-border bg-card"
-      onToggle={(event) => {
-        if (event.currentTarget.open && !report && !loading) {
-          void loadUsage(range);
-        }
-      }}
-    >
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-foreground select-none hover:bg-muted/40">
-        <span>{t("usageReportTitle")}</span>
-        <ChevronDown
-          className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
-          aria-hidden="true"
-        />
-      </summary>
-      <div className="space-y-4 border-t border-border p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-2">
-            {(["7d", "30d"] as const).map((option) => (
-              <Button
-                key={option}
-                type="button"
-                size="sm"
-                variant={range === option ? "primary" : "secondary"}
-                disabled={loading}
-                onClick={() => {
-                  setRange(option);
-                  void loadUsage(option);
-                }}
-              >
-                {option === "7d" ? t("usageRange7d") : t("usageRange30d")}
-              </Button>
-            ))}
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={loading}
-            onClick={() => void loadUsage(range)}
-          >
-            {t("usageLoad")}
-          </Button>
+    <DashboardPanel title={t("usageReportTitle")} bodyClassName="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-2">
+          {(["7d", "30d"] as const).map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              variant={range === option ? "primary" : "secondary"}
+              disabled={loading}
+              onClick={() => {
+                setRange(option);
+                void loadUsage(option);
+              }}
+            >
+              {option === "7d" ? t("usageRange7d") : t("usageRange30d")}
+            </Button>
+          ))}
         </div>
-
-        {loading && !report ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t("usageLoading")}
-          </p>
-        ) : null}
-
-        {error ? (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        ) : null}
-
-        {report ? (
-          report.turns.total === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("usageNoData")}</p>
-          ) : (
-            <div className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                <div className="rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t("usageTotalTurns")}
-                  </p>
-                  <p className="mt-1 text-base font-semibold tabular-nums">
-                    {report.turns.total}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t("usageCompleted")}
-                  </p>
-                  <p className="mt-1 text-base font-semibold tabular-nums">
-                    {report.turns.completed}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t("usageFailed")}
-                  </p>
-                  <p className="mt-1 text-base font-semibold tabular-nums">
-                    {report.turns.failed}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t("usageAvgLatency")}
-                  </p>
-                  <p className="mt-1 text-base font-semibold tabular-nums">
-                    {report.turns.avgLatencyMs !== null
-                      ? `${Math.round(report.turns.avgLatencyMs)} ms`
-                      : "—"}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted-foreground">
-                    {t("usageCost")}
-                  </p>
-                  <p className="mt-1 text-base font-semibold tabular-nums">
-                    {formatCost(report.usage.costUsd)}
-                  </p>
-                </div>
-              </div>
-              {report.usage.inputTokens !== null &&
-              report.usage.outputTokens !== null ? (
-                <p className="text-xs text-muted-foreground">
-                  {t("usageTokens")}:{" "}
-                  <span className="font-mono tabular-nums text-foreground">
-                    {report.usage.inputTokens.toLocaleString(locale)} /{" "}
-                    {report.usage.outputTokens.toLocaleString(locale)}
-                  </span>
-                </p>
-              ) : null}
-              {report.byEndUser.length > 0 ? (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-foreground">
-                    {t("usageByEndUser")}
-                  </p>
-                  <ul className="divide-y divide-border rounded-lg border border-border text-xs">
-                    {report.byEndUser.slice(0, 10).map((entry) => (
-                      <li
-                        key={entry.endUser}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                      >
-                        <span className="font-mono text-foreground">
-                          {entry.endUser}
-                        </span>
-                        <span className="text-muted-foreground tabular-nums">
-                          {entry.turns} · {formatCost(entry.costUsd)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
-          )
-        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={loading}
+          onClick={() => void loadUsage(range)}
+        >
+          {t("usageLoad")}
+        </Button>
       </div>
-    </details>
+
+      {loading && !report ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("usageLoading")}
+        </p>
+      ) : null}
+
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+
+      {report ? (
+        report.turns.total === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("usageNoData")}</p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("usageTotalTurns")}
+                </p>
+                <p className="mt-1 text-base font-semibold tabular-nums">
+                  {report.turns.total}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("usageCompleted")}
+                </p>
+                <p className="mt-1 text-base font-semibold tabular-nums">
+                  {report.turns.completed}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("usageFailed")}
+                </p>
+                <p className="mt-1 text-base font-semibold tabular-nums">
+                  {report.turns.failed}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("usageAvgLatency")}
+                </p>
+                <p className="mt-1 text-base font-semibold tabular-nums">
+                  {report.turns.avgLatencyMs !== null
+                    ? `${Math.round(report.turns.avgLatencyMs)} ms`
+                    : "—"}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("usageCost")}
+                </p>
+                <p className="mt-1 text-base font-semibold tabular-nums">
+                  {formatCost(report.usage.costUsd)}
+                </p>
+              </div>
+            </div>
+            {report.usage.inputTokens !== null &&
+            report.usage.outputTokens !== null ? (
+              <p className="text-xs text-muted-foreground">
+                {t("usageTokens")}:{" "}
+                <span className="font-mono tabular-nums text-foreground">
+                  {report.usage.inputTokens.toLocaleString(locale)} /{" "}
+                  {report.usage.outputTokens.toLocaleString(locale)}
+                </span>
+              </p>
+            ) : null}
+            {report.byEndUser.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-foreground">
+                  {t("usageByEndUser")}
+                </p>
+                <ul className="divide-y divide-border rounded-lg border border-border text-xs">
+                  {report.byEndUser.slice(0, 10).map((entry) => (
+                    <li
+                      key={entry.endUser}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <span className="font-mono text-foreground">
+                        {entry.endUser}
+                      </span>
+                      <span className="text-muted-foreground tabular-nums">
+                        {entry.turns} · {formatCost(entry.costUsd)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        )
+      ) : null}
+    </DashboardPanel>
   );
 }

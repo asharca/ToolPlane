@@ -12,6 +12,7 @@ import {
   type ModelProviderOption,
   type ModelSelection,
 } from "@/components/dashboard/models/ModelPicker";
+import { DashboardPanel } from "../DashboardUI";
 import { notify } from "../Toaster";
 import type {
   EpisodeDto,
@@ -570,172 +571,165 @@ export function AgentEvolutionPanel({
           ) : null}
           {tab === "evaluations" ? (
             <div className="space-y-8">
-              <details className="rounded-xl border border-border bg-card">
-                <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-foreground select-none hover:bg-muted/40">
-                  {t("modelMigrationTitle")}
-                </summary>
-                <div className="space-y-4 border-t border-border px-4 py-4">
-                  <p className="text-xs text-muted-foreground">
-                    {t("modelMigrationHelp")}
-                  </p>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-foreground">
-                        {t("baselineVersion")}
-                      </span>
-                      <FormSelect
-                        label={t("baselineVersion")}
-                        value={
-                          migrationBaselineId ||
-                          currentRevisionId ||
-                          snapshot.overview.revisions[0]?.id ||
-                          ""
+              <DashboardPanel
+                title={t("modelMigrationTitle")}
+                description={t("modelMigrationHelp")}
+                bodyClassName="space-y-4"
+              >
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t("baselineVersion")}
+                    </span>
+                    <FormSelect
+                      label={t("baselineVersion")}
+                      value={
+                        migrationBaselineId ||
+                        currentRevisionId ||
+                        snapshot.overview.revisions[0]?.id ||
+                        ""
+                      }
+                      onValueChange={setMigrationBaselineId}
+                      disabled={busy}
+                      options={snapshot.overview.revisions.map((rev) => ({
+                        value: rev.id,
+                        label: `v${rev.version}`,
+                      }))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t("targetModel")}
+                    </span>
+                    {providers.length > 0 ? (
+                      <ModelPicker
+                        providers={providers}
+                        value={migrationModel}
+                        onSelect={setMigrationModel}
+                        pending={busy}
+                        trigger={
+                          <ModelPickerTrigger
+                            label={
+                              migrationModel?.model ?? t("selectTargetModel")
+                            }
+                            placeholder={!migrationModel}
+                            provider={
+                              providers.find(
+                                (p) => p.id === migrationModel?.providerId,
+                              )?.name
+                            }
+                            aria-label={t("targetModel")}
+                            disabled={busy}
+                          />
                         }
-                        onValueChange={setMigrationBaselineId}
-                        disabled={busy}
-                        options={snapshot.overview.revisions.map((rev) => ({
-                          value: rev.id,
-                          label: `v${rev.version}`,
-                        }))}
                       />
-                    </div>
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-foreground">
-                        {t("targetModel")}
-                      </span>
-                      {providers.length > 0 ? (
-                        <ModelPicker
-                          providers={providers}
-                          value={migrationModel}
-                          onSelect={setMigrationModel}
-                          pending={busy}
-                          trigger={
-                            <ModelPickerTrigger
-                              label={
-                                migrationModel?.model ?? t("selectTargetModel")
-                              }
-                              placeholder={!migrationModel}
-                              provider={
-                                providers.find(
-                                  (p) => p.id === migrationModel?.providerId,
-                                )?.name
-                              }
-                              aria-label={t("targetModel")}
-                              disabled={busy}
-                            />
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        {t("selectTargetModel")}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {snapshot.cases.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t("cases")}
+                    </span>
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border p-2.5">
+                      {snapshot.cases.map((item) => (
+                        <FormCheckbox
+                          key={item.id}
+                          disabled={busy || !execute}
+                          checked={migrationCaseIds.includes(item.id)}
+                          label={item.name}
+                          onCheckedChange={(checked) =>
+                            setMigrationCaseIds((prev) =>
+                              checked
+                                ? [...prev, item.id]
+                                : prev.filter((id) => id !== item.id),
+                            )
                           }
                         />
-                      ) : (
-                        <p className="text-xs text-muted-foreground">
-                          {t("selectTargetModel")}
-                        </p>
-                      )}
+                      ))}
                     </div>
                   </div>
-                  {snapshot.cases.length > 0 ? (
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-foreground">
-                        {t("cases")}
-                      </span>
-                      <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border p-2.5">
-                        {snapshot.cases.map((item) => (
-                          <FormCheckbox
-                            key={item.id}
-                            disabled={busy || !execute}
-                            checked={migrationCaseIds.includes(item.id)}
-                            label={item.name}
-                            onCheckedChange={(checked) =>
-                              setMigrationCaseIds((prev) =>
-                                checked
-                                  ? [...prev, item.id]
-                                  : prev.filter((id) => id !== item.id),
-                              )
-                            }
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        busy ||
-                        !execute ||
-                        !migrationModel ||
-                        migrationCaseIds.filter((id) =>
-                          snapshot.cases.some((c) => c.id === id),
-                        ).length === 0
-                      }
-                      onClick={() => {
-                        const validCaseIds = migrationCaseIds.filter((id) =>
-                          snapshot.cases.some((c) => c.id === id),
-                        );
-                        const baselineId =
-                          migrationBaselineId ||
-                          currentRevisionId ||
-                          snapshot.overview.revisions[0]?.id;
-                        if (!migrationModel || validCaseIds.length === 0)
-                          return;
-                        void mutate("evaluations", "POST", {
-                          ...(baselineId
-                            ? { baselineRevisionId: baselineId }
-                            : {}),
-                          candidateModelOverride: migrationModel,
-                          caseIds: validCaseIds,
-                        });
-                      }}
-                    >
-                      {t("runMigrationEval")}
-                    </Button>
-                    <span className="text-xs text-muted-foreground">
-                      {t("selectedCases", {
-                        count: migrationCaseIds.filter((id) =>
-                          snapshot.cases.some((c) => c.id === id),
-                        ).length,
-                      })}
-                    </span>
-                  </div>
-                  {snapshot.evaluations.some((ev) => ev.migrationSummary) ? (
-                    <div className="space-y-2 border-t border-border pt-3">
-                      {snapshot.evaluations
-                        .filter((ev) => ev.migrationSummary)
-                        .map((ev) => {
-                          const summary = ev.migrationSummary;
-                          if (!summary) return null;
-                          const costSign = summary.costDeltaMicros.startsWith(
-                            "-",
-                          )
-                            ? "-"
-                            : "+";
-                          const absCostMicros = summary.costDeltaMicros.replace(
-                            /^-/,
-                            "",
-                          );
-                          return (
-                            <RecordCard
-                              key={ev.id}
-                              title={`${t("migrationSummaryLabel")}: ${summary.candidateModel.model}`}
-                              meta={`${t(`verdict.${summary.pareto}`)} · ${format.date(ev.createdAt)}`}
-                            >
-                              <p className="text-xs text-muted-foreground">
-                                {t("qualityDelta")}:{" "}
-                                {summary.qualityDelta >= 0 ? "+" : ""}
-                                {Math.round(summary.qualityDelta * 100)}% ·{" "}
-                                {t("costDelta")}: {costSign}
-                                {format.money(absCostMicros)} ·{" "}
-                                {t("toolErrorDelta")}:{" "}
-                                {summary.toolErrorRateDelta >= 0 ? "+" : ""}
-                                {Math.round(summary.toolErrorRateDelta * 100)}%
-                              </p>
-                            </RecordCard>
-                          );
-                        })}
-                    </div>
-                  ) : null}
+                ) : null}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      busy ||
+                      !execute ||
+                      !migrationModel ||
+                      migrationCaseIds.filter((id) =>
+                        snapshot.cases.some((c) => c.id === id),
+                      ).length === 0
+                    }
+                    onClick={() => {
+                      const validCaseIds = migrationCaseIds.filter((id) =>
+                        snapshot.cases.some((c) => c.id === id),
+                      );
+                      const baselineId =
+                        migrationBaselineId ||
+                        currentRevisionId ||
+                        snapshot.overview.revisions[0]?.id;
+                      if (!migrationModel || validCaseIds.length === 0) return;
+                      void mutate("evaluations", "POST", {
+                        ...(baselineId
+                          ? { baselineRevisionId: baselineId }
+                          : {}),
+                        candidateModelOverride: migrationModel,
+                        caseIds: validCaseIds,
+                      });
+                    }}
+                  >
+                    {t("runMigrationEval")}
+                  </Button>
+                  <span className="text-xs text-muted-foreground">
+                    {t("selectedCases", {
+                      count: migrationCaseIds.filter((id) =>
+                        snapshot.cases.some((c) => c.id === id),
+                      ).length,
+                    })}
+                  </span>
                 </div>
-              </details>
+                {snapshot.evaluations.some((ev) => ev.migrationSummary) ? (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    {snapshot.evaluations
+                      .filter((ev) => ev.migrationSummary)
+                      .map((ev) => {
+                        const summary = ev.migrationSummary;
+                        if (!summary) return null;
+                        const costSign = summary.costDeltaMicros.startsWith("-")
+                          ? "-"
+                          : "+";
+                        const absCostMicros = summary.costDeltaMicros.replace(
+                          /^-/,
+                          "",
+                        );
+                        return (
+                          <RecordCard
+                            key={ev.id}
+                            title={`${t("migrationSummaryLabel")}: ${summary.candidateModel.model}`}
+                            meta={`${t(`verdict.${summary.pareto}`)} · ${format.date(ev.createdAt)}`}
+                          >
+                            <p className="text-xs text-muted-foreground">
+                              {t("qualityDelta")}:{" "}
+                              {summary.qualityDelta >= 0 ? "+" : ""}
+                              {Math.round(summary.qualityDelta * 100)}% ·{" "}
+                              {t("costDelta")}: {costSign}
+                              {format.money(absCostMicros)} ·{" "}
+                              {t("toolErrorDelta")}:{" "}
+                              {summary.toolErrorRateDelta >= 0 ? "+" : ""}
+                              {Math.round(summary.toolErrorRateDelta * 100)}%
+                            </p>
+                          </RecordCard>
+                        );
+                      })}
+                  </div>
+                ) : null}
+              </DashboardPanel>
               <EvolutionEvaluations
                 cases={snapshot.cases}
                 proposals={snapshot.proposals}

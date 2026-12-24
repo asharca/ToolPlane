@@ -1,7 +1,6 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Button, type ButtonProps } from "@/components/motion/button/base";
 import { CenterMorphModalClose } from "@/components/motion/center-morph-modal";
@@ -104,10 +103,6 @@ export type DialogNavItem = {
   icon?: ReactNode;
   dirty?: boolean;
   disabled?: boolean;
-  /** Starts a new group, set apart by whitespace only. */
-  separated?: boolean;
-  /** Optional collapsible group identifier. */
-  group?: string;
 };
 
 export function DialogNav({
@@ -116,7 +111,6 @@ export function DialogNav({
   onSelect,
   label,
   footer,
-  collapsibleGroup,
   className,
 }: {
   items: DialogNavItem[];
@@ -125,52 +119,11 @@ export function DialogNav({
   label?: string;
   /** Quiet status shown under the navigation, e.g. the published version. */
   footer?: ReactNode;
-  collapsibleGroup?: {
-    id: string;
-    label: string;
-    open: boolean;
-    onToggle: () => void;
-    dirty?: boolean;
-  };
   className?: string;
 }) {
   const t = useTranslations("common");
   const navLabel = label ?? t("edit");
   const onSidebarScroll = useSidebarScroll();
-  const primaryItems = collapsibleGroup
-    ? items.filter((item) => item.group !== collapsibleGroup.id)
-    : items;
-  const groupedItems = collapsibleGroup
-    ? items.filter((item) => item.group === collapsibleGroup.id)
-    : [];
-
-  const renderNavButton = (item: DialogNavItem) => (
-    <div key={item.id}>
-      <Button
-        disabled={item.disabled}
-        type="button"
-        size="md"
-        variant="ghost"
-        aria-current={active === item.id ? "page" : undefined}
-        onClick={() => onSelect(item.id)}
-        className={cn(
-          "h-9 w-full justify-start rounded-lg px-3 text-sm [&_svg]:size-4",
-          active === item.id && "bg-muted font-medium text-foreground",
-        )}
-      >
-        {item.icon}
-        <span className="min-w-0 truncate">{item.label}</span>
-        {item.dirty ? (
-          <span
-            className="ml-auto size-1.5 shrink-0 rounded-full bg-primary"
-            role="img"
-            aria-label={t("modified")}
-          />
-        ) : null}
-      </Button>
-    </div>
-  );
-
   return (
     <aside
       onScroll={onSidebarScroll}
@@ -191,40 +144,32 @@ export function DialogNav({
         }))}
       />
       <nav aria-label={navLabel} className="hidden flex-1 space-y-0.5 md:block">
-        {primaryItems.map(renderNavButton)}
-        {collapsibleGroup && groupedItems.length > 0 ? (
-          <div className="pt-2">
+        {items.map((item) => (
+          <div key={item.id}>
             <Button
+              disabled={item.disabled}
               type="button"
               size="md"
               variant="ghost"
-              aria-expanded={collapsibleGroup.open}
-              onClick={collapsibleGroup.onToggle}
-              className="h-9 w-full justify-between rounded-lg px-3 text-xs font-medium text-muted-foreground hover:text-foreground"
+              aria-current={active === item.id ? "page" : undefined}
+              onClick={() => onSelect(item.id)}
+              className={cn(
+                "h-9 w-full justify-start rounded-lg px-3 text-sm [&_svg]:size-4",
+                active === item.id && "bg-muted font-medium text-foreground",
+              )}
             >
-              <span className="min-w-0 truncate">{collapsibleGroup.label}</span>
-              <span className="flex shrink-0 items-center gap-1.5">
-                {!collapsibleGroup.open && collapsibleGroup.dirty ? (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-primary"
-                    role="img"
-                    aria-label={t("modified")}
-                  />
-                ) : null}
-                {collapsibleGroup.open ? (
-                  <ChevronDown className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="size-3.5" aria-hidden="true" />
-                )}
-              </span>
+              {item.icon}
+              <span className="min-w-0 truncate">{item.label}</span>
+              {item.dirty ? (
+                <span
+                  className="ml-auto size-1.5 shrink-0 rounded-full bg-primary"
+                  role="img"
+                  aria-label={t("modified")}
+                />
+              ) : null}
             </Button>
-            {collapsibleGroup.open ? (
-              <div className="mt-0.5 space-y-0.5">
-                {groupedItems.map(renderNavButton)}
-              </div>
-            ) : null}
           </div>
-        ) : null}
+        ))}
       </nav>
       {footer ? (
         <p className="mt-2 px-1 text-xs text-muted-foreground md:px-3">

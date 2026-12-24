@@ -732,9 +732,7 @@
       "sourceCode": "源码仓库",
       "version": "版本",
       "accountMenu": "账户菜单",
-      "accessKeys": "访问与密钥",
-      "more": "更多",
-      "less": "收起"
+      "accessKeys": "访问与密钥"
     },
     "plugins": {
       "catalog": {
@@ -2261,7 +2259,6 @@
       },
       "filterByProvider": "按提供商筛选",
       "allProviders": "全部提供商",
-      "advancedGovernanceOps": "高级治理与运维",
       "toolGovernance": {
         "title": "工具治理与审批",
         "description": "统一配置工具审批策略（允许、询问、阻止）与基于规则的提醒或拦截。"
@@ -3207,18 +3204,10 @@
         "samplingManageOnly": "需要工作区管理权限才能更改采样设置。",
         "samplingSaved": "采样设置已更新。"
       },
-      "configRevisionsCollapse": "配置修订历史",
-      "resolvedConfigCollapse": "解析后的运行配置",
-      "runtimeFilesCollapse": "配置与运行时文件",
-      "placementCollapse": "智能体沙箱放置",
-      "runtimeTargetCollapse": "运行目标",
-      "samplingCollapse": "MCP 采样",
-      "governancePolicyCollapse": "网关治理策略",
+      "governancePolicy": "网关治理策略",
       "governancePolicyDefault": "默认动作",
       "governancePolicyRules": "{count} 条规则",
-      "governancePolicyEmpty": "尚未配置网关治理规则，默认允许工具调用。",
-      "cloneCollapse": "克隆 MCP",
-      "maintenanceCollapse": "维护操作"
+      "governancePolicyEmpty": "尚未配置网关治理规则，默认允许工具调用。"
     },
     "skills": {
       "title": "技能",

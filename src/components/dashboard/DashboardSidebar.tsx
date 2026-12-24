@@ -3,11 +3,9 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ChevronRight, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { useAnimatedSidebar } from "@/components/motion/animated-sidebar";
 import { WorkspaceSidebar } from "@/components/workspace/workspace-sidebar";
-import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
-import { cn } from "@/lib/utils";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import type { QuotaView } from "@/lib/workspace/quota-contract";
 import { AccountMenu } from "./AccountMenu";
@@ -18,8 +16,7 @@ import { FeedbackCaptureTrigger } from "./FeedbackCaptureTrigger";
 import { pluginUpdateCountAction } from "@/lib/plugins/actions";
 import {
   FEEDBACK_NAV_ITEM,
-  WORKSPACE_CORE_NAV_ITEMS,
-  WORKSPACE_MORE_NAV_ITEMS,
+  WORKSPACE_NAV_GROUPS,
   type WorkspaceNavItem,
 } from "./workspace-nav";
 
@@ -59,14 +56,6 @@ export function DashboardSidebar({
         ? "work"
         : activeSegment;
   const compact = !open && !isMobile;
-  const [morePref, setMorePref] = usePersistentBoolean(
-    `toolplane:sidebar-more:${slug}`,
-    false,
-  );
-  const activeInMore = WORKSPACE_MORE_NAV_ITEMS.some(
-    (item) => item.segment === activeId,
-  );
-  const moreOpen = morePref || activeInMore;
   const [updateCount, setUpdateCount] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: navigation refreshes the update count.
   useEffect(() => {
@@ -146,17 +135,11 @@ export function DashboardSidebar({
         }}
         onSelect={(id) => {
           if (id === "search") setPaletteOpen(true);
-          if (id === "more-toggle") {
-            setMorePref((current) => !current);
-            if (isMobile) {
-              requestAnimationFrame(() => setOpenMobile(true));
-            }
-          }
         }}
         groups={[
           {
-            id: "workspace",
-            title: t("run"),
+            id: WORKSPACE_NAV_GROUPS[0].id,
+            title: t(WORKSPACE_NAV_GROUPS[0].labelKey),
             items: [
               {
                 id: "search",
@@ -168,33 +151,14 @@ export function DashboardSidebar({
                   </kbd>
                 ),
               },
-              ...WORKSPACE_CORE_NAV_ITEMS.map(mapNavItem),
+              ...WORKSPACE_NAV_GROUPS[0].items.map(mapNavItem),
             ],
           },
-          {
-            id: "manage",
-            title: t("manage"),
-            items: [
-              {
-                id: "more-toggle",
-                label: t("manage"),
-                icon: (
-                  <ChevronRight
-                    className={cn(
-                      "transition-transform",
-                      moreOpen && "rotate-90",
-                    )}
-                  />
-                ),
-                badge: (
-                  <span className="text-[10px]">
-                    {moreOpen ? t("less") : t("more")}
-                  </span>
-                ),
-              },
-              ...(moreOpen ? WORKSPACE_MORE_NAV_ITEMS.map(mapNavItem) : []),
-            ],
-          },
+          ...WORKSPACE_NAV_GROUPS.slice(1).map((group) => ({
+            id: group.id,
+            title: t(group.labelKey),
+            items: group.items.map(mapNavItem),
+          })),
         ]}
         footer={
           <div className="flex flex-col gap-0.5">

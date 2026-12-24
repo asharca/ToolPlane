@@ -4,14 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useMemo, useState } from "react";
 import { useFormatter, useTranslations } from "next-intl";
-import {
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  KeyRound,
-} from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, KeyRound } from "lucide-react";
 import {
   Alert,
   AlertContent,
@@ -179,7 +172,6 @@ export function TokenManager({
   const [preset, setPreset] = useState<"personal" | "scoped">(
     workspaceSlug ? defaultPreset : "personal",
   );
-  const [scopeOpen, setScopeOpen] = useState(false);
   const [selectedDeploymentIds, setSelectedDeploymentIds] = useState<string[]>(
     [],
   );
@@ -242,7 +234,6 @@ export function TokenManager({
       parsedTools.length === 0
     ) {
       setApiError(t("allowedToolsRequired"));
-      setScopeOpen(true);
       return;
     }
 
@@ -432,167 +423,155 @@ export function TokenManager({
 
           {workspaceSlug && preset === "scoped" ? (
             <div className="rounded-xl border border-border bg-muted/20">
-              <button
-                type="button"
-                aria-expanded={scopeOpen}
-                onClick={() => setScopeOpen((open) => !open)}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
-              >
-                <span>{t("scopeAndQuotas")}</span>
-                {scopeOpen ? (
-                  <ChevronDown className="size-4 text-muted-foreground" />
-                ) : (
-                  <ChevronRight className="size-4 text-muted-foreground" />
-                )}
-              </button>
-              {scopeOpen ? (
-                <div className="space-y-4 border-t border-border px-3.5 py-3.5">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <span className="block text-xs font-medium text-foreground">
-                        {t("deployments")}
-                      </span>
-                      {deployments.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">
+              <p className="px-3.5 py-2.5 text-xs font-medium text-foreground">
+                {t("scopeAndQuotas")}
+              </p>
+              <div className="space-y-4 border-t border-border px-3.5 py-3.5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t("deployments")}
+                    </span>
+                    {deployments.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("deploymentsAll")}
+                      </p>
+                    ) : (
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border bg-card p-2.5">
+                        <p className="text-[11px] text-muted-foreground">
                           {t("deploymentsAll")}
                         </p>
-                      ) : (
-                        <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border bg-card p-2.5">
-                          <p className="text-[11px] text-muted-foreground">
-                            {t("deploymentsAll")}
-                          </p>
-                          {deployments.map((dep) => {
-                            const checked = selectedDeploymentIds.includes(
-                              dep.id,
-                            );
-                            return (
-                              <Checkbox
-                                key={dep.id}
-                                checked={checked}
-                                label={dep.name}
-                                onCheckedChange={(next) =>
-                                  setSelectedDeploymentIds((prev) =>
-                                    next
-                                      ? [...prev, dep.id]
-                                      : prev.filter((id) => id !== dep.id),
-                                  )
-                                }
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                        {deployments.map((dep) => {
+                          const checked = selectedDeploymentIds.includes(
+                            dep.id,
+                          );
+                          return (
+                            <Checkbox
+                              key={dep.id}
+                              checked={checked}
+                              label={dep.name}
+                              onCheckedChange={(next) =>
+                                setSelectedDeploymentIds((prev) =>
+                                  next
+                                    ? [...prev, dep.id]
+                                    : prev.filter((id) => id !== dep.id),
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
 
-                    <div className="space-y-2">
-                      <span className="block text-xs font-medium text-foreground">
-                        {t("agents")}
-                      </span>
-                      {agents.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t("agents")}
+                    </span>
+                    {agents.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("agentsAll")}
+                      </p>
+                    ) : (
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border bg-card p-2.5">
+                        <p className="text-[11px] text-muted-foreground">
                           {t("agentsAll")}
                         </p>
-                      ) : (
-                        <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-border bg-card p-2.5">
-                          <p className="text-[11px] text-muted-foreground">
-                            {t("agentsAll")}
-                          </p>
-                          {agents.map((agent) => {
-                            const checked = selectedAgentIds.includes(agent.id);
-                            return (
-                              <Checkbox
-                                key={agent.id}
-                                checked={checked}
-                                label={agent.name}
-                                onCheckedChange={(next) =>
-                                  setSelectedAgentIds((prev) =>
-                                    next
-                                      ? [...prev, agent.id]
-                                      : prev.filter((id) => id !== agent.id),
-                                  )
-                                }
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                        {agents.map((agent) => {
+                          const checked = selectedAgentIds.includes(agent.id);
+                          return (
+                            <Checkbox
+                              key={agent.id}
+                              checked={checked}
+                              label={agent.name}
+                              onCheckedChange={(next) =>
+                                setSelectedAgentIds((prev) =>
+                                  next
+                                    ? [...prev, agent.id]
+                                    : prev.filter((id) => id !== agent.id),
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-
-                  <div className="grid gap-4 sm:grid-cols-3">
-                    <DialogField
-                      label={t("toolMode")}
-                      htmlFor={`${idPrefix}-tool-mode`}
-                    >
-                      <FormSelect
-                        id={`${idPrefix}-tool-mode`}
-                        label={t("toolMode")}
-                        value={toolMode}
-                        onValueChange={(value) =>
-                          setToolMode(
-                            value === "readonly" || value === "allowlist"
-                              ? value
-                              : "all",
-                          )
-                        }
-                        options={[
-                          { value: "all", label: t("toolModeAll") },
-                          { value: "readonly", label: t("toolModeReadonly") },
-                          { value: "allowlist", label: t("toolModeAllowlist") },
-                        ]}
-                      />
-                    </DialogField>
-
-                    <DialogField
-                      label={t("expiresInDays")}
-                      htmlFor={`${idPrefix}-expires-days`}
-                    >
-                      <Input
-                        id={`${idPrefix}-expires-days`}
-                        type="number"
-                        min={1}
-                        max={3650}
-                        placeholder={t("expiresNever")}
-                        value={expiresInDays}
-                        onChange={setExpiresInDays}
-                      />
-                    </DialogField>
-
-                    <DialogField
-                      label={t("rpmLimit")}
-                      htmlFor={`${idPrefix}-rpm-limit`}
-                    >
-                      <Input
-                        id={`${idPrefix}-rpm-limit`}
-                        type="number"
-                        min={1}
-                        max={100000}
-                        placeholder={t("rpmUnlimited")}
-                        value={rpmLimit}
-                        onChange={setRpmLimit}
-                      />
-                    </DialogField>
-                  </div>
-
-                  {toolMode === "allowlist" ? (
-                    <DialogField
-                      label={t("allowedTools")}
-                      htmlFor={`${idPrefix}-allowed-tools`}
-                    >
-                      <textarea
-                        id={`${idPrefix}-allowed-tools`}
-                        rows={2}
-                        value={allowedToolsText}
-                        onChange={(event) =>
-                          setAllowedToolsText(event.target.value)
-                        }
-                        placeholder={t("allowedToolsPlaceholder")}
-                        className="w-full rounded-lg border border-border bg-card px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      />
-                    </DialogField>
-                  ) : null}
                 </div>
-              ) : null}
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <DialogField
+                    label={t("toolMode")}
+                    htmlFor={`${idPrefix}-tool-mode`}
+                  >
+                    <FormSelect
+                      id={`${idPrefix}-tool-mode`}
+                      label={t("toolMode")}
+                      value={toolMode}
+                      onValueChange={(value) =>
+                        setToolMode(
+                          value === "readonly" || value === "allowlist"
+                            ? value
+                            : "all",
+                        )
+                      }
+                      options={[
+                        { value: "all", label: t("toolModeAll") },
+                        { value: "readonly", label: t("toolModeReadonly") },
+                        { value: "allowlist", label: t("toolModeAllowlist") },
+                      ]}
+                    />
+                  </DialogField>
+
+                  <DialogField
+                    label={t("expiresInDays")}
+                    htmlFor={`${idPrefix}-expires-days`}
+                  >
+                    <Input
+                      id={`${idPrefix}-expires-days`}
+                      type="number"
+                      min={1}
+                      max={3650}
+                      placeholder={t("expiresNever")}
+                      value={expiresInDays}
+                      onChange={setExpiresInDays}
+                    />
+                  </DialogField>
+
+                  <DialogField
+                    label={t("rpmLimit")}
+                    htmlFor={`${idPrefix}-rpm-limit`}
+                  >
+                    <Input
+                      id={`${idPrefix}-rpm-limit`}
+                      type="number"
+                      min={1}
+                      max={100000}
+                      placeholder={t("rpmUnlimited")}
+                      value={rpmLimit}
+                      onChange={setRpmLimit}
+                    />
+                  </DialogField>
+                </div>
+
+                {toolMode === "allowlist" ? (
+                  <DialogField
+                    label={t("allowedTools")}
+                    htmlFor={`${idPrefix}-allowed-tools`}
+                  >
+                    <textarea
+                      id={`${idPrefix}-allowed-tools`}
+                      rows={2}
+                      value={allowedToolsText}
+                      onChange={(event) =>
+                        setAllowedToolsText(event.target.value)
+                      }
+                      placeholder={t("allowedToolsPlaceholder")}
+                      className="w-full rounded-lg border border-border bg-card px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </DialogField>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </form>

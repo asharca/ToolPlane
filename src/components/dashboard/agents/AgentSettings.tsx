@@ -142,20 +142,6 @@ function resolveSettingsTab({
   return requested;
 }
 
-const ADVANCED_OPS_TABS: ReadonlySet<SettingsTab> = new Set([
-  "toolApproval",
-  "streamRules",
-  "piPackages",
-  "subAgents",
-  "memories",
-  "sandboxes",
-  "a2a",
-  "triggers",
-  "evolution",
-  "advanced",
-  "clone",
-]);
-
 export function AgentSettings({
   slug,
   agentId,
@@ -184,20 +170,10 @@ export function AgentSettings({
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
     resolveSettingsTab({ initialSettingsTab, executable }),
   );
-  const [advancedManualOpen, setAdvancedManualOpen] = useState(() =>
-    ADVANCED_OPS_TABS.has(
-      resolveSettingsTab({ initialSettingsTab, executable }),
-    ),
-  );
   const [dirtySections, setDirtySections] = useState<AgentSettingsSection[]>(
     [],
   );
   const formSection = isAgentSettingsSection(settingsTab) ? settingsTab : null;
-  const advancedDirty = dirtySections.some((section) =>
-    ADVANCED_OPS_TABS.has(section),
-  );
-  const advancedOpen =
-    advancedManualOpen || ADVANCED_OPS_TABS.has(settingsTab) || advancedDirty;
   const runtimeKind = settings.runtimeKind;
   const compatibleProviders = isExecutableAgentRuntimeKind(runtimeKind)
     ? settings.providers.filter((item) =>
@@ -205,49 +181,39 @@ export function AgentSettings({
       )
     : [];
 
-  const coreItems: Array<{ id: SettingsTab; label: string }> = [
-    { id: "general", label: t("basic") },
-    { id: "instructions", label: t("instructions") },
-    { id: "mcp", label: t("mcp") },
-    { id: "skills", label: t("skills") },
-    { id: "builtInTools", label: t("builtInTools") },
-    ...(executable
-      ? [{ id: "channels" as const, label: t("channelSettingsTab") }]
-      : []),
-    { id: "usage", label: usageT("title") },
-    { id: "changelog", label: t("changelogTab") },
-  ];
-  const advancedItems: Array<{ id: SettingsTab; label: string }> = [
-    { id: "toolApproval", label: t("toolGovernance.title") },
-    { id: "piPackages", label: t("piPackages") },
-    ...(executable
-      ? [{ id: "subAgents" as const, label: t("subAgents") }]
-      : []),
-    { id: "memories", label: t("memories") },
-    { id: "sandboxes", label: t("sandboxes") },
-    { id: "a2a", label: t("a2a.title") },
-    { id: "triggers", label: automationT("triggers") },
-    ...(canManageAgents
-      ? [{ id: "evolution" as const, label: t("evolutionTab") }]
-      : []),
-    { id: "advanced", label: t("advanced") },
-    { id: "clone", label: t("cloneAgent") },
-  ];
-  const navigationItems = [
-    ...coreItems.map((item) => ({
-      ...item,
-      dirty: dirtySections.includes(item.id as AgentSettingsSection),
-    })),
-    ...advancedItems.map((item) => ({
-      ...item,
-      group: "advancedOps",
-      dirty:
-        item.id === "toolApproval"
-          ? dirtySections.includes("toolApproval") ||
-            dirtySections.includes("streamRules")
-          : dirtySections.includes(item.id as AgentSettingsSection),
-    })),
-  ];
+  const navigationItems = (
+    [
+      { id: "general", label: t("basic") },
+      { id: "instructions", label: t("instructions") },
+      { id: "builtInTools", label: t("builtInTools") },
+      { id: "mcp", label: t("mcp") },
+      { id: "skills", label: t("skills") },
+      { id: "piPackages", label: t("piPackages") },
+      ...(executable
+        ? [{ id: "subAgents" as const, label: t("subAgents") }]
+        : []),
+      { id: "memories", label: t("memories") },
+      { id: "sandboxes", label: t("sandboxes") },
+      { id: "toolApproval", label: t("toolGovernance.title") },
+      { id: "advanced", label: t("advanced") },
+      ...(executable
+        ? [{ id: "channels" as const, label: t("channelSettingsTab") }]
+        : []),
+      { id: "a2a", label: t("a2a.title") },
+      { id: "triggers", label: automationT("triggers") },
+      { id: "usage", label: usageT("title") },
+      { id: "changelog", label: t("changelogTab") },
+      ...(canManageAgents
+        ? [{ id: "evolution" as const, label: t("evolutionTab") }]
+        : []),
+      { id: "clone", label: t("cloneAgent") },
+    ] satisfies Array<{ id: SettingsTab; label: string }>
+  ).map((item) => ({
+    ...item,
+    dirty:
+      dirtySections.includes(item.id as AgentSettingsSection) ||
+      (item.id === "toolApproval" && dirtySections.includes("streamRules")),
+  }));
 
   return (
     <div className="h-full min-h-0">
@@ -259,13 +225,6 @@ export function AgentSettings({
           <DialogNav
             label={t("configurationNavigation")}
             items={navigationItems}
-            collapsibleGroup={{
-              id: "advancedOps",
-              label: t("advancedGovernanceOps"),
-              open: advancedOpen,
-              onToggle: () => setAdvancedManualOpen((open) => !open),
-              dirty: advancedDirty,
-            }}
             className="md:w-52 [&_nav_button]:h-8"
             active={settingsTab}
             onSelect={(id) => {

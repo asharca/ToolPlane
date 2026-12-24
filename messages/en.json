@@ -732,9 +732,7 @@
       "sourceCode": "Source code",
       "version": "Version",
       "accountMenu": "Account menu",
-      "accessKeys": "Access & Keys",
-      "more": "More",
-      "less": "Less"
+      "accessKeys": "Access & Keys"
     },
     "plugins": {
       "catalog": {
@@ -2261,7 +2259,6 @@
       },
       "filterByProvider": "Filter by provider",
       "allProviders": "All providers",
-      "advancedGovernanceOps": "Advanced Governance & Ops",
       "toolGovernance": {
         "title": "Tool Governance & Approvals",
         "description": "Configure approval policies (allow, ask, block) and rule-based reminders or blocks in one place."
@@ -3207,18 +3204,10 @@
         "samplingManageOnly": "Workspace manage permission is required to change sampling settings.",
         "samplingSaved": "Sampling setting updated."
       },
-      "configRevisionsCollapse": "Config revisions",
-      "resolvedConfigCollapse": "Resolved runtime configuration",
-      "runtimeFilesCollapse": "Config & runtime files",
-      "placementCollapse": "Agent sandbox placement",
-      "runtimeTargetCollapse": "Runtime target",
-      "samplingCollapse": "MCP sampling",
-      "governancePolicyCollapse": "Gateway governance policy",
+      "governancePolicy": "Gateway governance policy",
       "governancePolicyDefault": "Default action",
       "governancePolicyRules": "{count} rule(s)",
-      "governancePolicyEmpty": "No gateway governance rules configured. Calls use the default allow policy.",
-      "cloneCollapse": "Clone MCP",
-      "maintenanceCollapse": "Maintenance"
+      "governancePolicyEmpty": "No gateway governance rules configured. Calls use the default allow policy."
     },
     "skills": {
       "title": "Skills",
