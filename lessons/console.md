@@ -284,3 +284,12 @@
 - **下次怎么验证**：在含多轮的真实会话中数同屏重复的清单与标题；运行中的过程块分别检查展开和折叠时标题与最后一行是否相同。改动过程分组后，再分别展开「一组工具＋末尾思考」「只有一次调用」「带待办」这三种过程段，检查相邻两行是否说同一件事；按工具统计持久化输出的形状，确认没有工具以外壳 JSON 显示。
 - **约束层（结构）**：[`coordinator.ts`](../src/lib/work/coordinator.ts) 只在本轮会话清单与开始时不同才落库；[`WorkTranscript.tsx`](../src/components/dashboard/work/WorkTranscript.tsx) 隐藏与上一轮相同的清单（覆盖既有记录）；[`ConversationContentBlocks.tsx`](../src/components/dashboard/ConversationContentBlocks.tsx) 展开时标题固定为“正在处理”，组标题按组数省略，单次调用的过程段直接显示该调用一行；[`projectContent`](../src/lib/conversation/content-projection.ts) 在显示清单时去掉 `todo` 调用行；[`toolOutputText`](../src/components/dashboard/ConversationMessage.tsx) 对纯文本外壳只取文本。
 - **确认日期**：2026-12-04（用户反馈）。
+
+### TP-L084：操作结果会让宿主组件卸载时，不能用 effect 接结果
+
+**规则**：表单的 action 会触发页面数据刷新。如果刷新后宿主分支被替换（例如空状态变成列表），弹窗会在 effect 执行前卸载。后续动作要放在包装后的 action 里、拿到结果后直接调用。
+
+- **错误与原因（2026-12-23，体验走查）**：第一个模型提供商从空状态的弹窗创建，成功后空状态连同弹窗一起卸载，`AddProviderDialog` 用 `useEffect` 调用的 `onCreated` 没有执行，模型列表不会自动获取。从列表里添加的后续提供商一直正常，所以没有被发现。
+- **下次怎么验证**：带空状态的列表页，分别用“从零创建第一个”和“已有数据时再创建一个”走一遍完整流程。
+- **约束层（文字）**：现有写法见 [`ProviderDialogs.tsx`](../src/components/dashboard/agents/ProviderDialogs.tsx)。
+- **确认日期**：2026-12-23。
