@@ -129,6 +129,13 @@ describe("custom skill authorization and editing", () => {
       error: "formSaveFailed",
     });
   });
+  it("keeps slugs unique for names that slugify alike", async () => {
+    mocks.list.mockResolvedValue([{ slug: "skill", skill: null }]);
+    await createCustomSkillAction({}, form({ name: "会议纪要" })).catch(
+      () => undefined,
+    );
+    expect(mocks.create.mock.calls[0]?.[0].data.slug).toBe("skill-2");
+  });
   it("deletes a workspace-owned custom skill", async () => {
     await expect(deleteCustomSkillAction(form())).rejects.toThrow(
       "REDIRECT:/app/team/skills",

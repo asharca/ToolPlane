@@ -11,6 +11,7 @@ import { DashboardLogo } from "./DashboardLogo";
 import { DashboardRuntimeConfigProvider } from "./DashboardRuntimeConfig";
 import { FeedbackCaptureProvider } from "./FeedbackScreenshotCapture";
 import { Toaster } from "./Toaster";
+import { FEEDBACK_NAV_ITEM, WORKSPACE_NAV_GROUPS } from "./workspace-nav";
 import { usePersistentBoolean } from "@/lib/use-persistent-boolean";
 import { dashboardSidebarCookieName } from "@/lib/sidebar-preferences";
 import {
@@ -98,41 +99,13 @@ export function DashboardChrome({
     return () => media.removeEventListener("change", sync);
   }, []);
 
-  const mobilePageTitle = (() => {
-    switch (activeSegment) {
-      case "chat":
-        return t("chat");
-      case "agents":
-      case "work":
-        return t("agents");
-      case "mcp":
-        return t("mcpServers");
-      case "skills":
-        return t("skills");
-      case "plugins":
-        return t("plugins");
-      case "knowledge":
-        return t("knowledge");
-      case "providers":
-        return t("modelProviders");
-      case "sandboxes":
-        return t("sandboxes");
-      case "observability":
-        return t("observability");
-      case "members":
-        return t("members");
-      case "notifications":
-        return t("notifications");
-      case "feedback":
-        return t("feedback");
-      case "files":
-        return t("files");
-      case "settings":
-        return t("settings");
-      default:
-        return null;
-    }
-  })();
+  const mobilePageItem = [
+    ...WORKSPACE_NAV_GROUPS.flatMap((group) => group.items),
+    FEEDBACK_NAV_ITEM,
+    { segment: "agents", labelKey: "agents" },
+    { segment: "notifications", labelKey: "notifications" },
+  ].find((item) => item.segment === activeSegment);
+  const mobilePageTitle = mobilePageItem ? t(mobilePageItem.labelKey) : null;
 
   useEffect(() => {
     const click = (event: MouseEvent) => {

@@ -14,7 +14,8 @@ import { db } from "@/lib/db";
 
 import { getSkillImportSettings } from "@/lib/admin/settings";
 
-import { parseCreateSkill, isGithubUrl, slugify } from "./custom-skill";
+import { parseCreateSkill, isGithubUrl } from "./custom-skill";
+import { skillSlugAllocator } from "./slug";
 import {
   fetchGithubSkillBundles,
   MAX_SKILL_FILE_BYTES,
@@ -27,6 +28,7 @@ import {
   type SkillBundle,
   type UploadedSkillBundle,
 } from "./bundle";
+import { frontmatterDescriptionUpdate } from "./frontmatter";
 
 const STARTER = `## What this skill does
 
@@ -114,16 +116,6 @@ async function readUploadedSkillFiles(
   }));
 }
 
-function uniqueSkillSlug(name: string, used: Set<string>): string {
-  const base = slugify(name);
-  let candidate = base;
-  for (let i = 2; used.has(candidate); i += 1) {
-    candidate = `${base}-${i}`;
-  }
-  used.add(candidate);
-  return candidate;
-}
-
 export async function createCustomSkillAction(
   _previous: SkillActionState,
   formData: FormData,
@@ -132,7 +124,7 @@ export async function createCustomSkillAction(
   const slug = String(formData.get("workspace") ?? "");
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: t("formAccessDenied") };
-  let parsed: { name: string; description: string; slug: string };
+  let parsed: { name: string; description: string };
   try {
     parsed = parseCreateSkill({
       name: formData.get("name"),
@@ -143,13 +135,14 @@ export async function createCustomSkillAction(
   }
   let created: InstalledSkill;
   try {
+    const nextSlug = await skillSlugAllocator(ctx.ws.id);
     created = await db.installedSkill.create({
       data: {
         workspaceId: ctx.ws.id,
         skillId: null,
         source: "custom",
         name: parsed.name,
-        slug: parsed.slug,
+        slug: nextSlug(parsed.name),
         description: parsed.description || null,
         content: STARTER,
         status: "published",
@@ -178,6 +171,7 @@ export async function updateSkillContentAction(
   if (!ctx || !(await ownCustomSkill(installId, ctx.ws.id)))
     return { error: t("formAccessDenied") };
   try {
+    const content = String(formData.get("content") ?? "");
     const changed = await db.installedSkill.updateMany({
       where: {
         id: installId,
@@ -185,7 +179,8 @@ export async function updateSkillContentAction(
         skillId: null,
       },
       data: {
-        content: String(formData.get("content") ?? ""),
+        content,
+        ...frontmatterDescriptionUpdate(content),
         status: "published",
       },
     });
@@ -402,15 +397,7 @@ export async function importSkillFromGithubAction(
         : githubFailureKey(error);
     return { error: t(key) };
   }
-  const existing = await db.installedSkill.findMany({
-    where: { workspaceId: ctx.ws.id },
-    select: { slug: true, skill: { select: { slug: true } } },
-  });
-  const usedSlugs = new Set(
-    existing
-      .map((skill) => skill.slug || skill.skill?.slug || null)
-      .filter((value): value is string => Boolean(value)),
-  );
+  const nextSlug = await skillSlugAllocator(ctx.ws.id);
   let created: InstalledSkill[];
   try {
     created = await db.$transaction(
@@ -422,7 +409,7 @@ export async function importSkillFromGithubAction(
             source: "github",
             sourceRef: bundle.source.normalized,
             name: bundle.name,
-            slug: uniqueSkillSlug(bundle.name, usedSlugs),
+            slug: nextSlug(bundle.name),
             description: bundle.description,
             content: bundle.content,
             files: bundle.files.length ? bundle.files : undefined,
@@ -475,15 +462,7 @@ export async function uploadSkillFolderAction(
   }
   let created: InstalledSkill[];
   try {
-    const existing = await db.installedSkill.findMany({
-      where: { workspaceId: ctx.ws.id },
-      select: { slug: true, skill: { select: { slug: true } } },
-    });
-    const usedSlugs = new Set(
-      existing
-        .map((skill) => skill.slug || skill.skill?.slug || null)
-        .filter((value): value is string => Boolean(value)),
-    );
+    const nextSlug = await skillSlugAllocator(ctx.ws.id);
 
     created = await db.$transaction(
       bundles.map((bundle) => {
@@ -495,7 +474,7 @@ export async function uploadSkillFolderAction(
             source: "upload",
             sourceRef: bundle.rootPath,
             name: nm,
-            slug: uniqueSkillSlug(nm, usedSlugs),
+            slug: nextSlug(nm),
             description: bundle.description,
             content: bundle.content,
             files: bundle.files.length ? bundle.files : undefined,
