@@ -320,6 +320,15 @@ export function parseUploadedSkillBundle(
   return parseUploadedSkillBundles(rawFiles, fallbackName, maxSkills)[0];
 }
 
+export class GithubImportError extends Error {
+  constructor(
+    readonly reason: "notFound" | "rateLimited" | "noSkill",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 type GithubTreeEntry = {
   type: "blob" | "tree" | string;
   path: string;
@@ -365,10 +374,14 @@ async function fetchJson(url: string): Promise<unknown> {
   const res = await githubFetch(url, { accept: "application/vnd.github+json" });
   if (!res.ok) {
     const rateLimited =
-      res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0";
-    throw new Error(
-      `GitHub request failed (${res.status})${rateLimited ? ": API rate limit exceeded" : ""}.`,
-    );
+      res.status === 429 ||
+      (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0");
+    const message = `GitHub request failed (${res.status})${rateLimited ? ": API rate limit exceeded" : ""}.`;
+    if (rateLimited) throw new GithubImportError("rateLimited", message);
+    // 422 is GitHub's answer for a branch or commit that does not exist.
+    if (res.status === 404 || res.status === 422)
+      throw new GithubImportError("notFound", message);
+    throw new Error(message);
   }
   return res.json();
 }
@@ -473,7 +486,10 @@ export async function fetchGithubSkillBundles(
       String(a ?? "").localeCompare(String(b ?? "")),
   );
   if (roots.length === 0)
-    throw new Error("SKILL.md not found in that GitHub folder.");
+    throw new GithubImportError(
+      "noSkill",
+      "SKILL.md not found in that GitHub folder.",
+    );
   if (roots.length > maxSkills) {
     throw new Error(`Skill import has too many skills; max ${maxSkills}.`);
   }

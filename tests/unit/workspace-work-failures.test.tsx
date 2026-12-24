@@ -315,7 +315,10 @@ describe("Work attachment transaction failures", () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "DELETE") return Response.json({ ok: true });
       if (url.includes("first.txt"))
-        return Response.json({ id: "uploaded-first" });
+        return Response.json({
+          id: "uploaded-first",
+          url: "/api/v1/attachments/uploaded-first",
+        });
       return Response.json(
         { error: "Attachment access denied" },
         { status: 403 },
@@ -340,7 +343,7 @@ describe("Work attachment transaction failures", () => {
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Send prompt" }));
-    await screen.findByText("Attachment access denied");
+    await screen.findByText("Could not upload second.txt.");
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/attachments/uploaded-first",
       expect.objectContaining({ method: "DELETE" }),
@@ -359,7 +362,11 @@ describe("Work attachment transaction failures", () => {
   it("discards all staged attachments after task creation fails and keeps the draft retryable even when cleanup fails", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "DELETE") throw new TypeError("cleanup offline");
-      if (url.includes("/attachments?")) return Response.json({ id: "staged" });
+      if (url.includes("/attachments?"))
+        return Response.json({
+          id: "staged",
+          url: "/api/v1/attachments/staged",
+        });
       return Response.json({ error: "Agent access revoked" }, { status: 403 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -405,7 +412,11 @@ describe("Work attachment transaction failures", () => {
   });
   it("submits a new task and a follow-up with only an attachment", async () => {
     const fetchMock = vi.fn(async (url: string, ..._rest: [RequestInit?]) => {
-      if (url.includes("/attachments?")) return Response.json({ id: "staged" });
+      if (url.includes("/attachments?"))
+        return Response.json({
+          id: "staged",
+          url: "/api/v1/attachments/staged",
+        });
       if (url === "/api/v1/work-sessions" || url.endsWith("/input"))
         return Response.json({ error: "Stop here" }, { status: 403 });
       return Response.json({ ok: true });

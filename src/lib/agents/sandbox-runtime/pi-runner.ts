@@ -544,6 +544,7 @@ export async function runPiSdk(
   let pendingLineBytes = 0;
   let text = "",
     streamed = "",
+    replyStart = 0,
     error = "",
     terminal = false,
     mcpUnavailable:
@@ -565,6 +566,17 @@ export async function runPiSdk(
         redact(String(event.assistantText ?? ""), turnSecrets),
       );
       streamed = "";
+      replyStart = 0;
+      return;
+    }
+    if (event.type === "reply_start") {
+      replyStart = streamed.length;
+      return;
+    }
+    if (event.type === "reply_discarded") {
+      const characters = streamed.length - replyStart;
+      streamed = streamed.slice(0, replyStart);
+      if (characters) await options.onTextDiscarded?.(characters);
       return;
     }
     if (event.type === "advisor_suggestions") {

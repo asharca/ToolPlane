@@ -152,6 +152,14 @@ function emptyStream(response: ServerResponse) {
     `data: ${JSON.stringify({ error: { message: "empty_stream", type: "upstream_error" } })}\n\n`,
   );
 }
+// The upstream connection drops after part of the reply was streamed.
+function droppedStream(response: ServerResponse, content: string) {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.write(
+    `data: ${JSON.stringify({ id: "controlled", object: "chat.completion.chunk", created: 1, model: "controlled", choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })}\n\n`,
+    () => response.destroy(),
+  );
+}
 async function setup(workspaceSubdirectory = "") {
   const root = await mkdtemp(join(tmpdir(), "pi-sdk-host-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -3647,6 +3655,39 @@ describe("official Pi SDK headless session host", () => {
       error: { code: "PI_SDK_MODEL_FAILED", reason: "EMPTY_STREAM" },
     });
     expect(f.requests).toHaveLength(5);
+  }, 60000);
+  it("drops the partial reply of an attempt it retries from the result", async () => {
+    const f = await setup();
+    f.behavior.tool = "";
+    let dropped = 1;
+    f.behavior.streamCompletion = async (response) => {
+      if (dropped-- > 0) return droppedStream(response, "PARTIAL ");
+      completion(response, { content: "RECOVERED" }, "stop");
+    };
+    const host = await f.launch();
+    expect(
+      await host.request("prompt", "Retry a dropped stream", {
+        ...f.context,
+        modelRetries: 1,
+      }),
+    ).toMatchObject({ success: true, result: { text: "RECOVERED" } });
+    expect(f.requests).toHaveLength(2);
+    // Live views drop the same text before the next attempt streams.
+    const reply = host.events.flatMap((event) => {
+      if (event.type === "reply_start" || event.type === "reply_discarded")
+        return [event.type];
+      const update = event.assistantMessageEvent as
+        | { type?: string; delta?: string }
+        | undefined;
+      return update?.type === "text_delta" ? [update.delta] : [];
+    });
+    expect(reply).toEqual([
+      "reply_start",
+      "PARTIAL ",
+      "reply_discarded",
+      "reply_start",
+      "RECOVERED",
+    ]);
   }, 60000);
   it("never completes a turn whose final model response has only reasoning, retrying it first", async () => {
     const f = await setup();

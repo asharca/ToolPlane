@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { generateId, type FileUIPart } from "ai";
 import { DisplayError } from "@/components/dashboard/display-error";
-import { STORAGE_QUOTA_EXCEEDED } from "@/components/dashboard/ManageFilesButton";
+import { uploadAttachment } from "@/components/dashboard/attachment-upload";
 import { apiRequest } from "@/lib/client/api";
 
 const MAX_ATTACHMENTS = 5;
@@ -75,34 +75,30 @@ export function useAgentAttachments(attachmentUploadUrl?: string) {
         if (!attachmentUploadUrl)
           throw new DisplayError(t("attachmentRuntimeRequired"));
         const parts: FileUIPart[] = [];
-        for (const { file } of snapshot) {
-          const url = new URL(attachmentUploadUrl, window.location.origin);
-          url.searchParams.set("filename", file.name);
-          const result = await apiRequest<{
-            name?: string;
-            mimeType?: string;
-            url?: string;
-          }>(`${url.pathname}${url.search}`, {
-            method: "POST",
-            headers: {
-              "content-type": file.type || "application/octet-stream",
-            },
-            body: file,
-          });
-          const uploaded = result.ok ? result.data : undefined;
-          if (!uploaded?.url)
-            throw new DisplayError(
-              !result.ok && result.code === STORAGE_QUOTA_EXCEEDED
-                ? STORAGE_QUOTA_EXCEEDED
-                : (!result.ok && result.message) || t("attachmentUploadFailed"),
+        const ids: string[] = [];
+        try {
+          for (const { file } of snapshot) {
+            const uploaded = await uploadAttachment(
+              attachmentUploadUrl,
+              file,
+              t,
             );
-          parts.push({
-            type: "file",
-            url: uploaded.url,
-            filename: uploaded.name || file.name,
-            mediaType:
-              uploaded.mimeType || file.type || "application/octet-stream",
-          });
+            ids.push(uploaded.id);
+            parts.push({
+              type: "file",
+              url: uploaded.url,
+              filename: uploaded.name,
+              mediaType: uploaded.mimeType,
+            });
+          }
+        } catch (error) {
+          // The composer restores every draft, so a retry uploads them again.
+          await Promise.all(
+            ids.map((id) =>
+              apiRequest(`/api/v1/attachments/${id}`, { method: "DELETE" }),
+            ),
+          );
+          throw error;
         }
         return parts;
       } finally {
