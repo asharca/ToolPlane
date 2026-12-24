@@ -1369,6 +1369,31 @@
       "oauthSubmitting": "Verifying…",
       "oauthWaitingBrowser": "Waiting for you to finish in the browser…",
       "oauthCancel": "Cancel sign-in",
+      "providerErrors": {
+        "createFieldsRequired": "Enter a name, base URL, and API key.",
+        "updateFieldsRequired": "Enter a name and base URL.",
+        "baseUrlInvalid": "The base URL must be a full http:// or https:// address.",
+        "notAuthorized": "You do not have permission to manage this workspace's model providers.",
+        "provider_name_taken": "A provider with this name already exists. Choose another name.",
+        "provider_not_found": "This provider no longer exists. Refresh the page and try again.",
+        "saveFailed": "Could not save the provider. Try again later.",
+        "updatedWithoutModels": "Provider updated, but its models were not refreshed.",
+        "modelRequired": "Choose a model.",
+        "modelUnavailable": "Choose an available model.",
+        "modelIdsInvalid": "Enter between 1 and 50 valid model IDs.",
+        "modelFieldsInvalid": "Check the model classification, token limits, and prices.",
+        "model_not_found": "This model no longer exists. Refresh the page and try again.",
+        "model_id_taken": "A model with that ID already exists.",
+        "model_in_use": "This model is in use and cannot be removed.",
+        "modelSaveFailed": "Could not save the model. Try again later.",
+        "modelTestFailed": "Model test failed.",
+        "retriesInvalid": "Choose between 0 and 10 retries."
+      },
+      "modelsFetchErrors": {
+        "status": "The provider returned HTTP {status}.",
+        "empty": "No models were found at this base URL.",
+        "unreachable": "Could not reach this base URL."
+      },
       "oauthErrors": {
         "provider_oauth_unsupported": "This provider does not support browser sign-in.",
         "provider_name_required": "Enter a provider name first.",
@@ -1547,6 +1572,7 @@
       "AGENT_QUOTA_EXCEEDED": "This workspace has reached its agent limit. Delete unused agents or contact an administrator.",
       "resource_binding_busy": "Finish or cancel active executions before changing this agent's settings.",
       "resource_binding_unavailable": "A selected model, tool, or resource is no longer available. Refresh settings and try again.",
+      "agentConfigurationFailed": "The server could not complete this. Try again later; if it keeps failing, ask an administrator to check the system logs.",
       "agentQuotaUsage": "{used}/{limit} used",
       "agentQuotaReached": "Each workspace can have up to {limit} agents. Delete unused agents or contact an administrator.",
       "manageTheAgentsThatOwnModelSelectionToolsSandboxesSubagentsAndExternalChannels": "Manage the agents that own model selection, tools, sandboxes, sub-agents, and external channels.",
@@ -2231,6 +2257,7 @@
       "PI_PACKAGE_MCP_BINDING_REQUIRED": "This Pi package requires explicit MCP bindings in the current workspace. Open the package's installed-resource settings, choose permitted deployments and tools, then start a new Agent conversation or Work.",
       "title": "Runtime commands",
       "sdkExecutionFailed": "The Pi SDK operation failed. No automatic replay was attempted.",
+      "PI_RUNTIME_IMAGE_UNAVAILABLE": "The Agent's runtime image could not be pulled. Try again later; if it keeps failing, ask an administrator to check the server's access to the image registry.",
       "sdkExecutionFailedWithCode": "The Pi SDK operation failed (code {code}). No automatic replay was attempted. See this run's logs in Observability.",
       "ompExecutionFailedWithCode": "The OMP operation failed (code {code}). No automatic replay was attempted. See this run's logs in Observability.",
       "PI_SDK_REQUEST_FAILED": "The Pi session failed to start or run. No automatic replay was attempted. Common causes: the model service is unavailable, or an extension or MCP server failed to initialize. See this run's logs in Observability.",
@@ -4170,6 +4197,7 @@
         "CHAT_MODEL_NOT_AVAILABLE": "The selected model is not in this provider's available model list.",
         "CHAT_MODEL_CAPABILITY_UNSUPPORTED": "The selected model does not support the text, tool, reasoning, or attachment capabilities needed for this turn."
       },
+      "emptyReply": "The model returned no content. Regenerate the reply or switch to another model.",
       "runFailures": {
         "CHAT_RUN_OUTCOME_UNKNOWN": "Chat execution was interrupted; remote effect outcome is unknown. Do not replay.",
         "CHAT_RUN_CANCELLED": "Chat turn cancelled.",
@@ -4492,6 +4520,7 @@
       "workspace": "Workspace",
       "emptyTitle": "What can I work on for you?",
       "emptyDescription": "Send a message to start a Work session in an isolated sandbox with tools, files, and skills.",
+      "noAgentsDescription": "Create an Agent first, then send it a message to start a work session.",
       "sandboxSubtitle": "Work sandbox",
       "sandboxWaking": "Starting the sandbox…",
       "sandboxWakeFailed": "The sandbox couldn't start. Reopen the panel later.",
@@ -4690,7 +4719,6 @@
         "attributes": "Attributes"
       },
       "runtimeWorking": "{runtime} is working in the sandbox",
-      "runtimeCancelled": "{runtime} stopped",
       "usingTool": "Using {tool}",
       "toolRunning": "Running",
       "toolAwaiting": "Awaiting confirmation",
