@@ -39,7 +39,11 @@ export function AgentRunTable({
         { label: t("source") },
         { label: t("actor") },
         { label: t("status") },
-        { label: t("toolCallsAndDelegations"), align: "right" },
+        {
+          label: t("toolCallsAndDelegations"),
+          align: "right",
+          width: "14rem",
+        },
         { label: t("duration"), align: "right" },
         { label: t("time"), align: "right" },
       ]}

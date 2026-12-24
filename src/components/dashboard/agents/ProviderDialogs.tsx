@@ -59,6 +59,7 @@ import {
   type ProviderOAuthSessionSnapshot,
 } from "@/lib/agents/provider-oauth-types";
 import { apiRequest } from "@/lib/client/api";
+import { cn } from "@/lib/utils";
 import type { ProviderRow } from "./ProvidersPanel";
 
 export type ProviderAuthMode = "oauth" | "api_key";
@@ -105,17 +106,26 @@ export function providerEndpoint(
   );
 }
 
-export function ActionMessage({ state }: { state: ActionState }) {
+export function ActionMessage({
+  state,
+  className = "mt-2",
+}: {
+  state: ActionState;
+  className?: string;
+}) {
   if (state.error) {
     return (
-      <p className="mt-2 text-sm text-destructive" role="alert">
+      <p className={cn("text-sm text-destructive", className)} role="alert">
         {state.error}
       </p>
     );
   }
   if (state.warning) {
     return (
-      <p className="mt-2 text-sm text-muted-foreground" role="alert">
+      <p
+        className={cn("text-sm text-muted-foreground", className)}
+        role="alert"
+      >
         {state.warning}
       </p>
     );
@@ -835,8 +845,20 @@ export function AddProviderDialog({
         : group.presets,
     }))
     .filter((group) => group.presets.length > 0);
+  const hasInitialModels =
+    isCustomProvider &&
+    initialModels
+      .split(/[\n,，]+/)
+      .some((id) => id.trim().length > 0 && id.trim().length <= 200);
+  // Creating the first provider replaces the empty state that hosts this dialog,
+  // so it may unmount before an effect could see the result.
   const [state, formAction] = useActionState<ActionState, FormData>(
-    createProviderAction,
+    async (previous, formData) => {
+      const next = await createProviderAction(previous, formData);
+      if (next.providerId)
+        onCreated(next.providerId, { skipRefresh: hasInitialModels });
+      return next;
+    },
     {},
   );
   const [apiKey, setApiKey] = useState("");
@@ -845,17 +867,6 @@ export function AddProviderDialog({
     void state; // Every result, including failure, clears the secret.
     setApiKey("");
   }, [state]);
-  const hasInitialModels =
-    isCustomProvider &&
-    initialModels
-      .split(/[\n,，]+/)
-      .some((id) => id.trim().length > 0 && id.trim().length <= 200);
-  useEffect(() => {
-    if (!state.providerId || processedProviderId.current === state.providerId)
-      return;
-    processedProviderId.current = state.providerId;
-    onCreated(state.providerId, { skipRefresh: hasInitialModels });
-  }, [state.providerId, onCreated, hasInitialModels]);
 
   function selectPreset(preset: ProviderPreset) {
     if (oauthSession?.status === "waiting") {
@@ -1205,6 +1216,7 @@ export function AddProviderDialog({
                   id={`${fieldId}-baseUrl`}
                   leftIcon={<Link2 />}
                   name="baseUrl"
+                  type="url"
                   required={isCustomProvider}
                   placeholder={
                     isCustomProvider
@@ -1249,8 +1261,8 @@ export function AddProviderDialog({
                   />
                 </DialogField>
               ) : null}
-              <ActionMessage state={state} />
             </DialogBody>
+            <ActionMessage state={state} className="px-6 pb-3" />
             <DialogFooter cancel={<DialogCancel />}>
               <SubmitButton
                 error={state.error}
@@ -1667,6 +1679,7 @@ export function EditProviderDialog({
                 id={`${fieldId}-baseUrl`}
                 leftIcon={<Link2 />}
                 name="baseUrl"
+                type="url"
                 required={isCustomProvider}
                 placeholder={
                   isCustomProvider
@@ -1695,8 +1708,8 @@ export function EditProviderDialog({
                 className="w-full"
               />
             </DialogField>
-            <ActionMessage state={updateState} />
           </DialogBody>
+          <ActionMessage state={updateState} className="px-6 pb-3" />
           <DialogFooter cancel={<DialogCancel />}>
             <SubmitButton
               error={updateState.error}

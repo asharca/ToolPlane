@@ -7,6 +7,10 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { listProviders } from "@/lib/agents/queries";
 import { listChatDeploymentChoices } from "@/lib/chat/resources";
+import {
+  chatMessageMetadata,
+  type AssistantUIMessage,
+} from "@/lib/chat/message-outcome";
 import { getChatThreadForWorkspace } from "@/lib/chat/threads";
 import { listChatAssistantsForWorkspace } from "@/lib/chat/assistants";
 import { listRunningChatThreadIds } from "@/lib/chat/admission";
@@ -14,7 +18,6 @@ import { toExternalAppSource } from "@/lib/external-apps/source";
 import { parseChatAssistantModelParameters } from "@/lib/chat/schemas";
 import { ChatAssistantRevisionConfigSchema } from "@/lib/chat/revision-types";
 import { diffRevisionMcpGrants } from "@/lib/revisions/upgrade-diff";
-import type { AgentUIMessage } from "@/lib/agents/message-segments";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { WorkspaceAssistantChat } from "@/components/dashboard/chat/WorkspaceAssistantChat";
@@ -180,13 +183,20 @@ export default async function WorkspaceChatPage({
         }
       : null;
   const timeZone = resolveUserTimeZone(user);
-  const initialMessages: AgentUIMessage[] = (activeThread?.messages ?? []).map(
-    (message) => ({
-      id: message.id,
-      role: message.role as AgentUIMessage["role"],
-      parts: message.parts as AgentUIMessage["parts"],
-    }),
+  const turnErrors = new Map(
+    activeThread?.turns.map((turn) => [turn.id, turn.error]),
   );
+  const initialMessages: AssistantUIMessage[] = (
+    activeThread?.messages ?? []
+  ).map((message) => ({
+    id: message.id,
+    role: message.role as AssistantUIMessage["role"],
+    parts: message.parts as AssistantUIMessage["parts"],
+    metadata: chatMessageMetadata(
+      message,
+      message.turnId ? turnErrors.get(message.turnId) : null,
+    ),
+  }));
 
   return (
     <>
