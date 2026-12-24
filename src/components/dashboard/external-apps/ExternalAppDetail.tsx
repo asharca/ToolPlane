@@ -126,7 +126,7 @@ export function ExternalAppDetailView({
 }
 
 function CancelLabel() {
-  return useTranslations("console.common")("close");
+  return useTranslations("common")("cancel");
 }
 
 function Keys({ slug, app }: SectionProps) {
