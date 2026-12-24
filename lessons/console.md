@@ -266,6 +266,15 @@
 - **约束层（结构＋检查）**：[`error-capture.ts`](../src/lib/feedback/error-capture.ts)、[`FeedbackScreenshotCapture.tsx`](../src/components/dashboard/FeedbackScreenshotCapture.tsx)、[`FeedbackClient.tsx`](../src/components/dashboard/FeedbackClient.tsx)；单元回归见 [`feedback-capture.test.ts`](../tests/unit/feedback-capture.test.ts)。
 - **确认日期**：2026-11-27（用户反馈）。
 
+### TP-L085：在 React 之外监听表单事件并更新状态，必须等 React 的 `onChange` 先执行
+
+**规则**：`document` 级的 `input`／`change` 委托监听若会 `setState`，只能用冒泡阶段。捕获阶段的监听早于 React 的 `onChange`，状态更新会让受控输入框先按旧值重新渲染，用户这次输入随之丢失。
+
+- **错误与原因（2026-12-23，体验走查）**：`useDirtyFields` 在捕获阶段更新 `dirtyNames`，新建助手的名称必丢前两个字符，新建外挂沙箱的名称丢第一个。整体填充或粘贴后再改动不易察觉，jsdom 的 `dispatchEvent` 也不会在两个监听之间执行微任务，因此单元测试复现不了。
+- **下次怎么验证**：在真实浏览器里打开弹窗，从空输入框开始逐个按键，核对完整的值；同时检查非受控字段修改和还原时“已修改”标记是否正确。
+- **约束层（结构）**：[`useDirtyFields.ts`](../src/components/dashboard/dialog/useDirtyFields.ts) 的 `input`、`change` 监听使用冒泡阶段，原因写在注释里。
+- **确认日期**：2026-12-23。
+
 ### TP-L076：逐帧追加的正文不能交给 Streamdown 的 transition 提交，要在真实浏览器里逐帧测 DOM 增长
 
 **规则**：正文按帧平滑输出时，Streamdown 必须同步提交块。它在 `mode="streaming"` 下默认用 transition 提交块，每帧的更新和每次增量引发的整段转写重渲染都会打断这个 transition，结果文字停住，直到输出暂停才整段跳出。判断是否平滑，要在真实浏览器里逐帧记录正文 DOM 的长度，并同时记录 SSE 增量到达的时间；单测里 hook 返回值逐帧增长，不代表页面真的在逐帧变化。
