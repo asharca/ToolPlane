@@ -96,9 +96,12 @@ export function ForgotPasswordForm({ next }: { next?: string } = {}) {
   );
 }
 
-export function ResetPasswordForm({ token }: { token: string }) {
+export function ResetPasswordForm({ token: linkToken }: { token: string }) {
   const [state, action] = useActionState(resetPasswordAction, {});
   const t = useTranslations("auth");
+  // The token leaves the URL below, so a later server refresh (e.g. switching
+  // language) re-renders this page without it.
+  const [token] = useState(linkToken);
 
   useEffect(() => {
     if (token) window.history.replaceState(null, "", "/app/reset-password");
@@ -171,7 +174,7 @@ export function ResetPasswordForm({ token }: { token: string }) {
           </form>
         )}
       </div>
-      {token ? (
+      {token && !state.success ? (
         <p className="mt-6 text-center text-sm text-muted-foreground">
           <Link
             href="/app/forgot-password"

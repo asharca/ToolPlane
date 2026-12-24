@@ -275,7 +275,7 @@ function MemberRow({
       <span className="hidden shrink-0 text-xs text-muted-foreground md:block">
         {t("joinedOn", { date: member.joined })}
       </span>
-      <div className="w-28 shrink-0 sm:w-32">
+      <div className="w-28 shrink-0 sm:w-36">
         {editable ? (
           <FormSelect
             label={t("roleFor", { name: member.name })}

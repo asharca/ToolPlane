@@ -213,7 +213,13 @@ function Keys({ slug, app }: SectionProps) {
               </div>
               <form
                 action={() =>
-                  run(() => revokeExternalAppKeyAction(slug, app.id, key.id))
+                  run(
+                    () => revokeExternalAppKeyAction(slug, app.id, key.id),
+                    () =>
+                      setCreated((token) =>
+                        token?.startsWith(key.prefix) ? null : token,
+                      ),
+                  )
                 }
               >
                 <ConfirmSubmitButton

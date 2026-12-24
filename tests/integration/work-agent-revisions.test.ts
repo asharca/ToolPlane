@@ -74,7 +74,10 @@ import {
 } from "@/lib/agents/agent-execution-gate";
 import type * as SandboxRuntimeModule from "@/lib/agents/sandbox-runtime";
 import { mutateWorkConversationTree } from "@/lib/agents/conversation-tree";
+import type * as AgentEntries from "@/lib/agents/execution/entries";
+import { runAgentEntry } from "@/lib/agents/execution/entries";
 import * as workCoordinator from "@/lib/work/coordinator";
+import { workRuntimeObserver } from "@/lib/work/run-control";
 import { updateWorkSessionStatus } from "@/lib/work/lifecycle";
 import { workFailures, type WorkFailureCode } from "@/lib/work/failures";
 import { conversationTreePost } from "@/lib/agents/conversation-tree-http";
@@ -93,6 +96,10 @@ vi.mock("@/lib/agents/sandbox-runtime", async (original) => ({
     .fn()
     .mockResolvedValue({ commands: [], tools: [], skills: [], prompts: [] }),
 }));
+vi.mock("@/lib/agents/execution/entries", async (original) => {
+  const entries = await original<typeof AgentEntries>();
+  return { ...entries, runAgentEntry: vi.fn(entries.runAgentEntry) };
+});
 
 const browserActor = vi.hoisted(() => ({ id: "" }));
 vi.mock("@/lib/auth/request-user", () => ({
@@ -844,6 +851,42 @@ describe.sequential("Work and local A2A owner revisions", () => {
     expect(await getWorkSession(workspaceId, work.id)).toMatchObject({
       error: workFailures.text("WORK_EXECUTION_FAILED"),
     });
+  });
+
+  it("keeps the reply streamed before a turn fails, without the attempt a retry replaced", async () => {
+    const { agent } = await fixture();
+    // The coordinator claims any queued Work, including other cases' leftovers.
+    await db.workSession.updateMany({
+      where: { workspaceId, status: "queued" },
+      data: { status: "idle" },
+    });
+    const work = await createWorkSession({
+      workspaceId,
+      agentId: agent.id,
+      a2aActorId: userId,
+      task: "answer at length",
+    });
+    if (!work) throw new Error("Work fixture unavailable");
+    vi.mocked(runAgentEntry).mockImplementationOnce(async () => {
+      const observer = workRuntimeObserver(work.id);
+      await observer?.onTextDelta?.("Replaced attempt");
+      await observer?.onTextDiscarded?.("Replaced attempt".length);
+      await observer?.onTextDelta?.("Partial answer");
+      throw new Error("Upstream disconnected.");
+    });
+    workCoordinator.kickWorkCoordinator();
+    await vi.waitFor(async () =>
+      expect(
+        await db.workSession.findUniqueOrThrow({ where: { id: work.id } }),
+      ).toMatchObject({ status: "failed" }),
+    );
+    const { parts } = await db.message.findFirstOrThrow({
+      where: { conversationId: work.conversationId, role: "assistant" },
+    });
+    expect(parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Partial answer" }),
+    );
+    expect(JSON.stringify(parts)).not.toContain("Replaced attempt");
   });
 
   it("does not expose or mutate another workspace or Agent through the conversation tree API", async () => {
