@@ -13,6 +13,7 @@ import {
 } from "@/lib/runtime/ownership-state";
 import { logSystemEvent } from "@/lib/observability/system";
 import { ModelRequestError } from "@/lib/agents/native";
+import { chatMessageMetadata } from "./message-outcome";
 import {
   chatRunFailureCode,
   chatRunFailures,
@@ -805,7 +806,10 @@ export async function getChatRunSnapshot(
     generation: turn.generation,
     stopRequested: !!turn.stopRequestedAt,
     error: turn.error,
-    messages: turn.messages,
+    messages: turn.messages.map((message) => ({
+      ...message,
+      metadata: chatMessageMetadata(message, turn.error),
+    })),
     confirmations: turn.confirmations,
   };
 }

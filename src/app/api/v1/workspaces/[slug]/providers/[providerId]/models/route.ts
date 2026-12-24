@@ -1,3 +1,4 @@
+import { getTranslations } from "next-intl/server";
 import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { logSystemEvent } from "@/lib/observability/system";
 import { resolveRequestUser } from "@/lib/auth/request-user";
@@ -28,12 +29,23 @@ export const POST = withRequestLogging(
     if (!provider)
       return Response.json({ error: "Provider not found" }, { status: 404 });
     try {
-      const error = await refreshProviderModels(
+      const failure = await refreshProviderModels(
         workspace.id,
         providerId,
         provider,
       );
-      if (error) return Response.json({ error }, { status: 502 });
+      if (failure) {
+        const t = await getTranslations("console.agents.modelsFetchErrors");
+        return Response.json(
+          {
+            error:
+              failure.reason === "status"
+                ? t("status", { status: failure.status })
+                : t(failure.reason),
+          },
+          { status: 502 },
+        );
+      }
       revalidateProviderViews(slug);
       return Response.json({
         savedAt: Date.now(),

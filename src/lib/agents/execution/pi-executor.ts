@@ -31,6 +31,7 @@ import {
   startTaskOutput,
   taskOutput,
   configureTaskOutput,
+  discardTaskText,
   publishTaskText,
   publishTaskActivity,
   publishTaskStage,
@@ -218,6 +219,10 @@ export const executeLocalTask: TaskExecutor = async (row, signal, lease) => {
       onTextDelta: async (delta) => {
         publishTaskText(row.id, delta);
         await observer?.onTextDelta?.(delta);
+      },
+      onTextDiscarded: async (characters) => {
+        discardTaskText(row.id, characters);
+        await observer?.onTextDiscarded?.(characters);
       },
       onActivity: async (activity) => {
         if (activity.type === "tool") hadToolActivity = true;
