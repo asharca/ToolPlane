@@ -69,6 +69,7 @@ import {
 } from "@/components/dashboard/agents/AgentBuiltinFeatures";
 import { SystemPromptEditor } from "@/components/dashboard/SystemPromptEditor";
 import { ModelProviderNotice } from "@/components/dashboard/ModelProviderNotice";
+import { useRuntimeErrorText } from "@/components/dashboard/useRuntimeErrorText";
 
 export type AgentRow = {
   id: string;
@@ -198,6 +199,7 @@ export function AgentsBrowser({
     () => new Set(),
   );
   const builtinFeatures = useTranslations("console.agents.builtinFeatures");
+  const runtimeErrorText = useRuntimeErrorText();
   const agentLimit = agentQuota.limit;
   const agentQuotaFull = agentLimit !== null && agentQuota.used >= agentLimit;
   const agentQuotaReasonId = useId();
@@ -612,7 +614,8 @@ export function AgentsBrowser({
                         ? t(`piPackageErrors.${createState.error}`)
                         : t.has(createState.error)
                           ? t(createState.error)
-                          : createState.error,
+                          : (runtimeErrorText(createState.error)?.text ??
+                            createState.error),
                   })}
             </p>
           ) : null}
