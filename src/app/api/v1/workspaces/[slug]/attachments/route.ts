@@ -81,14 +81,18 @@ export const POST = withRequestLogging(
     const filename =
       new URL(req.url).searchParams.get("filename")?.trim() ?? "";
     const announcedSize = announcedContentLength(req);
-    if (
-      !filename ||
-      filename.length > 240 ||
-      !req.body ||
-      Number.isNaN(announcedSize)
-    ) {
+    const invalid =
+      !filename || filename.length > 240
+        ? "ATTACHMENT_NAME_INVALID"
+        : !req.body
+          ? "ATTACHMENT_EMPTY"
+          : undefined;
+    if (invalid || !req.body || Number.isNaN(announcedSize)) {
       return Response.json(
-        { error: "A valid filename and non-empty raw file body are required." },
+        {
+          error: "A valid filename and non-empty raw file body are required.",
+          code: invalid,
+        },
         { status: 400 },
       );
     }
@@ -123,11 +127,15 @@ export const POST = withRequestLogging(
         return Response.json(
           {
             error: `Attachment exceeds the ${formatAttachmentByteLimit(maxBytes)} limit.`,
+            code: "ATTACHMENT_TOO_LARGE",
           },
           { status: 413 },
         );
       if (error instanceof EmptyAttachmentError)
-        return Response.json({ error: error.message }, { status: 400 });
+        return Response.json(
+          { error: error.message, code: "ATTACHMENT_EMPTY" },
+          { status: 400 },
+        );
       if (
         error instanceof AttachmentStorageError ||
         error instanceof AttachmentWriteError

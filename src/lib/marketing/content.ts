@@ -621,8 +621,7 @@ const CONTENT: Record<"en" | "zh", MarketingContent> = {
             path: "sessions/",
             kind: "folder",
             scopeLabel: "会话隔离目录",
-            summary:
-              "同一 Agent 复用持久沙箱，但不同会话拥有彼此隔离的工作目录与原生历史。",
+            summary: "每个会话独占一个持久沙箱，工作目录与原生历史互不共享。",
             snippet:
               "conv-01/  -> pinned rev.4\nconv-02/  -> pinned rev.3 (升级前保持原版本)",
           },
@@ -707,7 +706,7 @@ const CONTENT: Record<"en" | "zh", MarketingContent> = {
             index: "04",
             title: "持久沙箱与会话隔离",
             description:
-              "每个 Agent 复用持久沙箱，各会话保持独立工作目录、历史与修订版本。",
+              "每个会话独占一个持久沙箱，工作目录、历史与修订版本互不共享。",
           },
         ],
       },
@@ -922,7 +921,7 @@ const CONTENT: Record<"en" | "zh", MarketingContent> = {
               name: "Docker 持久沙箱",
               badge: "容器隔离",
               description:
-                "每个 Agent 复用持久容器，会话独占工作目录；依赖镜像预置，沙箱内不联网装包。",
+                "每个会话独占一个 gVisor 沙箱，互不共享可写内容；空闲时停止，继续对话时恢复。",
             },
             {
               id: "connector",
@@ -1111,7 +1110,7 @@ pnpm dev`,
             id: "docker-vs-connector",
             question: "Docker 持久沙箱与本地 Connector 的安全边界有什么区别？",
             answer:
-              "Docker 持久沙箱运行在隔离容器中，按 Agent 复用并按会话分配独立工作目录，且不自动联网安装依赖；而本地 Connector 旨在连接你自己的电脑以访问本地环境，它以本机用户权限运行，不等同于隔离容器。",
+              "Docker 持久沙箱运行在 gVisor 隔离容器中，每个会话独占一个，互不共享可写内容；而本地 Connector 旨在连接你自己的电脑以访问本地环境，它以本机用户权限运行，不等同于隔离容器。",
           },
           {
             id: "external-clients",
@@ -1181,7 +1180,7 @@ pnpm dev`,
         eyebrow: "Pi SDK Agent 编排",
         title: "不可变修订、持久沙箱与原生 A2A 协作",
         description:
-          "基于 Pi SDK 运行可审计的生产 Agent：修订变更先对比再应用，会话共享持久沙箱但隔离工作目录，并支持带深度护栏与审批门禁的子智能体委派。",
+          "基于 Pi SDK 运行可审计的生产 Agent：修订变更先对比再应用，每个会话独占持久沙箱，并支持带深度护栏与审批门禁的子智能体委派。",
         highlights: [
           {
             title: "修订可审阅、会话可固定",
@@ -1517,7 +1516,7 @@ pnpm dev`,
             kind: "folder",
             scopeLabel: "Session isolation",
             summary:
-              "One persistent sandbox per agent, while each conversation gets an isolated workspace dir and native history.",
+              "Each conversation owns its persistent sandbox, workspace directory, and native history.",
             snippet:
               "conv-01/  -> pinned rev.4\nconv-02/  -> pinned rev.3 (stays pinned until upgraded)",
           },
@@ -1603,7 +1602,7 @@ pnpm dev`,
             index: "04",
             title: "Persistent sandbox isolation",
             description:
-              "Reuse one persistent sandbox per agent while isolating every session directory and history.",
+              "Every conversation owns one persistent sandbox and shares no directory or history with others.",
           },
         ],
       },
@@ -1820,7 +1819,7 @@ pnpm dev`,
               name: "Docker persistent sandbox",
               badge: "Container isolated",
               description:
-                "Reused per agent with per-conversation workspace directories and pre-baked tool images.",
+                "One gVisor sandbox per conversation with nothing writable shared; stopped when idle, resumed with the chat.",
             },
             {
               id: "connector",
@@ -2015,7 +2014,7 @@ pnpm dev`,
             question:
               "How does Local Connector differ from a Docker persistent sandbox?",
             answer:
-              "A Docker persistent sandbox runs inside an isolated container with per-conversation workspace directories and pre-baked images. Local Connector bridges your own workstation and runs with your local user permissions—it is intentionally not equivalent to container isolation.",
+              "A Docker persistent sandbox is an isolated gVisor container owned by one conversation, built from pre-baked images. Local Connector bridges your own workstation and runs with your local user permissions—it is intentionally not equivalent to container isolation.",
           },
           {
             id: "external-clients",

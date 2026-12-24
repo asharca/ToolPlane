@@ -237,6 +237,7 @@ export function ToolPlayground({
   const [complexDrafts, setComplexDrafts] = useState<Record<string, string>>(
     {},
   );
+  const [missingFields, setMissingFields] = useState<string[]>([]);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -257,6 +258,7 @@ export function ToolPlayground({
       Object.keys(nextTool?.inputSchema?.properties ?? {}).length > 0;
     setArgs(skeletonArgs(nextTool));
     setComplexDrafts({});
+    setMissingFields([]);
     setInputMode(hasProps ? "form" : "json");
     setResult(null);
     setError(null);
@@ -271,6 +273,7 @@ export function ToolPlayground({
       Object.keys(nextTool?.inputSchema?.properties ?? {}).length > 0;
     setArgs(skeletonArgs(nextTool));
     setComplexDrafts({});
+    setMissingFields([]);
     setInputMode(hasProps ? "form" : "json");
     setResult(null);
     setError(null);
@@ -373,6 +376,7 @@ export function ToolPlayground({
       return;
     }
     setError(null);
+    setMissingFields([]);
     setInputMode("json");
   }
 
@@ -384,6 +388,7 @@ export function ToolPlayground({
       base[key] = value;
     }
     setArgs(JSON.stringify(base, null, 2));
+    setMissingFields((fields) => fields.filter((field) => field !== key));
     setError(null);
   }
 
@@ -400,6 +405,7 @@ export function ToolPlayground({
   function resetArguments() {
     setArgs(skeletonArgs(current));
     setComplexDrafts({});
+    setMissingFields([]);
     setError(null);
   }
 
@@ -434,6 +440,18 @@ export function ToolPlayground({
             setError(t("argumentsMustBeValidJson"));
             return;
           }
+        }
+        // JSON mode stays unchecked so an intentional empty value can be sent.
+        const missing = [...requiredSet].filter((key) => {
+          const value = (parsedArgs as Record<string, unknown>)[key];
+          return value === undefined || value === "";
+        });
+        setMissingFields(missing);
+        if (missing.length) {
+          setError(
+            t("requiredArgumentsMissing", { names: missing.join(", ") }),
+          );
+          return;
         }
       }
       if (current?.annotations?.destructiveHint && !confirmedDestructive) {
@@ -507,6 +525,9 @@ export function ToolPlayground({
   const hasOutputSchema = Boolean(
     current?.outputSchema && Object.keys(current.outputSchema).length > 0,
   );
+  const toolReportedError =
+    (log?.response as { isError?: boolean } | null | undefined)?.isError ===
+    true;
   const showToolNav = !hideToolList && availableTools.length > 1;
 
   useEffect(() => {
@@ -914,6 +935,7 @@ export function ToolPlayground({
                             id={controlId}
                             type="number"
                             step={propType === "integer" ? "1" : "any"}
+                            error={missingFields.includes(key)}
                             value={
                               typeof currentVal === "number"
                                 ? String(currentVal)
@@ -939,6 +961,9 @@ export function ToolPlayground({
                         ) : isComplex ? (
                           <textarea
                             id={controlId}
+                            aria-invalid={
+                              missingFields.includes(key) || undefined
+                            }
                             value={
                               complexDrafts[key] ??
                               (currentVal !== undefined
@@ -971,6 +996,7 @@ export function ToolPlayground({
                           <Input
                             id={controlId}
                             type="text"
+                            error={missingFields.includes(key)}
                             value={
                               typeof currentVal === "string"
                                 ? currentVal
@@ -1055,8 +1081,16 @@ export function ToolPlayground({
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <p className="text-xs font-medium text-muted-foreground">
-                      {t("toolResult")}
+                    <p
+                      className={`text-xs font-medium ${
+                        toolReportedError
+                          ? "text-destructive"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {t(
+                        toolReportedError ? "toolReturnedError" : "toolResult",
+                      )}
                     </p>
                     {log ? (
                       <AnimatedBadge
@@ -1071,8 +1105,12 @@ export function ToolPlayground({
                   <CopyButton text={result} />
                 </div>
                 <pre
-                  role="status"
-                  className="max-h-96 overflow-auto rounded-xl border border-border bg-muted/45 p-3 font-mono text-xs leading-5 text-foreground"
+                  role={toolReportedError ? "alert" : "status"}
+                  className={`max-h-96 overflow-auto rounded-xl p-3 font-mono text-xs leading-5 ${
+                    toolReportedError
+                      ? "bg-destructive/10 text-destructive"
+                      : "border border-border bg-muted/45 text-foreground"
+                  }`}
                 >
                   {result}
                 </pre>
