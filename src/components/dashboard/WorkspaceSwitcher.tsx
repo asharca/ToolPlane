@@ -60,28 +60,31 @@ export function WorkspaceSwitcher({
           open={compact ? undefined : false}
           side="right"
         >
-          <DropdownMenuTrigger>
-            <button
-              type="button"
-              aria-label={t("switchWorkspace")}
-              className="group flex h-9 w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg px-2 text-left text-sm text-foreground outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="grid size-5 shrink-0 place-items-center rounded-md border border-border/60 bg-background text-[10px] font-semibold text-foreground">
-                {workspaceInitials(workspaceName)}
-              </span>
-              {!compact && (
-                <>
-                  <span className="min-w-0 flex-1 truncate">
-                    {workspaceName}
-                  </span>
-                  <ChevronDown
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
-                  />
-                </>
-              )}
-            </button>
-          </DropdownMenuTrigger>
+          {/* DropdownMenuTrigger takes no ref, so the tooltip needs its own element. */}
+          <div>
+            <DropdownMenuTrigger>
+              <button
+                type="button"
+                aria-label={t("switchWorkspace")}
+                className="group flex h-9 w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg px-2 text-left text-sm text-foreground outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="grid size-5 shrink-0 place-items-center rounded-md border border-border/60 bg-background text-[10px] font-semibold text-foreground">
+                  {workspaceInitials(workspaceName)}
+                </span>
+                {!compact && (
+                  <>
+                    <span className="min-w-0 flex-1 truncate">
+                      {workspaceName}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
+                    />
+                  </>
+                )}
+              </button>
+            </DropdownMenuTrigger>
+          </div>
         </Tooltip>
         <DropdownMenuContent
           side="top"
