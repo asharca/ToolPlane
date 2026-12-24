@@ -21,6 +21,7 @@ import {
   listPluginSources,
   syncPluginSource,
 } from "@/lib/plugins/sources";
+import { frontmatterDescriptionUpdate } from "@/lib/skills/frontmatter";
 import { parseCreateSkill } from "@/lib/skills/custom-skill";
 import { fetchGithubSkillBundles } from "@/lib/skills/bundle";
 import { skillSlugAllocator } from "@/lib/skills/slug";
@@ -479,10 +480,15 @@ export const pluginAndSkillOperations = [
         where: { id: existing.id },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.content !== undefined
+            ? {
+                content: input.content,
+                ...frontmatterDescriptionUpdate(input.content),
+              }
+            : {}),
           ...(input.description !== undefined
             ? { description: input.description }
             : {}),
-          ...(input.content !== undefined ? { content: input.content } : {}),
           ...(input.userInvocable !== undefined
             ? { userInvocable: input.userInvocable }
             : {}),

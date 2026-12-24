@@ -27,6 +27,7 @@ import {
   type SkillBundle,
   type UploadedSkillBundle,
 } from "./bundle";
+import { frontmatterDescriptionUpdate } from "./frontmatter";
 
 const STARTER = `## What this skill does
 
@@ -169,6 +170,7 @@ export async function updateSkillContentAction(
   if (!ctx || !(await ownCustomSkill(installId, ctx.ws.id)))
     return { error: t("formAccessDenied") };
   try {
+    const content = String(formData.get("content") ?? "");
     const changed = await db.installedSkill.updateMany({
       where: {
         id: installId,
@@ -176,7 +178,8 @@ export async function updateSkillContentAction(
         skillId: null,
       },
       data: {
-        content: String(formData.get("content") ?? ""),
+        content,
+        ...frontmatterDescriptionUpdate(content),
         status: "published",
       },
     });
