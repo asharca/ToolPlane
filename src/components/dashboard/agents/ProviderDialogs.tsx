@@ -25,6 +25,7 @@ import {
   Search,
 } from "lucide-react";
 import { CopyButton } from "@/components/dashboard/CopyButton";
+import { ButtonLink } from "@/components/motion/button";
 import { Button } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
 import {
@@ -54,6 +55,7 @@ import {
   updateProviderAction,
 } from "@/lib/agents/provider-actions";
 import type { ActionState } from "@/lib/agents/action-state";
+import type { AccountLinkOption } from "@/lib/agents/sub2api/link-types";
 import {
   providerOAuthFailures,
   type ProviderOAuthSessionSnapshot,
@@ -725,19 +727,34 @@ function OAuthWaitingView({
   );
 }
 
+/** Not a stored format: selecting it links an account instead of saving a form. */
+const ACCOUNT_LINK_FORMAT = "account-link";
+
 export function AddProviderDialog({
   slug,
   piProviderPresets,
+  accountLink,
   onCreated,
   iconTrigger = false,
 }: {
   slug: string;
   piProviderPresets: ProviderPreset[];
+  accountLink: AccountLinkOption | null;
   onCreated: (providerId: string, options?: { skipRefresh?: boolean }) => void;
   /** Compact icon trigger for the provider list; the empty state keeps the labelled button. */
   iconTrigger?: boolean;
 }) {
-  const commonPresets = [
+  const accountPresets: ProviderPreset[] = accountLink
+    ? [
+        {
+          format: ACCOUNT_LINK_FORMAT,
+          name: accountLink.name,
+          baseUrl: "",
+          authModes: ["oauth"],
+        },
+      ]
+    : [];
+  const commonPiPresets = [
     "openai",
     "openai-codex",
     "anthropic",
@@ -750,8 +767,9 @@ export function AddProviderDialog({
   ].flatMap((id) =>
     piProviderPresets.filter((preset) => preset.format === `pi:${id}`),
   );
+  const commonPresets = [...accountPresets, ...commonPiPresets];
   const otherPresets = piProviderPresets
-    .filter((preset) => !commonPresets.includes(preset))
+    .filter((preset) => !commonPiPresets.includes(preset))
     .sort((a, b) => a.name.localeCompare(b.name));
   const initialPreset = commonPresets[0] ?? customProviderPresets[0];
   const t = useTranslations("console.agents");
@@ -769,9 +787,11 @@ export function AddProviderDialog({
   const [authMode, setAuthMode] = useState<ProviderAuthMode>(() =>
     initialPreset.authModes?.includes("oauth") ? "oauth" : "api_key",
   );
-  const selectedPreset = [...piProviderPresets, ...customProviderPresets].find(
-    (preset) => preset.format === format,
-  );
+  const selectedPreset = [
+    ...accountPresets,
+    ...piProviderPresets,
+    ...customProviderPresets,
+  ].find((preset) => preset.format === format);
   const isCustomProvider = !format.startsWith("pi:");
   const supportsOAuth = Boolean(
     !isCustomProvider && selectedPreset?.authModes?.includes("oauth"),
@@ -995,7 +1015,28 @@ export function AddProviderDialog({
           </div>
         </div>
 
-        {effectiveAuthMode === "oauth" ? (
+        {accountLink && format === ACCOUNT_LINK_FORMAT ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <DialogBody>
+              <p className="text-sm text-foreground">
+                {t("accountLink.summary", { name: accountLink.name })}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {t("accountLink.permission")}
+              </p>
+            </DialogBody>
+            <DialogFooter cancel={<DialogCancel />}>
+              <ButtonLink
+                href={accountLink.startUrl}
+                variant="primary"
+                size="md"
+              >
+                <LogIn aria-hidden="true" className="size-4" />
+                {t("accountLink.start", { name: accountLink.name })}
+              </ButtonLink>
+            </DialogFooter>
+          </div>
+        ) : effectiveAuthMode === "oauth" ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <DialogBody>
               {supportsOAuth && supportsApiKey && !isWaitingOAuth ? (

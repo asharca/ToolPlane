@@ -8,6 +8,7 @@ import { listProviders } from "@/lib/agents/queries";
 import { piProviderPresets } from "@/lib/agents/provider-catalog";
 import { providerAuthType } from "@/lib/agents/provider-credentials";
 import { backfillProviderModels } from "@/lib/agents/provider-mutations";
+import { accountLinkOption } from "@/lib/agents/sub2api/service";
 import { formatInTimeZone, resolveUserTimeZone } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export default async function ProvidersPage({
     <ProvidersPanel
       slug={slug}
       piProviderPresets={presets}
+      accountLink={accountLinkOption(slug)}
       providers={providers.map((provider) => ({
         id: provider.id,
         name: provider.name,

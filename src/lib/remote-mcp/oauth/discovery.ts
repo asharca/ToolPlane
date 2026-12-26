@@ -1,6 +1,9 @@
 import "server-only";
 import { resolvePrivateHostsSettings } from "@/lib/admin/settings";
-import { parseRemoteMcpPrivateHosts } from "../../../../scripts/remote-mcp-private-hosts.mjs";
+import {
+  parseRemoteMcpPrivateHosts,
+  type PrivateHostsPolicy,
+} from "../../../../scripts/remote-mcp-private-hosts.mjs";
 import {
   asMetadataUrls,
   challengeParams,
@@ -28,9 +31,13 @@ export type AuthorizationServer = {
 export async function discoverAuthorizationServer(
   issuer: string,
   signal = AbortSignal.timeout(8000),
+  privateHosts: PrivateHostsPolicy | null = null,
 ): Promise<AuthorizationServer> {
   for (const target of asMetadataUrls(issuer)) {
-    const { status, data } = await oauthRequest(target, { signal });
+    const { status, data } = await oauthRequest(target, {
+      signal,
+      privateHosts,
+    });
     if (status < 200 || status >= 300) continue;
     if (
       issuerId(data.issuer) !== issuerId(issuer) ||

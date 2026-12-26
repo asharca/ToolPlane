@@ -1,14 +1,19 @@
 "use client";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { DashboardEmptyState } from "@/components/dashboard/DashboardUI";
+import { notify } from "@/components/dashboard/Toaster";
 import { useSidebarScroll } from "@/components/dashboard/useSidebarScroll";
 import { Input } from "@/components/motion/input";
 import { useTranslations } from "next-intl";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Cpu, RefreshCw, Search } from "lucide-react";
 import type { ActionState } from "@/lib/agents/action-state";
 import type { ProviderModelValues } from "@/lib/agents/model-catalog";
+import {
+  accountLinkFailures,
+  type AccountLinkOption,
+} from "@/lib/agents/sub2api/link-types";
 import { apiRequest } from "@/lib/client/api";
 import {
   AddProviderDialog,
@@ -48,10 +53,12 @@ export function ProvidersPanel({
   slug,
   providers,
   piProviderPresets = [],
+  accountLink = null,
 }: {
   slug: string;
   providers: ProviderRow[];
   piProviderPresets?: ProviderPreset[];
+  accountLink?: AccountLinkOption | null;
 }) {
   const t = useTranslations("console.agents");
   const common = useTranslations("common");
@@ -64,6 +71,27 @@ export function ProvidersPanel({
   const [refreshes, setRefreshes] = useState<
     Record<string, { pending: boolean; state: ActionState }>
   >({});
+
+  // The link callback reports its result in the URL; show it once and clear it.
+  const reportedLink = useRef(false);
+  useEffect(() => {
+    const linked = searchParams.get("linked");
+    const error = searchParams.get("linkError");
+    if ((!linked && !error) || reportedLink.current) return;
+    reportedLink.current = true;
+    if (error)
+      notify(
+        t(
+          `accountLink.errors.${accountLinkFailures.is(error) ? error : "link_failed"}`,
+        ),
+        { severity: "error" },
+      );
+    else notify(t("accountLink.linked", { count: Number(linked) || 1 }));
+    const url = new URL(window.location.href);
+    url.searchParams.delete("linked");
+    url.searchParams.delete("linkError");
+    window.history.replaceState(null, "", url);
+  }, [searchParams, t]);
 
   async function refreshProvider(providerId: string) {
     setRefreshes((current) => ({
@@ -138,6 +166,7 @@ export function ProvidersPanel({
               <AddProviderDialog
                 slug={slug}
                 piProviderPresets={piProviderPresets}
+                accountLink={accountLink}
                 onCreated={handleCreated}
                 iconTrigger
               />
@@ -233,6 +262,7 @@ export function ProvidersPanel({
               <AddProviderDialog
                 slug={slug}
                 piProviderPresets={piProviderPresets}
+                accountLink={accountLink}
                 onCreated={handleCreated}
               />
             }

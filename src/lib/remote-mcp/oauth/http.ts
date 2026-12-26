@@ -14,6 +14,7 @@ export async function oauthRequest(
     headersOnly?: boolean;
     headers?: Record<string, string>;
     body?: string;
+    maxBytes?: number;
     signal?: AbortSignal;
   } = {},
 ) {
@@ -53,7 +54,8 @@ export async function oauthRequest(
       let size = 0;
       for await (const chunk of response) {
         size += chunk.length;
-        if (size > 64 * 1024) throw new OAuthFailure("oauthDiscoveryFailed");
+        if (size > (options.maxBytes ?? 64 * 1024))
+          throw new OAuthFailure("oauthDiscoveryFailed");
         chunks.push(chunk);
       }
       if (size) {

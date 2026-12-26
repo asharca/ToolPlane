@@ -900,6 +900,10 @@ model ModelProvider {
   apiKey          String
   models          String[]             @default([])
   modelsFetchedAt DateTime?
+  // Set for providers created by linking an external model account. linkKey
+  // names the account and group; linkedKeyId is the key issued there.
+  linkKey         String?
+  linkedKeyId     String?
   createdAt       DateTime             @default(now())
   agents          Agent[]
   knowledgeBases  KnowledgeBase[]
@@ -907,6 +911,7 @@ model ModelProvider {
   modelRecords    ProviderModel[]
 
   @@unique([workspaceId, name])
+  @@unique([workspaceId, linkKey])
 }
 
 model ProviderModel {
