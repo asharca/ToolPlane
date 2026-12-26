@@ -165,23 +165,34 @@ function portableRootArg(value: string): string {
 function connectorClientCommandParts(
   config: SandboxConnectorConfig,
   token: string,
-  options: { root?: string; android?: string; screenVnc?: string } = {},
+  options: {
+    root?: string;
+    android?: string;
+    screenVnc?: string;
+    acp?: boolean;
+  } = {},
 ): string[] {
   const parts = [
     "npx",
     "-y",
     "--no-audit",
     "--package",
-    portableQuotedArg(connectorPackageSpec(config)),
+    portableQuotedArg(
+      connectorPackageSpec(
+        options.acp
+          ? { ...config, packageName: DEFAULT_CONNECTOR_PACKAGE }
+          : config,
+      ),
+    ),
     "connector",
-    "connect",
+    options.acp ? "acp" : "connect",
     "--server",
     portableQuotedArg(config.serverUrl),
     "--token",
     portableQuotedArg(token),
-    "--root",
-    portableRootArg(options.root ?? config.remoteRoot),
   ];
+  if (options.acp) return parts;
+  parts.push("--root", portableRootArg(options.root ?? config.remoteRoot));
   if (options.android)
     parts.push("--android", portableQuotedArg(options.android));
   if (options.screenVnc)
@@ -196,6 +207,13 @@ export function connectorClientCommand(
   return connectorClientCommandParts(config, token, { screenVnc: "auto" }).join(
     " ",
   );
+}
+
+export function connectorAcpClientCommand(
+  config: SandboxConnectorConfig,
+  token: string,
+) {
+  return connectorClientCommandParts(config, token, { acp: true }).join(" ");
 }
 
 export function connectorAndroidClientCommand(

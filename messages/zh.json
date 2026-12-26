@@ -2403,6 +2403,33 @@
       "busy": "请等待当前操作完成。",
       "failed": "运行时指令执行失败，已保留输入内容。"
     },
+    "localAcp": {
+      "title": "本机 ACP",
+      "boundary": "任务在连接的电脑上运行，使用该机的 CLI 登录状态和工具权限，不受托管沙箱隔离。每次运行和分享回复都要在电脑上确认。连接期间仅保留最近一次分享的回复。",
+      "task": "交给本机 CLI 的任务",
+      "run": "在电脑上运行",
+      "connect": "设置连接器",
+      "setup": "请创建连接器，在电脑上运行本机 ACP 命令。",
+      "loading": "正在检查设备…",
+      "unavailable": "无法检查设备，请确认网络和管理权限。",
+      "dispatchError": "无法确认请求是否成功，请核对当前状态后再操作。",
+      "status": {
+        "ready": "可以接收任务",
+        "busy": "其他用户正在执行任务。",
+        "confirm": "请在连接器终端确认任务。",
+        "running": "正在连接的电脑上执行…",
+        "permission": "请在连接器终端审核工具请求。",
+        "review": "请在连接器终端检查回复并确认是否分享。",
+        "completed": "设备已分享回复",
+        "cancelling": "正在等待设备停止…",
+        "cancelled": "任务已取消",
+        "denied": "设备拒绝了任务或分享请求。",
+        "blocked": "回复可能包含凭据，已保留在设备上。",
+        "failed": "本机 CLI 执行失败，请在设备上检查安装和登录状态。",
+        "revoked": "授权已撤销。请在设备上重新连接以授权。",
+        "disconnected": "本机 ACP 未连接，请在设备上运行本机 ACP 命令。中断的任务不会自动重新执行。"
+      }
+    },
     "workComposer": {
       "customizeToolbar": "自定义工具栏",
       "moveShortcutUp": "上移{name}",
@@ -5366,6 +5393,8 @@
       "preparing": "准备中",
       "connectorSandbox": "连接器沙箱",
       "connectorConnected": "连接器已连接",
+      "localAcp": "仅连接本机 ACP",
+      "localAcpHint": "单独运行此命令，在设备终端选择程序和工作目录。Work 可请求任务，不开放远程终端或文件接口。CLI 使用本机账户权限，按 Ctrl+C 可撤销授权。",
       "waitingForConnector": "等待连接器",
       "checkingConnector": "正在检查连接器",
       "linuxSandbox": "Linux 沙箱",

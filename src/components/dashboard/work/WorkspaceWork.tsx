@@ -133,6 +133,7 @@ import {
 } from "@/components/dashboard/ConversationErrorCard";
 import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import { WorkTranscript } from "./WorkTranscript";
+import { LocalAcpControl } from "./LocalAcpControl";
 import { WorkSidebar, useWorkSidebarPreferences } from "./WorkSidebar";
 import { WorkInboxButton } from "./WorkInboxButton";
 import { desktopActivity } from "./DesktopSwitch";
@@ -322,6 +323,7 @@ export function WorkspaceWork({
   slug,
   workspaceId,
   agents: serverAgents,
+  canUseLocalAcp = false,
   providers,
   sessions,
   selectedWorkSessionId,
@@ -339,6 +341,7 @@ export function WorkspaceWork({
   slug: string;
   workspaceId: string;
   agents: WorkAgent[];
+  canUseLocalAcp?: boolean;
   providers: ModelProviderOption[];
   sessions: WorkItem[];
   selectedWorkSessionId: string | null;
@@ -1411,6 +1414,9 @@ export function WorkspaceWork({
                     >
                       <PanelLeft className="size-4" />
                     </ChatAppSidebarTrigger>
+                    {canUseLocalAcp && (
+                      <LocalAcpControl key={slug} slug={slug} />
+                    )}
                     {sortedWorkAgents.length > 0 && switcherAgent ? (
                       <MorphPopover
                         open={agentSwitcherOpen}

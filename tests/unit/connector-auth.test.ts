@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { buildConnectorConfig } from "@/lib/sandboxes/connector";
+import {
+  buildConnectorConfig,
+  connectorAcpClientCommand,
+} from "@/lib/sandboxes/connector";
 
 const mocks = vi.hoisted(() => ({ findMany: vi.fn() }));
 
@@ -11,6 +14,25 @@ import { findSandboxByConnectorToken } from "@/lib/sandboxes/connector-auth";
 
 describe("connector token lookup", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("keeps sandbox package and directory overrides out of the local ACP command", () => {
+    const token = "mcpcon_acp_setup";
+    const config = buildConnectorConfig(
+      {
+        serverUrl: "https://app.example.com",
+        remoteRoot: "/remote",
+        packageName: "untrusted-connector",
+      },
+      token,
+    );
+    const command = connectorAcpClientCommand(config, token);
+    expect(command).toContain(
+      "https://app.example.com/api/v1/connectors/package.tgz",
+    );
+    expect(command).not.toMatch(
+      /untrusted-connector|--root|\/remote|--screen-vnc/,
+    );
+  });
 
   it("does not query for an empty credential", async () => {
     await expect(findSandboxByConnectorToken("")).resolves.toBeNull();

@@ -231,6 +231,10 @@ export default async function WorkspaceWorkPage({
       <WorkspaceWork
         slug={slug}
         workspaceId={workspace.id}
+        canUseLocalAcp={
+          workspace.role !== "member" &&
+          workspace.permissions.includes("resources")
+        }
         initialExpandedAgents={initialExpandedAgents}
         initialGroupPreferences={initialGroupPreferences}
         initialSidebarOpen={initialSidebarOpen}

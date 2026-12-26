@@ -2403,6 +2403,33 @@
       "busy": "Wait for the current operation to finish.",
       "failed": "The runtime command failed. The input has been kept."
     },
+    "localAcp": {
+      "title": "Local ACP",
+      "boundary": "Runs on the connected computer with its signed-in CLI and native tool permissions, outside the managed sandbox. Confirm each task and review the reply on that computer. Only the most recent shared reply is available while connected.",
+      "task": "Task for the local CLI",
+      "run": "Run on computer",
+      "connect": "Set up a connector",
+      "setup": "Create a connector and run its Local ACP command on the computer.",
+      "loading": "Checking devices…",
+      "unavailable": "Cannot check devices. Check your connection and management permissions.",
+      "dispatchError": "Could not confirm the request. Check the current status before trying again.",
+      "status": {
+        "ready": "Ready for a task",
+        "busy": "Another user is running a task.",
+        "confirm": "Confirm the task in the connector terminal.",
+        "running": "Running on the connected computer…",
+        "permission": "Review a tool request in the connector terminal.",
+        "review": "Review the reply in the connector terminal before sharing it.",
+        "completed": "Reply shared by the device",
+        "cancelling": "Waiting for the device to stop…",
+        "cancelled": "Task cancelled",
+        "denied": "The device declined the task or reply.",
+        "blocked": "The reply may contain credentials. It stayed on the device.",
+        "failed": "The local CLI failed. Check the installation and sign-in on the device.",
+        "revoked": "Authorization revoked. Reconnect from the device to grant access again.",
+        "disconnected": "Local ACP is offline. Run the Local ACP command on the device. Interrupted tasks will not restart."
+      }
+    },
     "workComposer": {
       "customizeToolbar": "Customize toolbar",
       "moveShortcutUp": "Move {name} up",
@@ -5366,6 +5393,8 @@
       "preparing": "Preparing",
       "connectorSandbox": "connector sandbox",
       "connectorConnected": "Connector connected",
+      "localAcp": "Local ACP only",
+      "localAcpHint": "Use this command by itself. Choose the executable and directory in the terminal on the device. Work can request tasks, with no remote shell or file access. The CLI runs with your local account permissions. Press Ctrl+C to revoke access.",
       "waitingForConnector": "Waiting for connector",
       "checkingConnector": "Checking connector",
       "linuxSandbox": "Linux sandbox",

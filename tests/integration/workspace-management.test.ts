@@ -42,6 +42,10 @@ import {
 import { hashToken } from "@/lib/auth/token-format";
 import { killWorkspaceProcesses } from "@/lib/workspace/teardown";
 import { GET as manifest } from "@/app/api/v1/workspaces/[slug]/manifest/route";
+import {
+  GET as localDevices,
+  POST as runLocal,
+} from "@/app/api/v1/workspaces/[slug]/connectors/acp/route";
 import { GiB } from "@/lib/storage/user-limit-policy";
 import { getUserQuotaSummary, USER_LIMITS_KEY } from "@/lib/storage/user-quota";
 
@@ -158,6 +162,45 @@ describe("workspace lifecycle and authorization", () => {
     expect(
       await resolveWorkspaceScope({ slug: workspace.slug }, owner, "resources"),
     ).toMatchObject({ role: "owner" });
+  });
+
+  it("keeps device access manager-only and rejects remote launch parameters", async () => {
+    await db.membership.updateMany({
+      where: { workspaceId: workspace.id, userId: member },
+      data: { grantedPermissions: ["resources"] },
+    });
+    const context = { params: Promise.resolve({ slug: workspace.slug }) };
+    const url = `http://localhost/api/v1/workspaces/${workspace.slug}/connectors/acp`;
+    for (const [userId, expected] of [
+      [owner, 200],
+      [member, 403],
+      [outsider, 403],
+    ] as const) {
+      const { token } = await createApiToken(userId, "personal");
+      const headers = {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      };
+      expect(
+        (await localDevices(new Request(url, { headers }), context)).status,
+      ).toBe(expected);
+      const response = await runLocal(
+        new Request(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            action: "run",
+            sandboxId: "unknown-device",
+            id: crypto.randomUUID(),
+            prompt: "task",
+            command: "sh",
+            cwd: "/",
+          }),
+        }),
+        context,
+      );
+      expect(response.status).toBe(userId === owner ? 400 : 403);
+    }
   });
 
   it("creates Chinese names with stable, unique URLs and validates names on the server", async () => {
