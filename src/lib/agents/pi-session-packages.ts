@@ -321,7 +321,9 @@ export async function resolvePiSessionPackages(
           tools.some(
             (tool) =>
               !pinned.allowedToolNames.includes(tool) ||
-              !live.allowedToolNames.includes(tool),
+              !live.allowedToolNames.includes(tool) ||
+              (live.deployment.mcpToolExposure === "allowlist" &&
+                !live.deployment.mcpAllowedTools.includes(tool)),
           )
         )
           throw new Error("AGENT_GRANT_REVOKED");

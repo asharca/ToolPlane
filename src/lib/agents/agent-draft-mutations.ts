@@ -9,6 +9,12 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { visiblePluginWhere } from "@/lib/plugins/catalog";
 import { assertAgentPluginEnvReady } from "@/lib/plugins/env-store";
+import {
+  pluginTarget,
+  resolvePluginResources,
+} from "@/lib/plugins/compatibility";
+import { missingPluginMcpTools } from "./pi-package-mcp";
+import { exposedMcpToolNames } from "@/lib/workspace/mcp-tool-exposure";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { withAgentDraftLease } from "@/lib/agents/agent-execution-gate";
 import {
@@ -228,6 +234,34 @@ export async function validateAndWritePiPackages(
     marketInstallId: string;
     release: { manifest: unknown; checksum: string };
   }> = [];
+  const agent = piPackages.length
+    ? await tx.agent.findFirstOrThrow({
+        where: { id: agentId, workspaceId },
+        select: {
+          runtimeKind: true,
+          disabledBuiltinTools: true,
+          optionalBuiltinTools: true,
+          servers: {
+            select: {
+              deploymentId: true,
+              allowedToolNames: true,
+              deployment: {
+                select: {
+                  installCfg: true,
+                  mcpToolExposure: true,
+                  mcpAllowedTools: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    : null;
+  const liveGrants =
+    agent?.servers.map(({ deploymentId, deployment, allowedToolNames }) => ({
+      deploymentId,
+      allowedToolNames: exposedMcpToolNames(deployment, allowedToolNames),
+    })) ?? [];
   for (const pkg of piPackages) {
     const install = await tx.marketInstall.findFirst({
       where: {
@@ -240,6 +274,7 @@ export async function validateAndWritePiPackages(
         listingId: true,
         status: true,
         currentReleaseId: true,
+        resourceMap: true,
       },
     });
     if (!install)
@@ -272,11 +307,27 @@ export async function validateAndWritePiPackages(
     });
     if (!release)
       throw new AgentConfigurationError(`Release not approved: ${releaseId}`);
+    const snapshot = parsePiPackageReleaseManifest(
+      release.manifest,
+      release.checksum,
+    ).package;
     if (
-      parsePiPackageReleaseManifest(release.manifest, release.checksum).package
-        .runtime.kind !== runtimeKind
+      !agent ||
+      resolvePluginResources(snapshot, {
+        ...pluginTarget(agent),
+        missingMcp: missingPluginMcpTools(
+          snapshot.toolplane?.mcp,
+          install.resourceMap,
+          liveGrants,
+        ),
+      }).compatibility.status === "unsupported"
     )
       throw new AgentConfigurationError("PLUGIN_RUNTIME_MISMATCH");
+    if (
+      retained?.syncStatus === "review_required" &&
+      releaseId !== retained.releaseId
+    )
+      throw new AgentConfigurationError("reviewRequired");
     pins.push({ marketInstallId: pkg.marketInstallId, releaseId });
     packageEnvChecks.push({ marketInstallId: pkg.marketInstallId, release });
   }

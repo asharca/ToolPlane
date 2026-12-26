@@ -1,6 +1,11 @@
 "use server";
 
 import { actionScope } from "@/lib/workspace/action-scope";
+import { workspaceScopeWhere } from "@/lib/workspace/scope";
+import { redirect } from "next/navigation";
+import { createConfiguredAgent } from "@/lib/agents/mutations";
+import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
+import { templateDraftConfig } from "./template-draft";
 
 import { revalidatePath } from "next/cache";
 
@@ -33,6 +38,65 @@ export type PluginBatchResult = {
   outcome: "success" | "skipped" | "error";
   message: string;
 };
+
+export async function createTemplateDraft(form: FormData) {
+  const slug = String(form.get("workspace") ?? "");
+  const ctx = await actionScope({ slug, capability: "agents" });
+  if (!ctx)
+    throw new PluginError("not_authorized", "Workspace access denied.", 403);
+  const workspace = ctx.ws;
+  const releaseId = String(form.get("release") ?? "");
+  const where = {
+    id: String(form.get("install") ?? ""),
+    targetWorkspaceId: workspace.id,
+    currentReleaseId: releaseId,
+    status: "ready",
+    listing: {
+      ...visiblePluginWhere(workspace.id),
+      status: "published",
+      releases: { some: { id: releaseId, reviewStatus: "approved" } },
+    },
+  };
+  const install = await db.marketInstall.findFirst({
+    where,
+    select: { currentRelease: { select: { manifest: true, checksum: true } } },
+  });
+  if (!install)
+    throw new PluginError("not_found", "Plugin release unavailable.", 404);
+  const release = install.currentRelease;
+  const snapshot = parsePiPackageReleaseManifest(
+    release.manifest,
+    release.checksum,
+  ).package;
+  const draft = templateDraftConfig(snapshot, String(form.get("path") ?? ""));
+  const agent = await createConfiguredAgent(
+    workspace.id,
+    draft,
+    {
+      deploymentIds: [],
+      installedSkillIds: [],
+      toolkitIds: [],
+      externalSandboxes: [],
+    },
+    {
+      enable: false,
+      authorize: async (tx) => {
+        if (
+          !(await tx.workspace.findFirst({
+            where: workspaceScopeWhere(workspace),
+            select: { id: true },
+          })) ||
+          !(await tx.marketInstall.findFirst({ where, select: { id: true } }))
+        )
+          throw new PluginError("not_authorized", "Template unavailable.", 403);
+      },
+    },
+  );
+  revalidatePath(`/app/${slug}/agents`);
+  redirect(
+    `/app/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agent.id)}`,
+  );
+}
 
 export async function pluginUpdateCountAction(slug: string) {
   const ctx = await actionScope({ slug });

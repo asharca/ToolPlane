@@ -37,6 +37,15 @@ import { ORDINARY_AGENT_FILTER } from "@/lib/agents/queries";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { PluginReadme } from "@/components/dashboard/plugins/PluginReadme";
 import { pluginResourceKinds } from "@/lib/plugins/release-contents";
+import {
+  pluginCompatibilityMatrix,
+  pluginTarget,
+  resolvePluginResources,
+} from "@/lib/plugins/compatibility";
+import { missingPluginMcpTools } from "@/lib/agents/pi-package-mcp";
+import { PluginCompatibilityStatus } from "@/components/dashboard/plugins/PluginCompatibilityStatus";
+import { createTemplateDraft } from "@/lib/plugins/actions";
+import { Button } from "@/components/motion/button";
 
 export const dynamic = "force-dynamic";
 
@@ -114,6 +123,10 @@ export default async function PluginDetailPage({
           select: {
             id: true,
             name: true,
+            runtimeKind: true,
+            disabledBuiltinTools: true,
+            optionalBuiltinTools: true,
+            servers: { select: { deploymentId: true, allowedToolNames: true } },
             piPackages: { select: { marketInstallId: true } },
           },
         })
@@ -227,7 +240,15 @@ export default async function PluginDetailPage({
   }
   const resources = selected
     ? pluginResourceKinds.flatMap((kind) => {
-        const paths = selected.snapshot.resources[kind] ?? [];
+        const paths =
+          kind === "extensions"
+            ? [
+                ...selected.snapshot.resources.extensions,
+                ...Object.values(
+                  selected.snapshot.toolplane?.engines ?? {},
+                ).flatMap((item) => item.extensions ?? []),
+              ]
+            : (selected.snapshot.resources[kind] ?? []);
         return paths.length ? [{ kind, paths }] : [];
       })
     : [];
@@ -438,22 +459,88 @@ export default async function PluginDetailPage({
               </p>
             ) : null}
           </div>
+          {selected ? (
+            <DashboardPanel title={t("compatibility.title")}>
+              <div className="space-y-2">
+                {pluginCompatibilityMatrix(selected.snapshot, deployments).map(
+                  (item) => (
+                    <PluginCompatibilityStatus key={item.engine} value={item} />
+                  ),
+                )}
+              </div>
+            </DashboardPanel>
+          ) : null}
+          {workspace.permissions.includes("agents") &&
+          install &&
+          targetRelease &&
+          plugin.status === "published" &&
+          targetRelease.snapshot.resources.templates?.length ? (
+            <DashboardPanel title={t("templates")}>
+              <p className="text-xs text-muted-foreground">{t("draftHint")}</p>
+              {targetRelease.snapshot.resources.templates.map((path) => (
+                <form
+                  key={path}
+                  action={createTemplateDraft}
+                  className="mt-3 space-y-2"
+                >
+                  <input type="hidden" name="workspace" value={slug} />
+                  <input type="hidden" name="install" value={install.id} />
+                  <input
+                    type="hidden"
+                    name="release"
+                    value={targetRelease.id}
+                  />
+                  <input type="hidden" name="path" value={path} />
+                  <Link
+                    className="block break-all text-xs text-primary hover:underline"
+                    href={`${detail}?view=contents&version=${encodeURIComponent(targetRelease.id)}&resource=${encodeURIComponent(path)}`}
+                  >
+                    {path}
+                  </Link>
+                  <Button type="submit" size="sm" variant="secondary">
+                    {t("createDraft")}
+                  </Button>
+                </form>
+              ))}
+            </DashboardPanel>
+          ) : null}
           {canManage ? (
             <DashboardPanel title={t("flow.addToAgent")}>
               <PluginAgentChooser
                 workspace={slug}
                 listingId={plugin.id}
-                agents={agents.map((agent) => ({
-                  id: agent.id,
-                  name: agent.name,
-                  packageCount: agent.piPackages.length,
-                  selected: agent.piPackages.some(
-                    (binding) => binding.marketInstallId === install?.id,
-                  ),
-                }))}
+                agents={agents
+                  .filter(
+                    (agent) =>
+                      targetRelease &&
+                      resolvePluginResources(targetRelease.snapshot, {
+                        ...pluginTarget(agent),
+                        missingMcp: install
+                          ? missingPluginMcpTools(
+                              targetRelease.snapshot.toolplane?.mcp,
+                              install.resourceMap,
+                              agent.servers,
+                            )
+                          : [],
+                      }).compatibility.status !== "unsupported",
+                  )
+                  .map((agent) => ({
+                    id: agent.id,
+                    name: agent.name,
+                    packageCount: agent.piPackages.length,
+                    selected: agent.piPackages.some(
+                      (binding) => binding.marketInstallId === install?.id,
+                    ),
+                  }))}
                 canManage={canManage}
                 installed={Boolean(install)}
-                compatible={targetRelease?.snapshot.runtime.kind === "pi-sdk"}
+                compatible={Boolean(
+                  targetRelease &&
+                    pluginCompatibilityMatrix(
+                      targetRelease.snapshot,
+                      deployments,
+                    ).some((item) => item.status !== "unsupported"),
+                )}
                 available={
                   plugin.status === "published" &&
                   Boolean(targetRelease) &&

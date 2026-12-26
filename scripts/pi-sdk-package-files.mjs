@@ -115,11 +115,10 @@ function load(item) {
     pkg.source?.kind === "toolplane" &&
     runtime?.platform === "any" &&
     runtime?.arch === "any";
+  // Keep in sync with PI_SDK_VERSIONS in src/lib/agents/pi-version.ts.
   const supported =
-    runtime?.kind === "pi-sdk"
-      ? // Keep in sync with PI_SDK_VERSIONS in src/lib/agents/pi-version.ts.
-        ["1.5.2", "0.87.1"].includes(runtime.piVersion)
-      : runtime?.kind === "omp" && runtime.ompVersion === "18.14.0";
+    runtime?.kind === "pi-sdk" &&
+    ["1.5.2", "0.87.1"].includes(runtime.piVersion);
   if (
     !supported ||
     runtime.nodeMajor !== 26 ||

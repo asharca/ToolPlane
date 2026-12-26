@@ -218,7 +218,8 @@ export default async function AgentDetailPage({
           piPackages: buildAgentPluginOptions(installs.items, agent),
           pluginCatalog: buildAgentPluginCatalog(
             catalog.items,
-            agent.runtimeKind,
+            agent,
+            pluginDeployments,
           ),
           pluginDeployments,
           ownSandbox: ownSandbox

@@ -1,5 +1,7 @@
 "use client";
 
+import type { PluginCompatibility } from "@/lib/plugins/compatibility";
+
 import { useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -128,6 +130,7 @@ export const AGENT_SETTINGS_SECTION_PAGE: Record<
   sandboxes: "execution",
 };
 export type AgentPiPackageOption = {
+  compatibility?: PluginCompatibility;
   marketInstallId: string;
   listingId: string;
   name: string;
@@ -654,8 +657,7 @@ export function AgentSettingsForm(props: Props) {
       packages.some((entry) => entry.marketInstallId === option.marketInstallId)
     )
       return "duplicate";
-    if (option.capabilities && option.capabilities.runtimeKind !== "pi-sdk")
-      return "incompatible";
+    if (option.compatibility?.status === "unsupported") return "incompatible";
     if (!option.currentAvailable || !option.currentReleaseId)
       return "unavailable";
     if (packages.length >= MAX_AGENT_PLUGINS) return "limit";

@@ -10,7 +10,8 @@ import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { readMcpToolCatalog } from "@/lib/process/mcp-tool-catalog";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
 import { removeAgentRevisionPackageInTransaction } from "@/lib/agents/revisions";
-import { readCapabilities, requiresReview } from "./capabilities";
+import { computePluginCapabilities, requiresReview } from "./capabilities";
+import { pluginTarget } from "./compatibility";
 import { PluginError, visiblePluginWhere } from "./catalog";
 import { syncInstallAgents } from "./agent-sync";
 import {
@@ -322,15 +323,39 @@ export async function updatePlugin(
       });
       const agents = await tx.agentPiPackage.findMany({
         where: { marketInstallId: installId, agent: { workspaceId } },
-        include: { release: { select: { releaseSummary: true } } },
+        include: {
+          release: { select: { manifest: true, checksum: true } },
+          agent: {
+            select: {
+              runtimeKind: true,
+              disabledBuiltinTools: true,
+              optionalBuiltinTools: true,
+            },
+          },
+        },
       });
+      const next = parsePiPackageReleaseManifest(
+        release.manifest,
+        release.checksum,
+      );
+      // An update can replace a deployment or restore a revoked grant even if
+      // neither the release id nor the declared tool names have changed.
+      const grantsMcp = Object.keys(bindings).length > 0;
       for (const binding of agents) {
+        const target = pluginTarget(binding.agent);
         const review =
-          binding.releaseId !== release.id &&
-          requiresReview(
-            readCapabilities(binding.release.releaseSummary),
-            readCapabilities(release.releaseSummary),
-          );
+          grantsMcp ||
+          (binding.releaseId !== release.id &&
+            requiresReview(
+              computePluginCapabilities(
+                parsePiPackageReleaseManifest(
+                  binding.release.manifest,
+                  binding.release.checksum,
+                ),
+                target,
+              ),
+              computePluginCapabilities(next, target),
+            ));
         await tx.agentPiPackage.update({
           where: {
             agentId_marketInstallId: {

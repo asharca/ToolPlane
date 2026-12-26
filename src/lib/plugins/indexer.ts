@@ -29,6 +29,7 @@ import {
   parseJsonFile,
   type GithubRegistryEntry,
 } from "./github";
+import { inspectGithubPlugin, nativeGithubSnapshot } from "./github-import";
 import type { PluginSourceSyncSummary } from "./source-sync-types";
 
 type GithubFile = { path: string; data: Buffer; executable?: boolean };
@@ -104,26 +105,13 @@ async function prepare(
       entry.path,
       entry.skills,
     );
-    const scan = scanMarketArtifact(
-      null,
-      null,
-      files.map((file) => ({
-        path: file.path,
-        content: file.data.toString("utf8"),
-      })),
-    );
-    if (
-      scan.status === "blocked" ||
-      (token && files.some((file) => file.data.includes(Buffer.from(token))))
-    )
-      throw new GithubRegistryError("resource_secrets_detected");
-    const packageFile = files.find((file) => file.path === "package.json");
-    if (!packageFile) throw new GithubRegistryError("plugin_package_missing");
-    const pkg = packageMetadataSchema.safeParse(
-      parseJsonFile(packageFile.data),
-    );
-    if (!pkg.success) throw new GithubRegistryError("plugin_package_invalid");
     const digest = directoryDigest(registry.repository, entry.path, files);
+    const imported = inspectGithubPlugin(files, digest, token);
+    const pkg = packageMetadataSchema.safeParse(imported.metadata);
+    if (!pkg.success)
+      throw new GithubRegistryError(
+        imported.native ? "plugin_native_invalid" : "plugin_package_invalid",
+      );
     const previous = await db.githubRegistryResource.findUnique({
       where: {
         registryId_resourceId: {
@@ -154,18 +142,37 @@ async function prepare(
         tags: metadata?.data?.tags ?? pkg.data.keywords ?? [],
         author: registry.repository.split("/")[0],
       };
-      const snapshot = await captureGithubRegistryPiPackage({
+      const source = {
         repository: registry.repository,
         commit,
         path: entry.path,
         files,
-      });
-      const manifest = parsePiPackageReleaseManifest({
-        schemaVersion: 1,
-        kind: "pi-package",
-        listing,
-        package: snapshot,
-      });
+      };
+      const snapshot = imported.native
+        ? nativeGithubSnapshot(
+            source,
+            pkg.data,
+            imported.native,
+            imported.engines,
+          )
+        : await captureGithubRegistryPiPackage(source);
+      let manifest: PiPackageManifestV1;
+      try {
+        manifest = parsePiPackageReleaseManifest({
+          schemaVersion: 1,
+          kind: "pi-package",
+          listing,
+          package: snapshot,
+        });
+      } catch (error) {
+        if (
+          imported.native &&
+          error instanceof Error &&
+          error.message === "pi_package_invalid_resource"
+        )
+          throw new GithubRegistryError("plugin_resource_missing");
+        throw error;
+      }
       const changelog = readPluginChangelog(manifest.package);
       prepared.releaseNotes =
         changelog?.kind === "release-notes" ? changelog.text : null;

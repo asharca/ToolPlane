@@ -23,6 +23,11 @@ import {
 } from "../runtime-kind";
 import type { SkillForPrompt } from "../resolve";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
+import {
+  type PluginTarget,
+  pluginTarget,
+  pluginHostResources,
+} from "@/lib/plugins/compatibility";
 import { HOST_ONLY_COMMAND_NAMES } from "../runtime-commands";
 import { z } from "zod";
 import { prepareLspRuntime } from "../lsp-runtime";
@@ -246,6 +251,7 @@ child.on("close", (code) => { process.exitCode = code ?? 1; });
 
 /** Executes native factories only inside the credential-free, offline capture image. */
 export type PiSdkPreflightInput = {
+  pluginTarget?: PluginTarget;
   piPackages?: RunSandboxAgentTurnOptions["piPackages"];
   skills?: readonly SkillForPrompt[];
   toolNames?: readonly string[];
@@ -280,10 +286,23 @@ export async function inspectPiSdkCapabilities(
       ensureRuntimeImage(PI_RUNTIME_IMAGE),
       signal,
     );
-    const packages = (input.piPackages ?? []).map((item) => ({
-      ...item,
-      manifest: parsePiPackageReleaseManifest(item.manifest, item.checksum),
-    }));
+    const target =
+      input.pluginTarget ??
+      pluginTarget({
+        runtimeKind: "pi-sdk",
+        optionalBuiltinTools: input.optionalBuiltinTools,
+      });
+    const packages = (input.piPackages ?? []).map((item) => {
+      const manifest = parsePiPackageReleaseManifest(
+        item.manifest,
+        item.checksum,
+      );
+      return {
+        ...item,
+        manifest,
+        resources: pluginHostResources(manifest.package, target),
+      };
+    });
     const files: Record<string, string> = {};
     for (const source of [
       "pi-sdk-preflight.mjs",

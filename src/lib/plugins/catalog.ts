@@ -4,6 +4,8 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { readPluginChangelog } from "./changelog";
+import { pluginCompatibilityMatrix } from "./compatibility";
+import { listPluginBindingDeployments } from "./binding-deployments";
 import { evaluatePluginEnvStatus } from "./env-schema";
 import {
   isOfficialRegistrySource,
@@ -196,12 +198,21 @@ export async function listPluginCards(
   const bindingCounts = new Map(
     bindings.map((install) => [install.id, install._count.agentPiPackages]),
   );
-  const items = catalog.items.map((listing) => {
-    // Installed cards describe their pin, never the newest catalog version.
+  // Installed cards describe their pin, never the newest catalog version.
+  const releases = catalog.items.map((listing) => {
     const release = listing.install?.currentRelease ?? listing.latestRelease;
     const manifest = release
       ? parsePiPackageReleaseManifest(release.manifest, release.checksum)
       : null;
+    return { release, manifest };
+  });
+  const deployments = releases.some(
+    ({ manifest }) => manifest?.package.toolplane?.mcp.length,
+  )
+    ? await listPluginBindingDeployments(workspaceId)
+    : [];
+  const items = catalog.items.map((listing, index) => {
+    const { release, manifest } = releases[index];
     const snapshot = manifest?.package;
     return {
       ...listing,
@@ -210,11 +221,22 @@ export async function listPluginCards(
         version: snapshot?.version ?? null,
         revision: release?.version ?? null,
         runtime: snapshot?.runtime ?? null,
+        compatibility: snapshot
+          ? pluginCompatibilityMatrix(snapshot, deployments)
+          : [],
         resources: snapshot
           ? Object.entries(snapshot.resources)
               .map(([kind, paths]) => ({
                 kind,
-                count: paths?.length ?? 0,
+                count:
+                  (paths?.length ?? 0) +
+                  (kind === "extensions"
+                    ? Object.values(snapshot.toolplane?.engines ?? {}).reduce(
+                        (total, entry) =>
+                          total + (entry.extensions?.length ?? 0),
+                        0,
+                      )
+                    : 0),
               }))
               .filter((resource) => resource.count > 0)
           : [],

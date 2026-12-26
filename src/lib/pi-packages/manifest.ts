@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { validRange } from "semver";
+import { pluginEngines } from "@/lib/plugins/compatibility";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { resourceListingSchema } from "@/lib/pi-packages/listing-schema";
@@ -150,6 +152,36 @@ export const piPackageMcpRequirementsSchema = z
   )
   .max(64);
 
+const dependencyNames = z
+  .array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,256}$/))
+  .max(256);
+export const piPackageEnginesSchema = z.partialRecord(
+  z.enum(pluginEngines),
+  z
+    .object({
+      version: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .refine((value) => validRange(value) !== null)
+        .optional(),
+      arch: z.enum(["x64", "arm64", "any"]).optional(),
+      optional: z.boolean().optional(),
+      extensions: z.array(z.string().min(1).max(1024)).max(128).optional(),
+      requiredTools: dependencyNames.optional(),
+      optionalTools: dependencyNames.optional(),
+    })
+    .strict()
+    .refine((entry) => {
+      const tools = [
+        ...(entry.requiredTools ?? []),
+        ...(entry.optionalTools ?? []),
+      ];
+      return new Set(tools).size === tools.length;
+    }),
+);
+
 const piPackageSnapshotSchema = z
   .object({
     source: packageSourceSchema,
@@ -167,6 +199,7 @@ const piPackageSnapshotSchema = z
         tools: z.array(z.string()).optional(),
         commands: z.array(z.string()).optional(),
         subagents: z.array(z.string()).optional(),
+        templates: z.array(z.string()).max(128).optional(),
       })
       .strict(),
     entries: z.array(entrySchema).max(20_000),
@@ -174,6 +207,7 @@ const piPackageSnapshotSchema = z
       .object({
         schemaVersion: z.literal(1),
         mcp: piPackageMcpRequirementsSchema,
+        engines: piPackageEnginesSchema.optional(),
         env: piPackageEnvRequirementsSchema.optional(),
         httpProxies: piPackageHttpProxiesSchema.optional(),
         config: z.record(z.string(), z.json()).optional(),
@@ -610,8 +644,51 @@ export function parsePiPackageReleaseManifest(
   const manifest = parsed.data;
   validateSource(manifest.package);
   const resolve = validateEntries(manifest.package.entries);
-  if (!Object.values(manifest.package.resources).some((paths) => paths?.length))
+  const { resources, toolplane, runtime } = manifest.package;
+  const nativePaths = Object.values(toolplane?.engines ?? {}).flatMap(
+    (engine) => engine.extensions ?? [],
+  );
+  if (
+    !Object.values(resources).some((paths) => paths?.length) &&
+    !nativePaths.length &&
+    !toolplane?.mcp.length
+  )
     invalid("resources_missing");
+  if (runtime.kind !== "pi-sdk" && (toolplane?.engines || resources.templates))
+    invalid("invalid_resource");
+  if (
+    runtime.kind === "pi-sdk" &&
+    (resources.hooks?.length ||
+      resources.tools?.length ||
+      resources.commands?.length)
+  )
+    invalid("invalid_resource");
+  const seenNative = new Set<string>();
+  const resourcePaths = new Set(
+    Object.values(resources).flatMap((paths) => paths ?? []),
+  );
+  for (const path of nativePaths) {
+    if (
+      !validPath(path) ||
+      !/\.(?:[cm]?js|ts)$/.test(path) ||
+      seenNative.has(path)
+    )
+      invalid("invalid_resource");
+    const entry = resolve(path);
+    if (
+      entry?.type !== "file" ||
+      entry.path !== path ||
+      resourcePaths.has(path)
+    )
+      invalid("invalid_resource");
+    seenNative.add(path);
+    for (
+      let slash = path.indexOf("/");
+      slash !== -1;
+      slash = path.indexOf("/", slash + 1)
+    )
+      if (resourcePaths.has(path.slice(0, slash))) invalid("invalid_resource");
+  }
   const requirements = manifest.package.toolplane?.mcp ?? [];
   if (
     new Set(requirements.map((item) => item.key)).size !==
@@ -626,6 +703,7 @@ export function parsePiPackageReleaseManifest(
     )
   )
     invalid("invalid_requirements");
+  const portableEntries = new Set<string>();
   for (const [kind, paths] of Object.entries(manifest.package.resources)) {
     if (!paths) continue;
     const seen = new Set<string>();
@@ -635,7 +713,28 @@ export function parsePiPackageReleaseManifest(
       seen.add(path);
       const entry = resolve(path);
       if (
+        runtime.kind === "pi-sdk" &&
+        entry &&
+        (toolplane?.engines || resources.templates)
+      ) {
+        if (
+          portableEntries.has(entry.path) ||
+          (entry.type === "file" &&
+            (kind === "skills" || kind === "prompts") &&
+            !/\.md$/i.test(entry.path))
+        )
+          invalid("invalid_resource");
+        portableEntries.add(entry.path);
+      }
+      if (
         !entry ||
+        seenNative.has(entry.path) ||
+        (kind === "templates" &&
+          (entry.type !== "file" ||
+            entry.executable ||
+            !/\.md$/i.test(path) ||
+            entry.path !== path ||
+            Buffer.byteLength(entry.content, "base64") > 64 * 1024)) ||
         ((kind === "extensions" || kind === "hooks") &&
           (entry.type !== "file" || !/\.(?:[cm]?js|ts)$/.test(path)))
       )

@@ -1,12 +1,26 @@
 import "server-only";
 import type { getAgentPageData } from "@/lib/agents/queries";
 import { type listPlugins, pluginReleaseLabel } from "@/lib/plugins/catalog";
-import { readCapabilities } from "@/lib/plugins/capabilities";
+import {
+  computePluginCapabilities,
+  changedPluginScopes,
+} from "@/lib/plugins/capabilities";
+import { missingPluginMcpTools } from "@/lib/agents/pi-package-mcp";
+import {
+  type PluginAgent,
+  missingWorkspacePluginTools,
+  pluginTarget,
+  resolvePluginResources,
+} from "./compatibility";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 
 type AgentPluginState = Pick<
   NonNullable<Awaited<ReturnType<typeof getAgentPageData>>>,
-  "runtimeKind" | "piPackages"
+  | "runtimeKind"
+  | "piPackages"
+  | "servers"
+  | "optionalBuiltinTools"
+  | "disabledBuiltinTools"
 >;
 
 /** Shared settings/API projection; never changes installs or Agent drafts. */
@@ -14,27 +28,54 @@ export function buildAgentPluginOptions(
   plugins: Awaited<ReturnType<typeof listPlugins>>["items"],
   agent: AgentPluginState,
 ) {
+  const target = pluginTarget(agent);
   return plugins.flatMap((plugin) => {
     const install = plugin.install;
     if (!install) return [];
     const enabled = agent.piPackages.find(
       (pkg) => pkg.marketInstallId === install.id,
     );
-    const snapshot = install.currentRelease
+    const manifest = install.currentRelease
       ? parsePiPackageReleaseManifest(
           install.currentRelease.manifest,
           install.currentRelease.checksum,
-        ).package
+        )
       : null;
-    const compatible = snapshot?.runtime.kind === agent.runtimeKind;
-    if (!compatible && !enabled) return [];
+    const snapshot = manifest?.package;
+    const projection = snapshot
+      ? resolvePluginResources(snapshot, {
+          ...target,
+          missingMcp: missingPluginMcpTools(
+            snapshot.toolplane?.mcp,
+            install.resourceMap,
+            agent.servers,
+          ),
+        })
+      : null;
+    const compatible = Boolean(
+      projection && projection.compatibility.status !== "unsupported",
+    );
     const available =
       install.status === "ready" &&
       plugin.status === "published" &&
       compatible &&
       plugin.envStatus.complete;
-    const from = readCapabilities(enabled?.release.releaseSummary);
-    const to = readCapabilities(enabled?.targetRelease?.releaseSummary);
+    const to =
+      enabled?.targetReleaseId &&
+      enabled.targetReleaseId === install.currentReleaseId &&
+      manifest
+        ? computePluginCapabilities(manifest, target)
+        : null;
+    const from =
+      to && enabled
+        ? computePluginCapabilities(
+            parsePiPackageReleaseManifest(
+              enabled.release.manifest,
+              enabled.release.checksum,
+            ),
+            target,
+          )
+        : null;
     const previousMcp = new Map(
       from?.mcp.map(({ key, tools }) => [key, new Set(tools)]),
     );
@@ -44,15 +85,16 @@ export function buildAgentPluginOptions(
         listingId: plugin.id,
         name: plugin.name,
         summary: plugin.summary,
-        skillCount: snapshot?.resources.skills.length ?? 0,
-        extensionCount: snapshot?.resources.extensions.length ?? 0,
+        compatibility: projection?.compatibility,
+        skillCount: projection?.resources.skills.length ?? 0,
+        extensionCount: projection?.resources.extensions.length ?? 0,
         mcpRequirementCount: snapshot?.toolplane?.mcp.length ?? 0,
         envStatus: plugin.envStatus,
         capabilities: snapshot
           ? {
               runtimeKind: snapshot.runtime.kind,
               hooks: snapshot.resources.hooks ?? [],
-              extensions: snapshot.resources.extensions,
+              extensions: projection?.resources.extensions ?? [],
               tools: snapshot.resources.tools ?? [],
               commands: snapshot.resources.commands ?? [],
             }
@@ -90,6 +132,8 @@ export function buildAgentPluginOptions(
                     : [];
                 }),
                 codeChanged: from.codeDigest !== to.codeDigest,
+                scopes: changedPluginScopes(from, to),
+                mcp: to.mcp,
               }
             : null,
       },
@@ -100,8 +144,10 @@ export function buildAgentPluginOptions(
 /** Published, compatible plugins not yet installed in the workspace, with the MCP requirements an install must bind. */
 export function buildAgentPluginCatalog(
   plugins: Awaited<ReturnType<typeof listPlugins>>["items"],
-  runtimeKind: string,
+  agent: PluginAgent,
+  deployments: readonly { tools: readonly string[] }[],
 ) {
+  const target = pluginTarget(agent);
   return plugins.flatMap((plugin) => {
     const release = plugin.latestRelease;
     if (plugin.install || !release || plugin.status !== "published") return [];
@@ -109,15 +155,19 @@ export function buildAgentPluginCatalog(
       release.manifest,
       release.checksum,
     ).package;
-    if (snapshot.runtime.kind !== runtimeKind) return [];
+    const projection = resolvePluginResources(snapshot, {
+      ...target,
+      missingMcp: missingWorkspacePluginTools(snapshot, deployments),
+    });
     return [
       {
         listingId: plugin.id,
         name: plugin.name,
         summary: plugin.summary,
         version: pluginReleaseLabel(release),
-        skillCount: snapshot.resources.skills.length,
-        extensionCount: snapshot.resources.extensions.length,
+        compatibility: projection.compatibility,
+        skillCount: projection.resources.skills.length,
+        extensionCount: projection.resources.extensions.length,
         requirements: (snapshot.toolplane?.mcp ?? []).map(
           ({ key, name, tools }) => ({ key, name, tools }),
         ),

@@ -11,6 +11,8 @@ import { approveAgentPluginSyncAction } from "@/lib/agents/config-actions";
 export type AgentPluginCapabilityDiff = {
   addedMcp: { key: string; tools: string[]; requirementAdded: boolean }[];
   codeChanged: boolean;
+  scopes: string[];
+  mcp: { key: string; tools: string[] }[];
 };
 
 /** Sync badge with an inline review; it lives inside the settings dialog, so it never opens another. */
@@ -145,6 +147,20 @@ export function AgentPluginSyncReview({
                   <p className="text-xs text-muted-foreground">{t("none")}</p>
                 )}
               </section>
+              {capabilityDiff.scopes.length ? (
+                <p className="break-all text-xs">
+                  {t("scopes", { names: capabilityDiff.scopes.join(", ") })}
+                </p>
+              ) : null}
+              {capabilityDiff.mcp.length ? (
+                <p className="break-all text-xs">
+                  {t("grants", {
+                    names: capabilityDiff.mcp
+                      .map(({ key, tools }) => `${key} (${tools.join(", ")})`)
+                      .join(", "),
+                  })}
+                </p>
+              ) : null}
               <p className="text-xs">
                 {t("codeChanged", {
                   changed: capabilityDiff.codeChanged ? t("yes") : t("no"),

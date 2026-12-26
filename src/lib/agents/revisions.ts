@@ -26,6 +26,11 @@ import type {
   AgentEnvironmentSnapshot,
 } from "./revision-types";
 import { resolveAgentPiPackages } from "./resolve";
+import {
+  pluginTarget,
+  resolvePluginResources,
+} from "@/lib/plugins/compatibility";
+import { missingPluginMcpTools } from "./pi-package-mcp";
 import { isSupportedPiVersion, PI_SDK_VERSION } from "./pi-version";
 import { assertAgentEnvironmentCredentialReferences } from "./environment-credentials";
 import { assertAgentPluginEnvReady } from "@/lib/plugins/env-store";
@@ -694,6 +699,38 @@ async function validateRevisionAuthorization(
     piPackages: packages,
     agentRevisionId: retainedRevisionId,
   });
+  const target = pluginTarget(config);
+  const grants = config.mcpGrants.map((grant) => {
+    const live = agent.servers.find(
+      (item) => item.deploymentId === grant.deploymentId,
+    );
+    return {
+      deploymentId: grant.deploymentId,
+      allowedToolNames: live
+        ? exposedMcpToolNames(live.deployment, grant.allowedToolNames)
+        : [],
+    };
+  });
+  for (const pkg of resolvedPackages) {
+    const binding = packages.find(
+      (item) => item.marketInstallId === pkg.marketInstallId,
+    );
+    const snapshot = pkg.manifest.package;
+    if (
+      !binding ||
+      resolvePluginResources(snapshot, target).compatibility.status ===
+        "unsupported"
+    )
+      throw new AgentRevisionError("PI_PACKAGE_UNAVAILABLE");
+    if (
+      missingPluginMcpTools(
+        snapshot.toolplane?.mcp,
+        binding.marketInstall.resourceMap,
+        grants,
+      ).length
+    )
+      throw new AgentRevisionError("AGENT_GRANT_REVOKED");
+  }
   await assertMarketReleasesExecutable(
     tx,
     config.packages.map((pkg) => pkg.releaseId),
@@ -790,6 +827,7 @@ function revisionCapabilities(
   if (config.externalSandboxes.length)
     nativeToolNames.push(SANDBOX_FILE_TRANSFER_TOOL);
   return {
+    pluginTarget: pluginTarget(config),
     optionalBuiltinTools: config.optionalBuiltinTools,
     piPackages: authorized.resolvedPackages,
     skills: config.skills.map((skill) => ({

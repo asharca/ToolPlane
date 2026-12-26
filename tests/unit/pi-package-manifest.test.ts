@@ -8,6 +8,20 @@ import {
   type PiPackageManifestV1,
 } from "@/lib/pi-packages/manifest";
 import { readPluginChangelog } from "@/lib/plugins/changelog";
+import {
+  pluginEngines,
+  pluginHostResources,
+  pluginTarget,
+  resolvePluginResources,
+} from "@/lib/plugins/compatibility";
+import { templateDraftConfig } from "@/lib/plugins/template-draft";
+import {
+  missingPluginMcpTools,
+  resolvePiPackageMcpPolicy,
+} from "@/lib/agents/pi-package-mcp";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 function file(
   path: string,
@@ -73,6 +87,172 @@ function withEntries(entries: PiPackageEntryV1[]): PiPackageManifestV1 {
   manifest.package.entries.push(...entries);
   return manifest;
 }
+
+describe("targeted plugin resources", () => {
+  it("rejects unknown engines, unrecognized entry points and conflicting declarations", () => {
+    const manifest = withEntries([file("package/native.mjs")]);
+    for (const engines of [
+      { unknown: { extensions: ["package/native.mjs"] } },
+      { codex: { hooks: ["package/native.mjs"] } },
+      { omp: { extensions: ["package/index.ts"] } },
+      { omp: { requiredTools: ["bash"], optionalTools: ["bash"] } },
+      { omp: { version: "latest" } },
+      {
+        omp: { extensions: ["package/native.mjs"] },
+        codex: { extensions: ["package/native.mjs"] },
+      },
+    ]) {
+      expect(() =>
+        parsePiPackageReleaseManifest({
+          ...manifest,
+          package: {
+            ...manifest.package,
+            toolplane: { schemaVersion: 1, mcp: [], engines },
+          },
+        }),
+      ).toThrow(/pi_package_invalid/);
+    }
+  });
+
+  it("omits unavailable optional native entries and blocks required dependencies or a retired runtime", () => {
+    const manifest = withEntries([
+      file("package/native.mjs"),
+      file("package/guide/SKILL.md", "Guide"),
+    ]);
+    manifest.package.resources.skills = ["package/guide"];
+    manifest.package.toolplane = {
+      schemaVersion: 1,
+      mcp: [],
+      engines: {
+        "pi-sdk": {
+          version: "^1.5.0",
+          arch: "arm64",
+          requiredTools: ["bash"],
+          extensions: ["package/native.mjs"],
+          optional: true,
+        },
+      },
+    };
+    const snapshot = parsePiPackageReleaseManifest(manifest).package;
+    const target = {
+      ...pluginTarget({ runtimeKind: "pi-sdk" }),
+      arch: "arm64",
+    };
+    expect(pluginHostResources(snapshot, target).extensions).toEqual([
+      "package/index.ts",
+      "package/native.mjs",
+    ]);
+    const partial = resolvePluginResources(snapshot, {
+      ...target,
+      version: "1.3.0",
+    });
+    expect(partial.compatibility.status).toBe("partial");
+    expect(partial.resources.extensions).toEqual(["package/index.ts"]);
+    expect(() =>
+      pluginHostResources(snapshot, { ...target, arch: "x64" }),
+    ).toThrow("PI_PACKAGE_UNAVAILABLE");
+    const rule = snapshot.toolplane?.engines?.["pi-sdk"];
+    if (!rule) throw new Error("Missing Pi requirements");
+    rule.optional = false;
+    expect(() =>
+      pluginHostResources(snapshot, { ...target, tools: [] }),
+    ).toThrow("PI_PACKAGE_UNAVAILABLE");
+    snapshot.runtime = {
+      kind: "omp",
+      ompVersion: "18.14.0",
+      nodeMajor: 26,
+      platform: "any",
+      arch: "any",
+    };
+    expect(() =>
+      pluginHostResources(
+        snapshot,
+        pluginTarget({ runtimeKind: "pi-sdk", acpEngine: "omp" }),
+      ),
+    ).toThrow("PI_PACKAGE_UNAVAILABLE");
+  });
+
+  it("keeps template metadata, tool grants and credentials out of new drafts", () => {
+    const path = "package/agents/search.md";
+    const manifest = withEntries([
+      file(
+        path,
+        "---\nname: Search\nmodel: forbidden\ntools: bash\nenv: TOKEN\n---\nFind articles.",
+      ),
+    ]);
+    manifest.package.resources.templates = [path];
+    const snapshot = parsePiPackageReleaseManifest(manifest).package;
+    const draft = templateDraftConfig(snapshot, path);
+    expect(draft).toMatchObject({
+      name: "Search",
+      systemPrompt: "Find articles.",
+      providerId: null,
+      model: null,
+      optionalBuiltinTools: [],
+      contextFiles: false,
+    });
+    expect(draft.disabledBuiltinTools).toContain("bash");
+    expect(() => templateDraftConfig(snapshot, "package/index.ts")).toThrow();
+  });
+
+  it("resolves one immutable release across engines and calls only the bound MCP tool", async () => {
+    const manifest = withEntries([
+      file("package/skills/guide/SKILL.md", "Guide"),
+      file("package/prompts/review.md", "Review"),
+    ]);
+    manifest.package.resources.skills = ["package/skills/guide"];
+    manifest.package.resources.prompts = ["package/prompts/review.md"];
+    manifest.package.toolplane = {
+      schemaVersion: 1,
+      mcp: [{ key: "docs", name: "Docs", tools: ["lookup"] }],
+    };
+    const snapshot = parsePiPackageReleaseManifest(
+      manifest,
+      marketReleaseChecksum(manifest),
+    ).package;
+    const server = new McpServer({ name: "docs", version: "1.0.0" });
+    server.registerTool("lookup", {}, async () => ({
+      content: [{ type: "text", text: "article" }],
+    }));
+    const client = new Client({ name: "reader", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    try {
+      const resourceMap = {
+        mcpBindings: {
+          docs: { deploymentId: "library", tools: ["lookup", "delete"] },
+        },
+      };
+      for (const acpEngine of pluginEngines) {
+        const target = {
+          ...pluginTarget({ runtimeKind: "pi-sdk", acpEngine }),
+          arch: "arm64",
+        };
+        const { resources, mcp } = resolvePluginResources(snapshot, target);
+        expect(resources.skills).toEqual(["package/skills/guide"]);
+        expect(resources.prompts).toEqual(["package/prompts/review.md"]);
+        expect(resources.extensions).toEqual(
+          acpEngine === "pi-sdk" ? ["package/index.ts"] : [],
+        );
+        const { library } = resolvePiPackageMcpPolicy(mcp, resourceMap);
+        expect(library).toEqual(["lookup"]);
+        expect((await client.callTool({ name: library[0] })).content).toEqual([
+          { type: "text", text: "article" },
+        ]);
+        const missingMcp = missingPluginMcpTools(mcp, resourceMap, [
+          { deploymentId: "library", allowedToolNames: ["delete"] },
+        ]);
+        expect(() =>
+          pluginHostResources(snapshot, { ...target, missingMcp }),
+        ).toThrow("PI_PACKAGE_UNAVAILABLE");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
 
 describe("immutable Pi package manifests", () => {
   it("accepts upload digest provenance and rejects mismatched requested identity", () => {
