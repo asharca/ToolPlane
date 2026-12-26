@@ -6,7 +6,7 @@ import {
   AgentRevisionConfigSchema,
   type AgentRevisionConfig,
 } from "./revision-types";
-import { requireAgentRevision } from "./revisions";
+import { readUpgradeSourceRevision, requireAgentRevision } from "./revisions";
 import { resolveModelContext } from "./model";
 import { resolvePiSessionPackages } from "./pi-session-packages";
 import {
@@ -87,7 +87,11 @@ async function conversationEntryContexts(
   }
   const revisionsWithMcpGrants = new Set<string>();
   for (const revisionId of revisionIds) {
-    const revision = await requireAgentRevision(tx, input.agentId, revisionId);
+    const revision = await readUpgradeSourceRevision(
+      tx,
+      input.agentId,
+      revisionId,
+    );
     if (revision.version > target.version)
       throw new AgentConversationRevisionError("targetRevisionNotCurrent");
     if (revision.config.mcpGrants.length > 0)
@@ -269,12 +273,16 @@ export function diffAgentRevisions(
       [
         a.sandboxTemplateId,
         a.environment,
-        a.runtimeKind === "omp" ? a.ompConfigChecksum : null,
+        a.runtimeKind === "omp"
+          ? a.ompConfigChecksum
+          : [a.acpEngine, a.acpEngineVersion],
       ],
       [
         b.sandboxTemplateId,
         b.environment,
-        b.runtimeKind === "omp" ? b.ompConfigChecksum : null,
+        b.runtimeKind === "omp"
+          ? b.ompConfigChecksum
+          : [b.acpEngine, b.acpEngineVersion],
       ],
     ],
     [
@@ -317,7 +325,8 @@ export function diffAgentRevisions(
     grantsNewPermissions:
       revisionGrantsNewPermissions(mcp) ||
       agentPermissionAdditions(a, b).some(
-        (addition) => addition.kind === "delegation",
+        (addition) =>
+          addition.kind === "delegation" || addition.kind === "acpEngine",
       ) ||
       (b.optionalBuiltinTools ?? []).some(
         (name) => !(a.optionalBuiltinTools ?? []).includes(name),
@@ -445,7 +454,7 @@ async function load(tx: Prisma.TransactionClient, input: Scope) {
     throw new AgentConversationRevisionError("readOnly");
   if (input.targetVersion !== owner.currentRevisionVersion)
     throw new AgentConversationRevisionError("targetRevisionNotCurrent");
-  const from = await requireAgentRevision(
+  const from = await readUpgradeSourceRevision(
     tx,
     input.agentId,
     conversation.agentRevisionId,
@@ -526,10 +535,9 @@ export async function upgradeAgentConversationRevision(
                 };
               }
               const sandbox = conversation.sandbox;
-              const environmentChanged = !equal(
-                from.config.environment,
-                to.config.environment,
-              );
+              const environmentChanged =
+                from.config.acpEngineVersion !== to.config.acpEngineVersion ||
+                !equal(from.config.environment, to.config.environment);
               let removeSandboxId: string | undefined;
               const config =
                 sandbox?.config &&

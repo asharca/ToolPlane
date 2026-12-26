@@ -2,6 +2,7 @@ import "server-only";
 import type { WorkspaceScope } from "@/lib/workspace/scope";
 import { z } from "zod";
 import { AGENT_CONTROL_RUNTIME_KINDS } from "./runtime-kind";
+import { ACP_ENGINES } from "./acp-engine";
 import { AGENT_STEP_BOUNDS } from "@/lib/agents/constants";
 import {
   EXTERNAL_SANDBOX_ACCESS,
@@ -36,6 +37,7 @@ const CreateAgentArguments = z
   .object({
     name: z.string().trim().min(1).max(60),
     runtime: z.enum(AGENT_CONTROL_RUNTIME_KINDS),
+    acpEngine: z.enum(ACP_ENGINES).optional(),
     systemPrompt: z.string().trim().max(100_000).nullable().optional(),
     providerId: Id.nullable().optional(),
     model: z.string().trim().min(1).max(240).nullable().optional(),
@@ -156,6 +158,12 @@ export const AGENT_CONTROL_MCP_TOOLS = [
       properties: {
         name: { type: "string", minLength: 1, maxLength: 60 },
         runtime: { type: "string", enum: [...AGENT_CONTROL_RUNTIME_KINDS] },
+        acpEngine: {
+          type: "string",
+          enum: [...ACP_ENGINES],
+          description:
+            "Optional, creation-only ACP engine. Omit for Pi SDK. Requires Agent management permission.",
+        },
         systemPrompt: { type: ["string", "null"], maxLength: 100000 },
         providerId: {
           type: ["string", "null"],
@@ -278,7 +286,7 @@ export async function executeAgentControlTool(
     }
     case "create_agent": {
       const input = parseArguments(CreateAgentArguments, rawArguments);
-      return createAgentFromControl(scope.id, scope.slug, input);
+      return createAgentFromControl(scope, input);
     }
     case "send_message_to_agent": {
       const input = parseArguments(SendMessageArguments, rawArguments);

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { Artifact } from "@a2a-js/sdk";
+import { Artifact, SendMessageRequest, Task } from "@a2a-js/sdk";
+import { HandoffInput, handoffRequest } from "@/lib/a2a/handoff-parts";
 import { parseLocalArtifact } from "@/lib/a2a/local-artifacts";
 import { artifactDigest, stampArtifactProvenance } from "@/lib/a2a/model";
 const input = (part: unknown, name = "report.txt") => ({
@@ -8,6 +9,63 @@ const input = (part: unknown, name = "report.txt") => ({
   name,
   parts: [part],
 });
+describe("explicit A2A handoff", () => {
+  const completed = Task.fromJSON({
+    contextId: "private-context",
+    history: [{ role: "ROLE_USER", parts: [{ text: "private-history" }] }],
+    artifacts: [
+      {
+        artifactId: "delivery",
+        metadata: { token: "private-metadata" },
+        parts: [
+          { text: "private-result" },
+          { text: "selected-text", metadata: { token: "private-token" } },
+          {
+            data: { toolplaneFileId: "owned" },
+            metadata: { toolplaneFileId: "owned", token: "private-file" },
+            filename: "report.txt",
+            mediaType: "text/plain",
+          },
+          { url: "https://example.org/private-url" },
+        ],
+      },
+    ],
+  });
+  const selection = HandoffInput.parse({
+    action: "handoff",
+    requestId: crypto.randomUUID(),
+    taskId: "parent",
+    rootTaskId: "parent",
+    targetId: "child",
+    targetRevisionId: "pin",
+    summary: "Continue review",
+    selections: ["0:1", "0:2"],
+  });
+  it("transmits only the summary and chosen parts without history or execution metadata", () => {
+    const request = handoffRequest(completed, selection);
+    expect(SendMessageRequest.toJSON(request)).toMatchObject({
+      message: {
+        parts: [
+          { text: expect.stringContaining("Continue review") },
+          { text: "selected-text" },
+          { data: { toolplaneFileId: "owned" }, filename: "report.txt" },
+        ],
+      },
+    });
+    expect(JSON.stringify(request)).not.toContain("private-");
+  });
+  it("rejects guessed or duplicate parts, URLs and caller-supplied authority", () => {
+    for (const selections of [["2:0"], ["0:3"], ["0:1", "0:1"]])
+      expect(() =>
+        handoffRequest(completed, { ...selection, selections }),
+      ).toThrow();
+    expect(
+      HandoffInput.safeParse({ ...selection, contextId: "private-context" })
+        .success,
+    ).toBe(false);
+  });
+});
+
 describe("bounded standard A2A Artifact validation", () => {
   it("uses the configured inline limit independently of the bounded text/JSON artifact payload", () => {
     const policy = { allowHttp: false, a2aInlineBytes: 512 * 1024 };

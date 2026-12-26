@@ -345,6 +345,7 @@ export default async function WorkspaceWorkPage({
               agent.a2aInboundEnabled || agent.a2aOutboundEnabled,
             ),
             runtimeKind: agent.runtimeKind,
+            acpEngine: agent.acpEngine,
             currentRevisionVersion: agent.currentRevisionVersion,
             mcpToolsUpdated: mcpToolsUpdated.get(agent.id) ?? null,
             providerId: agent.providerId,

@@ -40,6 +40,11 @@ const mcpFailures = defineFailures({
   MCP_UNREACHABLE: "it could not be reached or returned an error",
 });
 const runtimeFailures = defineFailures({
+  ACP_ENGINE_INVALID: "The selected engine does not match this Agent.",
+  ACP_ENGINE_VERSION_MISMATCH:
+    "This revision requires a different ACP engine version. Review a new revision before running it.",
+  ACP_PERMISSION_UNSUPPORTED:
+    "This ACP engine cannot enforce Pi tool restrictions or run Pi extensions. Choose Pi SDK for these features.",
   PI_CAPABILITY_CONFLICT: "PI capability conflict.",
   PI_CAPABILITY_PREFLIGHT_FAILED: "PI capability preflight failed.",
   PI_CAPABILITY_PREFLIGHT_TIMEOUT: "PI capability preflight timeout.",
@@ -75,6 +80,19 @@ const runtimeFailures = defineFailures({
   PI_RUNTIME_IMAGE_UNAVAILABLE:
     "The Pi runtime image is missing and could not be pulled. Ask an administrator to check registry access from the application's Docker daemon, or load the image there, then try again.",
   PI_SANDBOX_BUSY: "PI sandbox busy.",
+  PI_ACP_UNAVAILABLE:
+    "The selected ACP engine is unavailable. Check its installed version and runtime volume.",
+  PI_ACP_AUTH_REQUIRED: "Sign in to the selected ACP engine in this session.",
+  PI_ACP_MODEL_UNAVAILABLE: "Select a model supported by this ACP engine.",
+  PI_ACP_PERMISSION_REQUIRED:
+    "The ACP operation needs permission from an interactive session.",
+  PI_ACP_PROTOCOL_ERROR:
+    "The ACP engine returned an invalid protocol response.",
+  PI_ACP_MCP_UNAVAILABLE:
+    "The ACP engine could not connect to the authorized tools.",
+  PI_ACP_SESSION_MISSING:
+    "This ACP session cannot be resumed. Start a new conversation.",
+  PI_ACP_TIMEOUT: "The ACP engine timed out. Check the task before retrying.",
   PI_SDK_ABORTED: "PI sdk aborted.",
   PI_SDK_ABORT_FAILED: "PI sdk abort failed.",
   PI_SDK_ARTIFACT_DIGEST_MISMATCH: "PI sdk artifact digest mismatch.",
@@ -268,7 +286,7 @@ export type RuntimeFailureTranslator = {
 };
 
 const DESCRIBED_CODE =
-  /\b(AGENT_BUDGET_EXCEEDED|MODEL_OVERRIDE_UNAVAILABLE|(?:PI|OMP|MCP)_[A-Z0-9_]+|modelOverrideInvalid|modelOverrideUnavailable)\b(?::\s*([^\n]*))?/;
+  /\b(AGENT_BUDGET_EXCEEDED|MODEL_OVERRIDE_UNAVAILABLE|(?:PI|OMP|MCP|ACP)_[A-Z0-9_]+|modelOverrideInvalid|modelOverrideUnavailable)\b(?::\s*([^\n]*))?/;
 
 function modelFailureKind(reason: string) {
   if (reason === "UNREACHABLE") return "unreachable";

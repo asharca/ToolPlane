@@ -9,6 +9,12 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { visiblePluginWhere } from "@/lib/plugins/catalog";
 import { assertAgentPluginEnvReady } from "@/lib/plugins/env-store";
+import {
+  pluginTarget,
+  resolvePluginResources,
+} from "@/lib/plugins/compatibility";
+import { missingPluginMcpTools } from "./pi-package-mcp";
+import { exposedMcpToolNames } from "@/lib/workspace/mcp-tool-exposure";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
 import { withAgentDraftLease } from "@/lib/agents/agent-execution-gate";
 import {
@@ -32,6 +38,10 @@ import {
 } from "./agent-mutation-guards";
 import type { ExecutableAgentRuntimeKind } from "./runtime-kind";
 import { lockProvider } from "./provider-mutations";
+import {
+  acpSupportsProvider,
+  hasUnsupportedAcpPermissions,
+} from "./acp-engine";
 
 /** Validated outside the write so a rejected selection never touches existing rows. */
 export async function validateExternalSandboxes(
@@ -118,6 +128,14 @@ export type AgentConfig = {
   piPackages?: Array<{ marketInstallId: string; releaseId?: string }>;
 };
 
+export function assertAcpDraftPermissions(cfg: Partial<AgentConfig>) {
+  if (hasUnsupportedAcpPermissions(cfg))
+    throw new AgentConfigurationError(
+      "ACP engines do not support Pi-specific tools, extensions or per-call policies.",
+      "ACP_PERMISSION_UNSUPPORTED",
+    );
+}
+
 export type ExternalSandboxSelection = {
   sandboxId: string;
   access: ExternalSandboxAccess;
@@ -154,10 +172,11 @@ export async function updateAgentOptionalBuiltinTools(
     db.$transaction(async (tx) => {
       const agent = await tx.agent.findFirst({
         where: { id: agentId, workspaceId },
-        select: { runtimeKind: true, retiredAt: true },
+        select: { runtimeKind: true, acpEngine: true, retiredAt: true },
       });
       if (!agent) return null;
       assertNativeAgent(agent.runtimeKind, agent.retiredAt);
+      if (agent.acpEngine) assertAcpDraftPermissions({ optionalBuiltinTools });
       return tx.agent.update({
         where: { id: agentId },
         data: { optionalBuiltinTools },
@@ -212,6 +231,35 @@ export async function validateAndWritePiPackages(
     marketInstallId: string;
     release: { manifest: unknown; checksum: string };
   }> = [];
+  const agent = piPackages.length
+    ? await tx.agent.findFirstOrThrow({
+        where: { id: agentId, workspaceId },
+        select: {
+          runtimeKind: true,
+          acpEngine: true,
+          disabledBuiltinTools: true,
+          optionalBuiltinTools: true,
+          servers: {
+            select: {
+              deploymentId: true,
+              allowedToolNames: true,
+              deployment: {
+                select: {
+                  installCfg: true,
+                  mcpToolExposure: true,
+                  mcpAllowedTools: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    : null;
+  const liveGrants =
+    agent?.servers.map(({ deploymentId, deployment, allowedToolNames }) => ({
+      deploymentId,
+      allowedToolNames: exposedMcpToolNames(deployment, allowedToolNames),
+    })) ?? [];
   for (const pkg of piPackages) {
     const install = await tx.marketInstall.findFirst({
       where: {
@@ -224,6 +272,7 @@ export async function validateAndWritePiPackages(
         listingId: true,
         status: true,
         currentReleaseId: true,
+        resourceMap: true,
       },
     });
     if (!install)
@@ -256,11 +305,27 @@ export async function validateAndWritePiPackages(
     });
     if (!release)
       throw new AgentConfigurationError(`Release not approved: ${releaseId}`);
+    const snapshot = parsePiPackageReleaseManifest(
+      release.manifest,
+      release.checksum,
+    ).package;
     if (
-      parsePiPackageReleaseManifest(release.manifest, release.checksum).package
-        .runtime.kind !== runtimeKind
+      !agent ||
+      resolvePluginResources(snapshot, {
+        ...pluginTarget(agent),
+        missingMcp: missingPluginMcpTools(
+          snapshot.toolplane?.mcp,
+          install.resourceMap,
+          liveGrants,
+        ),
+      }).compatibility.status === "unsupported"
     )
       throw new AgentConfigurationError("PLUGIN_RUNTIME_MISMATCH");
+    if (
+      retained?.syncStatus === "review_required" &&
+      releaseId !== retained.releaseId
+    )
+      throw new AgentConfigurationError("reviewRequired");
     pins.push({ marketInstallId: pkg.marketInstallId, releaseId });
     packageEnvChecks.push({ marketInstallId: pkg.marketInstallId, release });
   }
@@ -448,8 +513,12 @@ export async function bindAgentWorkspaceResource(
 export function assertRuntimeProviderFormat(
   runtime: ExecutableAgentRuntimeKind,
   format: string,
+  acpEngine?: string | null,
 ) {
-  if (!agentRuntimeSupportsProviderFormat(runtime, format)) {
+  if (
+    !agentRuntimeSupportsProviderFormat(runtime, format) ||
+    !acpSupportsProvider(acpEngine, format)
+  ) {
     throw new AgentConfigurationError(
       `${agentRuntimeDisplayName(runtime)} does not support provider format "${format}".`,
       "AGENT_MODEL_UNAVAILABLE",
@@ -463,12 +532,13 @@ export async function validateNativeModelSelection(
   runtimeKind: ExecutableAgentRuntimeKind,
   selectedProviderId: string | null | undefined,
   model: string | null,
+  acpEngine?: string | null,
 ): Promise<string | null> {
   const selected = selectedProviderId
     ? await lockProvider(tx, workspaceId, selectedProviderId)
     : null;
   if (selected) {
-    assertRuntimeProviderFormat(runtimeKind, selected.format);
+    assertRuntimeProviderFormat(runtimeKind, selected.format, acpEngine);
     if (model && !selected.models.includes(model))
       throw new AgentConfigurationError(
         `Unknown or unavailable model: ${model}`,
@@ -507,11 +577,13 @@ export async function updateAgent(
         select: {
           id: true,
           runtimeKind: true,
+          acpEngine: true,
           retiredAt: true,
         },
       });
       if (!agent) return;
       assertNativeAgent(agent.runtimeKind, agent.retiredAt);
+      if (agent.acpEngine) assertAcpDraftPermissions(cfg);
 
       const providerId = await validateNativeModelSelection(
         tx,
@@ -519,6 +591,7 @@ export async function updateAgent(
         agent.runtimeKind,
         cfg.providerId,
         cfg.model,
+        agent.acpEngine,
       );
       await validateAdvisor(tx, workspaceId, cfg.advisor);
       let validatedGovernanceRules:
@@ -625,6 +698,7 @@ export async function updateAgentModelSelection(
       select: {
         id: true,
         runtimeKind: true,
+        acpEngine: true,
         retiredAt: true,
       },
     });
@@ -637,6 +711,7 @@ export async function updateAgentModelSelection(
       agent.runtimeKind,
       providerId,
       model,
+      agent.acpEngine,
     );
     await tx.agent.updateMany({
       where: { id: agentId, workspaceId },

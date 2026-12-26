@@ -16,7 +16,6 @@ export const a2aFailures = defineFailures({
   WORKSPACE_UNAVAILABLE: "Workspace unavailable.",
   JSON_REQUIRED: "Expected JSON.",
   INVALID_CONSOLE_REQUEST: "Invalid A2A console request.",
-  INVALID_FILE_RETRY: "Invalid file retry request.",
   INVALID_TASK_QUERY: "Invalid task query.",
   INVALID_CONTEXT_QUERY: "Invalid context query.",
   OBSERVER_LIMIT: "Too many active task observers.",

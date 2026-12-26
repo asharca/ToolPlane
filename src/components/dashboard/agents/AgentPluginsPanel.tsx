@@ -30,6 +30,8 @@ import {
 } from "../plugins/PluginForms";
 import { notify } from "../Toaster";
 import { AgentPluginSyncReview } from "./AgentPluginSyncReview";
+import { PluginCompatibilityStatus } from "../plugins/PluginCompatibilityStatus";
+import type { PluginCompatibility } from "@/lib/plugins/compatibility";
 import type { AgentPiPackageOption } from "./AgentSettingsForm";
 import type { PluginSelectionResult } from "../plugins/usePluginAgentFlow";
 import { DashboardEmptyState } from "../DashboardUI";
@@ -39,6 +41,7 @@ export const MAX_AGENT_PLUGINS = 16;
 
 /** A published, compatible plugin that the workspace has not installed yet. */
 export type AgentPluginCatalogOption = {
+  compatibility: PluginCompatibility;
   listingId: string;
   name: string;
   summary: string | null;
@@ -131,7 +134,9 @@ export function AgentPluginsPanel({
   const installed = options.filter(
     (pkg) =>
       `${pkg.name} ${pkg.summary ?? ""}`.toLowerCase().includes(search) &&
-      (pkg.currentAvailable || selectedFor(pkg)),
+      (pkg.currentAvailable ||
+        pkg.compatibility?.status === "unsupported" ||
+        selectedFor(pkg)),
   );
   const installable = catalog.filter(
     (item) =>
@@ -262,6 +267,7 @@ export function AgentPluginsPanel({
                   version={pkg.currentVersion}
                   summary={pkg.summary}
                   counts={counts(pkg)}
+                  compatibility={pkg.compatibility}
                 >
                   {selectedFor(pkg) ? (
                     <AnimatedBadge size="sm" status="success">
@@ -272,7 +278,7 @@ export function AgentPluginsPanel({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={!editable || full}
+                      disabled={!editable || full || !pkg.currentAvailable}
                       onClick={() => add(pkg.listingId)}
                     >
                       {t("addAction")}
@@ -311,6 +317,7 @@ export function AgentPluginsPanel({
                     name={item.name}
                     version={item.version}
                     summary={item.summary}
+                    compatibility={item.compatibility}
                     counts={counts({
                       ...item,
                       mcpRequirementCount: item.requirements.length,
@@ -379,7 +386,8 @@ export function AgentPluginsPanel({
                       ) : null
                     }
                   >
-                    {needsConfig ? (
+                    {item.compatibility.status ===
+                    "unsupported" ? null : needsConfig ? (
                       open ? null : (
                         <Button
                           type="button"
@@ -535,6 +543,9 @@ export function AgentPluginsPanel({
                     <p className="text-[11px] text-muted-foreground">
                       {counts(pkg)}
                     </p>
+                    {pkg.compatibility ? (
+                      <PluginCompatibilityStatus value={pkg.compatibility} />
+                    ) : null}
                     {selection &&
                     pkg.envStatus?.requiresEnv &&
                     !pkg.envStatus.complete ? (
@@ -564,7 +575,9 @@ export function AgentPluginsPanel({
                         targetReleaseId={pkg.targetReleaseId}
                         capabilityDiff={pkg.capabilityDiff}
                         canApprove={canManage}
-                        disabled={locked}
+                        disabled={
+                          locked || pkg.compatibility?.status === "unsupported"
+                        }
                       />
                     ) : null}
                     {capabilities.length ? (
@@ -692,6 +705,7 @@ function PickerRow({
   version,
   summary,
   counts,
+  compatibility,
   expanded,
   children,
 }: {
@@ -699,6 +713,7 @@ function PickerRow({
   version: string | null;
   summary?: string | null;
   counts: string;
+  compatibility?: AgentPiPackageOption["compatibility"];
   /** Inline configuration shown under the row. */
   expanded?: ReactNode;
   children: ReactNode;
@@ -721,6 +736,9 @@ function PickerRow({
             </p>
           ) : null}
           <p className="mt-1 text-[11px] text-muted-foreground">{counts}</p>
+          {compatibility ? (
+            <PluginCompatibilityStatus value={compatibility} />
+          ) : null}
         </div>
         {children ? <div className="shrink-0">{children}</div> : null}
       </div>

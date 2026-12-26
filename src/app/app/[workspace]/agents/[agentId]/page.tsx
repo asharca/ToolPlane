@@ -23,6 +23,7 @@ import { toAgentChannelConnectionClientView } from "@/lib/agents/channel-connect
 import { SettingsModal } from "@/components/dashboard/SettingsModal";
 import { db } from "@/lib/db";
 import { ToolApprovalPolicySchema } from "@/lib/agents/tool-approval-policy";
+import { isAcpEngine } from "@/lib/agents/acp-engine";
 import {
   AgentAdvisorSchema,
   AgentRevisionConfigSchema,
@@ -174,6 +175,7 @@ export default async function AgentDetailPage({
           name: agent.name,
           description: agent.description ?? "",
           runtimeKind: agent.runtimeKind,
+          acpEngine: isAcpEngine(agent.acpEngine) ? agent.acpEngine : undefined,
           systemPrompt: agent.systemPrompt ?? "",
           contextFiles: agent.contextFiles,
           disabledBuiltinTools: agent.disabledBuiltinTools,
@@ -216,7 +218,8 @@ export default async function AgentDetailPage({
           piPackages: buildAgentPluginOptions(installs.items, agent),
           pluginCatalog: buildAgentPluginCatalog(
             catalog.items,
-            agent.runtimeKind,
+            agent,
+            pluginDeployments,
           ),
           pluginDeployments,
           ownSandbox: ownSandbox

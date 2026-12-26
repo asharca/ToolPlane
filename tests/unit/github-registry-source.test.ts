@@ -121,6 +121,84 @@ describe("GitHub registry source boundaries", () => {
       { path: "package.json", data: packageData, executable: false },
     ]);
   });
+  it("uses native identifiers and local marketplace paths ahead of generic skills", async () => {
+    const next = "b".repeat(40);
+    const descriptor = JSON.stringify({ name: "review", version: "1.0.0" });
+    stubRepository({
+      [commit]: {
+        ".claude-plugin/plugin.json": descriptor,
+        "skills/x/SKILL.md": "skill",
+      },
+      [next]: {
+        ".agents/plugins/marketplace.json": JSON.stringify({
+          plugins: [
+            {
+              name: "review",
+              source: { source: "local", path: "./plugins/review" },
+            },
+          ],
+        }),
+        "plugins/review/.codex-plugin/plugin.json": descriptor,
+        "plugins/review/skills/x/SKILL.md": "skill",
+        "unpublished/SKILL.md": "excluded",
+      },
+    });
+    const transport = new GithubRegistryTransport(
+      "acme/source",
+      undefined,
+      "public",
+    );
+    expect((await transport.index("acme/source", commit)).plugins).toEqual([
+      { id: "review", path: "" },
+    ]);
+    expect((await transport.index("acme/source", next)).plugins).toEqual([
+      { id: "review", path: "plugins/review" },
+    ]);
+  });
+  it.each([
+    "./../outside",
+    "https://example.com/repo",
+    { source: "github", repo: "other/private" },
+  ])("rejects external or escaping marketplace sources %j", async (source) => {
+    stubRepository({
+      [commit]: {
+        ".omp-plugin/marketplace.json": JSON.stringify({
+          plugins: [{ name: "other", source }],
+        }),
+      },
+    });
+    await expect(
+      new GithubRegistryTransport("acme/source", undefined, "public").index(
+        "acme/source",
+        commit,
+      ),
+    ).rejects.toThrow(/registry_index_invalid|plugin_marketplace_unsupported/);
+  });
+  it("keeps root-based skill collections in one package without capturing unrelated skills", async () => {
+    stubRepository({
+      [commit]: {
+        ".claude-plugin/marketplace.json": JSON.stringify({
+          plugins: ["css", "pdf"].map((name) => ({
+            name,
+            source: "./",
+            strict: false,
+            skills: [`./skills/${name}`],
+          })),
+        }),
+        "skills/css/SKILL.md": "css",
+        "skills/pdf/SKILL.md": "pdf",
+        "drafts/SKILL.md": "excluded",
+      },
+    });
+    const transport = new GithubRegistryTransport(
+      "acme/skills",
+      undefined,
+      "public",
+    );
+    expect((await transport.index("acme/skills", commit)).plugins).toEqual([
+      { id: "skills", path: "", skills: ["skills/css", "skills/pdf"] },
+    ]);
+  });
   it("imports a skills-only repository as one plugin of its skill directories", async () => {
     stubRepository({
       [commit]: {
@@ -380,6 +458,31 @@ describe("GitHub registry source boundaries", () => {
         "skills/review",
       ),
     ).rejects.toThrow();
+  });
+  it("uses the tree's Git object if the public CDN is unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.startsWith("https://raw.githubusercontent.com/"))
+          return new Response(null, { status: 503 });
+        if (url.includes("/git/trees/"))
+          return Response.json({ truncated: false, tree: [file] });
+        if (url.endsWith(`/git/blobs/${sha}`))
+          return Response.json({
+            sha,
+            size: data.length,
+            encoding: "base64",
+            content: data.toString("base64"),
+          });
+        return Response.json({ private: false });
+      }),
+    );
+    const [result] = await new GithubRegistryTransport(
+      "acme/source",
+      undefined,
+      "public",
+    ).directory("acme/source", commit, "skills/review");
+    expect(result.data).toEqual(data);
   });
   it("rejects bytes inconsistent with the pinned tree even when the transport succeeds", async () => {
     vi.stubGlobal(

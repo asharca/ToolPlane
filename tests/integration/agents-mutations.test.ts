@@ -64,6 +64,7 @@ import {
 import { resolveAgentRuntimeGrant } from "@/lib/agents/runtime-grant";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
 import { PI_SDK_VERSION } from "@/lib/agents/pi-version";
+import { ACP_ENGINE_VERSIONS } from "@/lib/agents/acp-engine";
 
 // Database revision fixtures exercise persistence/pinning without pretending to
 // exercise the sandbox-native publication preflight in this mutation suite.
@@ -206,6 +207,64 @@ describe("agents mutations", () => {
       await updateAgentOptionalBuiltinTools(workspaceId, agent.id, []),
     ).toMatchObject({ optionalBuiltinTools: [] });
   });
+  it("pins an ACP engine on the Pi host and rejects changes through drafts, SQL or revision JSON", async () => {
+    const agent = await createConfiguredAgent(
+      workspaceId,
+      {
+        name: "ACP pin",
+        providerId,
+        model: "model-1",
+        systemPrompt: null,
+        maxSteps: 10,
+      },
+      { deploymentIds: [], installedSkillIds: [], toolkitIds: [] },
+      { acpEngine: "omp" },
+    );
+    const published = await seedPublishedRevision(agent.id);
+    const conversation = assertDefined(
+      await createConversation(workspaceId, agent.id),
+    );
+    const pinned = await resolvePinnedAgent(
+      agent,
+      conversation.agentRevisionId,
+    );
+    expect(pinned.revisionConfig).toMatchObject({
+      runtimeKind: "pi-sdk",
+      acpEngine: "omp",
+      acpEngineVersion: ACP_ENGINE_VERSIONS.omp,
+      toolApproval: { mode: "off" },
+    });
+    await expect(
+      updateAgentOptionalBuiltinTools(workspaceId, agent.id, ["task"]),
+    ).rejects.toMatchObject({ code: "ACP_PERMISSION_UNSUPPORTED" });
+    await expect(
+      db.agent.update({ where: { id: agent.id }, data: { acpEngine: null } }),
+    ).rejects.toThrow();
+    for (const [changes, code] of [
+      [
+        { acpEngine: "codex", acpEngineVersion: ACP_ENGINE_VERSIONS.codex },
+        "ACP_ENGINE_INVALID",
+      ],
+      [
+        { acpEngine: undefined, acpEngineVersion: undefined },
+        "ACP_ENGINE_INVALID",
+      ],
+      [{ acpEngineVersion: "0.0.0" }, "ACP_ENGINE_VERSION_MISMATCH"],
+      [{ toolApproval: { mode: "all" } }, "ACP_PERMISSION_UNSUPPORTED"],
+    ] as const) {
+      await expect(
+        publishAgentRevision(workspaceId, agent.id, {
+          expectedRevisionId: published.id,
+          config: { ...pinned.revisionConfig, ...changes },
+        }),
+      ).rejects.toMatchObject({ code });
+    }
+    expect(
+      (await resolvePinnedAgent(agent, conversation.agentRevisionId))
+        .agentRevisionId,
+    ).toBe(published.id);
+  });
+
   it("creates an enabled Agent whose first conversation pins the selected configuration", async () => {
     // External Docker boundaries only; persistence, authorization, and pinning are real.
     vi.spyOn(sandboxRuntime, "resolveDockerImageDigest").mockResolvedValue(

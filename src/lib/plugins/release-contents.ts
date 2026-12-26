@@ -9,6 +9,7 @@ export const pluginResourceKinds = [
   "tools",
   "commands",
   "subagents",
+  "templates",
 ] as const;
 
 export type PluginResourceKind = (typeof pluginResourceKinds)[number];

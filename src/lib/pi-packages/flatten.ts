@@ -15,6 +15,16 @@ export function flattenPiPackages(
       "pi_package_invalid_selection",
       "Pi package composition cannot load OMP-native plugins.",
     );
+  if (
+    snapshots.some(
+      (snapshot) =>
+        snapshot.toolplane?.engines || snapshot.resources.templates?.length,
+    )
+  )
+    throw new PluginError(
+      "pi_package_invalid_selection",
+      "Install multi-engine plugins directly to preserve their native entry points and dependency requirements.",
+    );
   const output = structuredClone(snapshots[0]);
   output.entries = [];
   output.resources = { extensions: [], skills: [], prompts: [], themes: [] };

@@ -885,6 +885,11 @@ async function installDependencies() {
   }
   return manifest;
 }
+function packageResourcePath(path) {
+  if (typeof path !== "string") throw Error("invalid_resource");
+  const value = path.replace(/^\.\//, "");
+  return value.startsWith("package/") ? value : `package/${value}`;
+}
 async function resources(manifest, inventory) {
   if (manifest.omp) {
     const files = inventory
@@ -959,9 +964,11 @@ async function resources(manifest, inventory) {
   const extensionPaths = [];
   for (const resource of resolved.extensions) {
     if (!resource.enabled) continue;
-    if (resolve(resource.path) === PACKAGE)
-      extensionPaths.push(...(await fallbackEntries(PACKAGE, true)));
-    else extensionPaths.push(resource.path);
+    if (resolve(resource.path) === PACKAGE) {
+      // A fallback scan must never promote another engine's entry point to Pi.
+      if (!manifest.toolplane?.engines && !manifest.toolplane?.templates)
+        extensionPaths.push(...(await fallbackEntries(PACKAGE, true)));
+    } else extensionPaths.push(resource.path);
   }
   resolved.extensions = [...new Set(extensionPaths)].map((path) => ({
     path,
@@ -979,7 +986,13 @@ async function resources(manifest, inventory) {
       result[kind].push(relative(ROOT, resource.path));
     }
   }
-  if (!Object.values(result).some((paths) => paths.length))
+  if (manifest.toolplane?.templates !== undefined)
+    result.templates = manifest.toolplane.templates.map(packageResourcePath);
+  if (
+    !Object.values(result).some((paths) => paths.length) &&
+    !manifest.toolplane?.engines &&
+    !manifest.toolplane?.mcp?.length
+  )
     throw Error("pi_resources_missing");
   return result;
 }
@@ -1053,6 +1066,25 @@ async function main() {
     toolplane: {
       schemaVersion: 1,
       mcp: manifest.toolplane?.mcp ?? [],
+      ...(manifest.toolplane?.engines !== undefined
+        ? {
+            engines: Object.fromEntries(
+              Object.entries(manifest.toolplane.engines).map(
+                ([engine, value]) => [
+                  engine,
+                  {
+                    ...value,
+                    ...(value.extensions !== undefined
+                      ? {
+                          extensions: value.extensions.map(packageResourcePath),
+                        }
+                      : {}),
+                  },
+                ],
+              ),
+            ),
+          }
+        : {}),
       ...(manifest.toolplane?.env ? { env: manifest.toolplane.env } : {}),
       ...(manifest.toolplane?.httpProxies
         ? { httpProxies: manifest.toolplane.httpProxies }

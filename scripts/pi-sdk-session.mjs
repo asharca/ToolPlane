@@ -83,7 +83,7 @@ const { createPiMcpTools } = await import(
 const sdkVersion = JSON.parse(
   readFileSync(join(dirname(sdkEntry), "..", "package.json"), "utf8"),
 ).version;
-const { parseCommandArgs } = await import(
+const { parseCommandArgs, expandPromptTemplate } = await import(
   pathToFileURL(join(dirname(sdkEntry), "core/prompt-templates.js")).href
 );
 const { theme } = await import(
@@ -1079,6 +1079,11 @@ function diagnostics(services) {
 }
 function commands() {
   if (!runtime) return [];
+  if (config.acpEngine)
+    return runtime.session.promptTemplates.map(({ name, description }) => ({
+      name,
+      description,
+    }));
   return [
     ...runtime.session.extensionRunner
       .getRegisteredCommands()
@@ -1851,6 +1856,113 @@ async function refreshContext(next) {
     });
   toolSignature = signature;
 }
+async function promptAcp(message) {
+  const { runAcpSession } = await import("./acp-session.mjs");
+  const session = runtime.session;
+  const manager = session.sessionManager;
+  const signal = turnController.signal;
+  const prompt = expandPromptTemplate(message, session.promptTemplates);
+  const user = { role: "user", content: prompt, timestamp: Date.now() };
+  const historyRequired = Boolean(saved || lastState?.sessionPersisted);
+  manager.appendMessage(user);
+  event({ type: "message_end", message: user });
+  const { id, api, baseUrl } = config.model;
+  const google = config.acpEngine === "antigravity";
+  const result = await runAcpSession({
+    engine: config.acpEngine,
+    version: config.acpEngineVersion,
+    cwd,
+    stateDir: google ? join(config.workspaceRoot, ".toolplane") : sessionsDir,
+    prompt,
+    systemPrompt: session.systemPrompt,
+    ...(google
+      ? {}
+      : { api, modelId: id, baseUrl, apiKey: context.runtimeToken }),
+    signal,
+    historyRequired,
+    emit(update) {
+      if (update.type === "acp_capabilities" || update.type === "reply_start")
+        emit(update);
+      else if (update.type === "tool_execution_end") emit(update);
+      else event(update);
+    },
+    tools: [...toolMap.values()],
+    async requestPermission({ title, toolCall, options, source }) {
+      const once = options.find((option) => option.kind === "allow_once");
+      if (!once || signal.aborted || !context?.toolApprovalBridge) return null;
+      const name = toolCall.title;
+      if (source === "mcp") {
+        if (!toolMap.has(name)) return null;
+        const denied = await approveToolCall({
+          toolName: name,
+          toolCallId: toolCall.toolCallId,
+          input: toolCall.rawInput ?? {},
+        });
+        if (denied?.block) return null;
+      } else {
+        const approved = await nativeUi.uiContext.confirm(
+          title || name || toolCall.kind,
+          JSON.stringify(toolCall.rawInput ?? toolCall.content ?? name),
+          { signal },
+        );
+        if (!approved)
+          return (
+            options.find((o) => o.kind === "reject_once")?.optionId ?? null
+          );
+      }
+      return signal.aborted ? null : once.optionId;
+    },
+    async requestInput({ message, requestedSchema }) {
+      if (!context?.uiUrl || signal.aborted) return null;
+      const answer = await nativeUi.uiContext.input(
+        message,
+        JSON.stringify(requestedSchema),
+        { signal },
+      );
+      if (!answer || signal.aborted) return null;
+      try {
+        const parsed = JSON.parse(answer);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+          return parsed;
+      } catch {
+        const keys = Object.keys(requestedSchema?.properties ?? {});
+        if (
+          keys.length === 1 &&
+          requestedSchema.properties[keys[0]].type === "string"
+        )
+          return { [keys[0]]: answer };
+      }
+      return null;
+    },
+  });
+  if (signal.aborted) fail("PI_SDK_ABORTED");
+  if (!result.text?.trim()) fail("PI_SDK_MODEL_FAILED", "EMPTY_RESPONSE");
+  texts.push(result.text);
+  usage = result.usage;
+  const input = usage?.inputTokens ?? 0;
+  const output = usage?.outputTokens ?? 0;
+  const cacheRead = usage?.cacheReadTokens ?? 0;
+  const cacheWrite = usage?.cacheWriteTokens ?? 0;
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: result.text }],
+    provider: config.acpEngine,
+    model: google ? "antigravity" : id,
+    api,
+    stopReason: "stop",
+    timestamp: Date.now(),
+    usage: {
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      totalTokens: input + output + cacheRead + cacheWrite,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  });
+  session.refreshContext();
+}
+
 async function handle(request) {
   const respond = (success, result, code, reason) =>
     emit({
@@ -1865,6 +1977,15 @@ async function handle(request) {
           }),
     });
   if (!request || typeof request.id !== "string") return;
+  if (
+    config.acpEngine &&
+    (!["abort", "prompt", "get_state", "get_commands"].includes(request.type) ||
+      request.navigateBeforeEntryId !== undefined ||
+      request.navigateToEntryId !== undefined)
+  ) {
+    respond(false, undefined, "PI_SDK_REQUEST_INVALID");
+    return;
+  }
   if (request.type === "abort") {
     try {
       aborted = true;
@@ -2217,6 +2338,7 @@ async function handle(request) {
           runtime.session,
           request.message.slice("/compact".length).trim() || undefined,
         );
+      else if (config.acpEngine) await promptAcp(request.message);
       else await runtime.session.prompt(request.message);
     }
     if (compaction) texts.push(compaction.summary);

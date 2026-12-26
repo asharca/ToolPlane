@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   computePluginCapabilities,
+  changedPluginScopes,
   readCapabilities,
   requiresReview,
 } from "@/lib/plugins/capabilities";
@@ -73,6 +74,34 @@ function manifest(
 }
 
 describe("plugin capability review", () => {
+  it("includes scripts nested under skills, executable mode changes and sensitive scopes without values", () => {
+    const before = computePluginCapabilities(manifest());
+    const next = manifest();
+    const script = next.package.entries.find((entry) =>
+      entry.path.endsWith("main.ts"),
+    );
+    if (script?.type !== "file" || !next.package.toolplane)
+      throw new Error("Missing fixture");
+    const path = "package/skills/example/scripts/run.py";
+    next.package.entries.push({ ...script, path });
+    const after = computePluginCapabilities(next);
+    expect(changedPluginScopes(before, after)).toEqual([path]);
+    expect(requiresReview(before, after)).toBe(true);
+    next.package.entries.push({
+      ...script,
+      path: "package/skills/example/helper.md",
+      executable: true,
+    });
+    next.package.toolplane.config = { access: "private-data" };
+    next.package.toolplane.env = [{ name: "SERVICE_KEY", secret: true }];
+    const changed = computePluginCapabilities(next);
+    expect(changedPluginScopes(after, changed)).toEqual([
+      "config/access",
+      "env/SERVICE_KEY",
+      "package/skills/example/helper.md",
+    ]);
+    expect(JSON.stringify(changed)).not.toContain("private-data");
+  });
   it("requires review when executable code changes", () => {
     expect(
       requiresReview(

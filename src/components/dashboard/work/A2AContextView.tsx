@@ -49,6 +49,13 @@ import type { SessionArtifactItem } from "./ArtifactInspectorContext";
 import { LiveOutputStatus } from "./LiveOutputView";
 import { WorkTurnTrace } from "./WorkTurnTrace";
 import { useLiveTaskOutput } from "./useLiveTaskOutput";
+import {
+  CenterMorphModal,
+  CenterMorphModalContent,
+} from "@/components/motion/center-morph-modal";
+import { DialogHeader, DialogBody } from "@/components/dashboard/dialog";
+import { ConversationExecution } from "./ConversationExecution";
+import { TaskHandoff, TaskLocation } from "./TaskHandoff";
 
 export type A2AContextSummary = {
   contextId: string;
@@ -402,15 +409,18 @@ function A2AContextTask({
   onTaskArtifacts,
 }: {
   slug: string;
-  task: A2AContextSummary["tasks"][number];
+  task: Pick<
+    A2AContextSummary["tasks"][number],
+    "taskId" | "rootTaskId" | "rootAgentId"
+  >;
   peerName: string;
   fallbackAgentName?: string;
   index: number;
   latest: boolean;
   initialState: string;
-  onState: (state: string) => void;
+  onState?: (state: string) => void;
   onUnavailable: () => void;
-  onTaskArtifacts: (key: string, items: SessionArtifactItem[]) => void;
+  onTaskArtifacts?: (key: string, items: SessionArtifactItem[]) => void;
 }) {
   const t = useTranslations("console.work.a2a");
   const a2a = useTranslations("console.agents.a2a");
@@ -435,9 +445,12 @@ function A2AContextTask({
     latest && !terminal(initialState),
   );
   if (latest && !terminal(initialState) && !watchOutput) setWatchOutput(true);
-  const notifyState = useEffectEvent(onState);
+  const notifyState = useEffectEvent((state: string) => onState?.(state));
   const unavailable = useEffectEvent(onUnavailable);
-  const reportArtifacts = useEffectEvent(onTaskArtifacts);
+  const reportArtifacts = useEffectEvent(
+    (key: string, items: SessionArtifactItem[]) =>
+      onTaskArtifacts?.(key, items),
+  );
   const live = useLiveTaskOutput({
     url:
       latest && watchOutput
@@ -539,11 +552,16 @@ function A2AContextTask({
     };
   }, [base, rootTaskId, taskId, activeTaskId, latest, refresh]);
 
-  const selected = tree?.selectedTask as ResultTask | undefined;
+  const selected =
+    tree?.selectedTask.id === activeTaskId
+      ? (tree.selectedTask as ResultTask)
+      : undefined;
   const output =
     live.output?.taskId === activeTaskId
       ? live.output
-      : (tree?.selectedOutput ?? null);
+      : selected
+        ? (tree?.selectedOutput ?? null)
+        : null;
 
   const activeNode = tree?.nodes.find((node) => node.id === activeTaskId);
   const parentNode = activeNode?.parentTaskId
@@ -723,22 +741,44 @@ function A2AContextTask({
       className="min-w-0 space-y-6"
       aria-label={t("task", { number: index + 1 })}
     >
-      {nodes.length > 1 ? (
-        <details className="min-w-0 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5">
-          <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
-            <span>{a2a("taskTree")}</span>
-            <span className="tabular-nums opacity-75">{nodes.length}</span>
-          </summary>
-          <div className="mt-3 overflow-x-auto">
-            <A2ATaskTree
-              nodes={nodes}
-              selectedId={activeTaskId}
-              onSelect={(nextId) =>
-                setSelectedNodeState({ scope: taskScopeKey, nodeId: nextId })
-              }
+      {tree && nodes.length ? (
+        <section
+          className="min-w-0 space-y-3 overflow-x-auto"
+          aria-label={a2a("taskTree")}
+        >
+          <A2ATaskTree
+            nodes={nodes}
+            selectedId={activeTaskId}
+            onSelect={(nextId) =>
+              setSelectedNodeState({ scope: taskScopeKey, nodeId: nextId })
+            }
+            renderMetadata={(id) => {
+              const node = tree.nodes.find((item) => item.id === id);
+              return node ? <TaskLocation slug={slug} node={node} /> : null;
+            }}
+          />
+          {selected && activeNode?.canHandoff ? (
+            <TaskHandoff
+              key={activeTaskId}
+              slug={slug}
+              base={base}
+              rootTaskId={rootTaskId}
+              taskId={activeTaskId}
             />
-          </div>
-        </details>
+          ) : null}
+          {selected &&
+          activeNode?.canRespond &&
+          activeNode.pendingUiRequests ? (
+            <ConversationExecution
+              key={activeTaskId}
+              endpoint={`${base}/ui?${new URLSearchParams({ rootTaskId, taskId: activeTaskId })}`}
+              showStatus={false}
+              showActivities={false}
+              showTodos={false}
+              active
+            />
+          ) : null}
+        </section>
       ) : null}
 
       {latest &&
@@ -889,6 +929,91 @@ function A2AContextTask({
         </ConversationMessageShell>
       ) : null}
     </section>
+  );
+}
+
+export function WorkCollaboration({
+  slug,
+  agentId,
+  entryKind,
+  sourceId,
+}: {
+  slug: string;
+  agentId: string;
+  entryKind: "work" | "chat";
+  sourceId: string;
+}) {
+  const t = useTranslations("console.work.a2a");
+  const common = useTranslations("common");
+  const [open, setOpen] = useState(false);
+  const [entry, setEntry] = useState<{ taskId: string; state: string } | null>(
+    null,
+  );
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void apiRequest<{ taskId: string; state: string }>(
+      `${a2aConsoleBase(slug, agentId)}/tasks?${new URLSearchParams({ entryKind, sourceId })}`,
+      {
+        cache: "no-store",
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(15_000),
+        ]),
+      },
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.ok) setEntry(result.data);
+      else setFailed(true);
+    });
+    return () => controller.abort();
+  }, [open, slug, agentId, entryKind, sourceId]);
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          setEntry(null);
+          setFailed(false);
+          setOpen(true);
+        }}
+      >
+        {t("collaboration")}
+      </Button>
+      <CenterMorphModal open={open} onOpenChange={setOpen}>
+        <CenterMorphModalContent
+          ariaLabel={t("collaboration")}
+          closeButtonLabel={common("cancel")}
+          className="flex max-h-full max-w-3xl flex-col overflow-hidden"
+        >
+          <DialogHeader title={t("collaboration")} />
+          <DialogBody>
+            {failed ? (
+              <p role="alert">{t("unavailable")}</p>
+            ) : open && entry ? (
+              <A2AContextTask
+                slug={slug}
+                task={{
+                  taskId: entry.taskId,
+                  rootTaskId: entry.taskId,
+                  rootAgentId: agentId,
+                }}
+                peerName={t("initiator")}
+                index={0}
+                latest
+                initialState={entry.state}
+                onUnavailable={() => setFailed(true)}
+              />
+            ) : (
+              <p role="status">{t("loading")}</p>
+            )}
+          </DialogBody>
+        </CenterMorphModalContent>
+      </CenterMorphModal>
+    </>
   );
 }
 

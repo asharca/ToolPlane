@@ -975,6 +975,7 @@ model Agent {
   provider                ModelProvider?           @relation(fields: [providerId], references: [id], onDelete: SetNull)
   model                   String?
   runtimeKind             String
+  acpEngine               String?
   ompConfig               Json?
   capabilityImport Json?
   disabledBuiltinTools    String[]                 @default([])

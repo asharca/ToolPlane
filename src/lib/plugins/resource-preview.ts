@@ -8,9 +8,15 @@ export function previewPluginResource(
   snapshot: PiPackageSnapshotV1,
   path: string,
 ) {
-  const kind = Object.entries(snapshot.resources).find(([, paths]) =>
-    paths?.includes(path),
-  )?.[0];
+  const kind =
+    Object.entries(snapshot.resources).find(([, paths]) =>
+      paths?.includes(path),
+    )?.[0] ??
+    (Object.values(snapshot.toolplane?.engines ?? {}).some((engine) =>
+      engine.extensions?.includes(path),
+    )
+      ? "extensions"
+      : undefined);
   if (
     !kind ||
     !path.startsWith("package/") ||

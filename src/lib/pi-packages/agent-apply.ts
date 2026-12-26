@@ -11,21 +11,7 @@ import {
   pinCurrentAgentRevision,
   publishAgentRevisionInTransaction,
 } from "@/lib/agents/revisions";
-import {
-  mcpDefinitionChecksum,
-  mcpRuntimeFilesChecksum,
-  type PreparedSessionMcpDefinition,
-} from "@/lib/process/mcp-definition";
-import { catalogToolNames } from "@/lib/process/mcp-grant-sync";
-import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
-import { z } from "zod";
 import { visiblePluginWhere } from "@/lib/plugins/catalog";
-
-export type AgentPackageMcpConnection = {
-  deploymentId: string;
-  allowedToolNames?: string[];
-  prepared: PreparedSessionMcpDefinition;
-};
 
 /** Apply exactly one reviewed package over the applied revision, never the mutable draft. */
 export async function applyPiPackageToAgent(
@@ -34,7 +20,6 @@ export async function applyPiPackageToAgent(
     agentId: string;
     expectedRevisionId: string;
     package: { marketInstallId: string; releaseId: string; integrity: string };
-    connections: readonly AgentPackageMcpConnection[];
     syncTarget?: { releaseId: string; requestedById: string };
   },
 ) {
@@ -87,124 +72,8 @@ export async function applyPiPackageToAgent(
       const current = await pinCurrentAgentRevision(tx, input.agentId);
       if (current.id !== input.expectedRevisionId)
         throw new AgentRevisionError("AGENT_REVISION_CONFLICT");
-      const live = await tx.agentServer.findMany({
-        where: { agentId: input.agentId },
-        select: {
-          deploymentId: true,
-          allowedToolNames: true,
-          deployment: {
-            select: { mcpToolExposure: true, mcpAllowedTools: true },
-          },
-        },
-      });
-      const connections: (AgentPackageMcpConnection & {
-        toolTimeoutSeconds?: number;
-      })[] = [];
-      for (const connection of input.connections) {
-        if (
-          connection.allowedToolNames &&
-          new Set(connection.allowedToolNames).size !==
-            connection.allowedToolNames.length
-        )
-          throw new AgentRevisionError("MCP_TOOL_SELECTION_CHANGED");
-        const retained = current.config.mcpGrants.find(
-          (grant) => grant.deploymentId === connection.deploymentId,
-        );
-        const liveGrant = live.find(
-          (grant) => grant.deploymentId === connection.deploymentId,
-        );
-        const sameDefinition =
-          retained !== undefined &&
-          retained.definitionChecksum ===
-            connection.prepared.definitionChecksum &&
-          retained.runtimeImageDigest ===
-            connection.prepared.runtimeImageDigest &&
-          retained.runtimeFilesChecksum ===
-            (await mcpRuntimeFilesChecksum(tx, connection.deploymentId));
-        const retainedTools = sameDefinition
-          ? retained.allowedToolNames.filter(
-              (name) =>
-                liveGrant?.allowedToolNames.includes(name) &&
-                (liveGrant.deployment.mcpToolExposure !== "allowlist" ||
-                  liveGrant.deployment.mcpAllowedTools.includes(name)),
-            )
-          : [];
-        connections.push({
-          ...connection,
-          toolTimeoutSeconds: retained?.toolTimeoutSeconds,
-          allowedToolNames:
-            connection.allowedToolNames === undefined
-              ? undefined
-              : [
-                  ...new Set([
-                    ...retainedTools,
-                    ...connection.allowedToolNames,
-                  ]),
-                ],
-        });
-      }
-      if (
-        new Set(connections.map(({ deploymentId }) => deploymentId)).size !==
-        connections.length
-      )
-        throw new AgentRevisionError("MCP_TOOL_SELECTION_CHANGED");
-      const grants: AgentRevisionConfig["mcpGrants"] = [];
-      for (const connection of connections) {
-        await tx.$queryRaw`SELECT id FROM "Deployment" WHERE id=${connection.deploymentId} AND "workspaceId"=${scope.id} FOR UPDATE`;
-        const deployment = await tx.deployment.findFirst({
-          where: {
-            id: connection.deploymentId,
-            workspaceId: scope.id,
-            OR: [{ source: null }, { source: { not: "sandbox" } }],
-          },
-        });
-        if (
-          !deployment ||
-          mcpDefinitionChecksum(deployment) !==
-            connection.prepared.definitionChecksum
-        )
-          throw new AgentRevisionError("MCP_DEFINITION_CHANGED");
-        const catalog = catalogToolNames(deployment.installCfg);
-        const requested = z
-          .array(z.string().min(1).max(240))
-          .max(1_000)
-          .refine((names) => new Set(names).size === names.length)
-          .parse(connection.allowedToolNames ?? []);
-        const allowedToolNames = catalog;
-        if (requested.some((name) => !allowedToolNames.includes(name)))
-          throw new AgentRevisionError("MCP_TOOL_SELECTION_CHANGED");
-        if (
-          deployment.mcpToolExposure === "allowlist" &&
-          requested.some((name) => !deployment.mcpAllowedTools.includes(name))
-        )
-          throw new AgentRevisionError("MCP_TOOLS_NOT_EXPOSED");
-        await tx.agentServer.upsert({
-          where: {
-            agentId_deploymentId: {
-              agentId: input.agentId,
-              deploymentId: deployment.id,
-            },
-          },
-          create: {
-            agentId: input.agentId,
-            deploymentId: deployment.id,
-            allowedToolNames,
-          },
-          update: { allowedToolNames },
-        });
-        grants.push({
-          deploymentId: deployment.id,
-          ...connection.prepared,
-          runtimeFilesChecksum: await mcpRuntimeFilesChecksum(
-            tx,
-            deployment.id,
-          ),
-          allowedToolNames,
-          ...(connection.toolTimeoutSeconds !== undefined
-            ? { toolTimeoutSeconds: connection.toolTimeoutSeconds }
-            : {}),
-        });
-      }
+      // The revision validator intersects the existing Agent grants with the
+      // live deployment catalog. A plugin update never creates an AgentServer.
       const install = await tx.marketInstall.findFirst({
         where: {
           id: input.package.marketInstallId,
@@ -223,10 +92,7 @@ export async function applyPiPackageToAgent(
             },
           },
         },
-        select: {
-          id: true,
-          currentRelease: { select: { manifest: true, checksum: true } },
-        },
+        select: { id: true },
       });
       if (!install) throw new AgentRevisionError("PI_PACKAGE_UNAVAILABLE");
       await tx.agentPiPackage.upsert({
@@ -258,16 +124,6 @@ export async function applyPiPackageToAgent(
               (pin) => pin.marketInstallId !== input.package.marketInstallId,
             ),
             input.package,
-          ],
-          mcpGrants: [
-            ...current.config.mcpGrants.filter(
-              (grant) =>
-                !input.connections.some(
-                  (connection) =>
-                    connection.deploymentId === grant.deploymentId,
-                ),
-            ),
-            ...grants,
           ],
         },
       });

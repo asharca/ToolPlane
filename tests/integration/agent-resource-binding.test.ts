@@ -19,6 +19,7 @@ import {
 import { mcpToolCallDeadlineMs } from "@/lib/process/mcp-tool-timeout";
 import type * as McpRuntimeImage from "@/lib/process/mcp-runtime-image";
 import { createAgentFromControl } from "@/lib/agents/control-service";
+import { testWorkspaceScope } from "../helpers/workspace-scope";
 
 vi.mock("@/lib/process/mcp-runtime-image", async (importOriginal) => ({
   ...(await importOriginal<typeof McpRuntimeImage>()),
@@ -503,15 +504,18 @@ it("returns a friendly control error when an existing MCP dependency cannot be p
   });
   const before = await db.agent.count({ where: { workspaceId } });
   await expect(
-    createAgentFromControl(workspaceId, `resource-bind-${stamp}-own`, {
-      name: "Unresolvable control binding",
-      runtime: "pi-sdk",
-      maxSteps: 7,
-      deploymentIds: [deployment.id],
-      installedSkillIds: [],
-      toolkitIds: [],
-      externalSandboxes: [],
-    }),
+    createAgentFromControl(
+      await testWorkspaceScope(workspaceId, users[0], "read"),
+      {
+        name: "Unresolvable control binding",
+        runtime: "pi-sdk",
+        maxSteps: 7,
+        deploymentIds: [deployment.id],
+        installedSkillIds: [],
+        toolkitIds: [],
+        externalSandboxes: [],
+      },
+    ),
   ).rejects.toMatchObject({
     code: "unavailable",
     message: "mcpVersionResolutionFailed",

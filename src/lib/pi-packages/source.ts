@@ -368,12 +368,7 @@ export async function captureGithubRegistryPiPackage(input: {
             toolplane: {
               schemaVersion: 1 as const,
               mcp: snapshot.toolplane?.mcp ?? [],
-              ...(snapshot.toolplane?.origins
-                ? { origins: snapshot.toolplane.origins }
-                : {}),
-              ...(snapshot.toolplane?.reproducibility
-                ? { reproducibility: snapshot.toolplane.reproducibility }
-                : {}),
+              ...snapshot.toolplane,
               ...(declaredEnv !== undefined ? { env: declaredEnv } : {}),
               ...(declaredHttpProxies !== undefined
                 ? { httpProxies: declaredHttpProxies }

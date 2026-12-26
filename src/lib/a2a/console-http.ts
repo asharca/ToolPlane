@@ -4,10 +4,14 @@ import { a2aFailures } from "./errors";
 import { db } from "@/lib/db";
 import { z } from "zod";
 import {
+  getConsoleEntryTask,
   getConsoleTaskTree,
   getConsoleMutationTaskTree,
 } from "./console-tasks";
 import { getConsoleContexts } from "./console-contexts";
+import { getHandoffOptions, submitHandoff } from "./console-handoff";
+import { HandoffInput } from "./handoff-parts";
+import { AgentRevisionError } from "@/lib/agents/revisions";
 import { retryTaskFileReception } from "./store";
 import type { TaskGrant } from "./principal";
 import { resolveRequestPrincipal } from "@/lib/auth/request-user";
@@ -15,7 +19,12 @@ import { resolveRequestPrincipal } from "@/lib/auth/request-user";
 import { originFromRequest } from "@/lib/http/origin";
 import { withLogContext } from "@/lib/observability/context";
 import { parseJson } from "@/lib/agents/public-api/body";
-import { TaskNotFoundError } from "@a2a-js/sdk/errors";
+import {
+  ContentTypeNotSupportedError,
+  RequestMalformedError,
+  TaskNotFoundError,
+  UnsupportedOperationError,
+} from "@a2a-js/sdk/errors";
 import { A2AHttpError } from "./principal";
 import {
   getA2AConsoleView,
@@ -40,8 +49,15 @@ const reply = (body: unknown, status = 200) =>
 function failure(error: unknown) {
   if (error instanceof A2AHttpError)
     return reply({ error: a2aFailures.text(error.code) }, error.status);
-  if (error instanceof TaskNotFoundError)
+  if (error instanceof TaskNotFoundError || error instanceof AgentRevisionError)
     return reply({ error: "Agent unavailable." }, 404);
+  if (error instanceof UnsupportedOperationError)
+    return reply({ error: "Task operation exceeds authorized limits." }, 409);
+  if (
+    error instanceof RequestMalformedError ||
+    error instanceof ContentTypeNotSupportedError
+  )
+    return reply({ error: "Invalid task input." }, 400);
   return reply(
     {
       error:
@@ -162,20 +178,25 @@ export async function handleA2AConsoleTasks(
           throw new A2AHttpError(415, "JSON_REQUIRED");
         const input = await parseJson(
           req,
-          z
-            .object({
-              rootTaskId: z.string().min(1).max(200),
-              taskId: z.string().min(1).max(200),
-              action: z.literal("retryFiles"),
-            })
-            .strict(),
-          2048,
+          z.discriminatedUnion("action", [
+            z
+              .object({
+                rootTaskId: z.string().min(1).max(200),
+                taskId: z.string().min(1).max(200),
+                action: z.literal("retryFiles"),
+              })
+              .strict(),
+            HandoffInput,
+          ]),
+          32_768,
         );
         if (!input.ok)
           throw new A2AHttpError(
             input.reason === "too_large" ? 413 : 400,
-            "INVALID_FILE_RETRY",
+            "INVALID_CONSOLE_REQUEST",
           );
+        if (input.value.action === "handoff")
+          return reply(await submitHandoff(ctx, input.value));
         await getConsoleMutationTaskTree(
           ctx,
           input.value.rootTaskId,
@@ -193,10 +214,28 @@ export async function handleA2AConsoleTasks(
       const query = new URL(req.url).searchParams;
       if ([...query.keys()].some((key) => query.getAll(key).length !== 1))
         throw new A2AHttpError(400, "INVALID_TASK_QUERY");
+      if (query.has("entryKind")) {
+        const entry = z
+          .object({
+            entryKind: z.enum(["work", "chat"]),
+            sourceId: z.string().min(1).max(200),
+          })
+          .strict()
+          .safeParse(Object.fromEntries(query));
+        if (!entry.success) throw new A2AHttpError(400, "INVALID_TASK_QUERY");
+        return reply(
+          await getConsoleEntryTask(
+            ctx,
+            entry.data.entryKind,
+            entry.data.sourceId,
+          ),
+        );
+      }
       const parsed = z
         .object({
           rootTaskId: z.string().min(1).max(200),
           selectedTaskId: z.string().min(1).max(200).optional(),
+          handoff: z.literal("1").optional(),
           historyLength: z
             .string()
             .regex(/^(?:[0-9]|[12][0-9]|3[0-2])$/)
@@ -206,6 +245,14 @@ export async function handleA2AConsoleTasks(
         .strict()
         .safeParse(Object.fromEntries(query));
       if (!parsed.success) throw new A2AHttpError(400, "INVALID_TASK_QUERY");
+      if (parsed.data.handoff)
+        return reply(
+          await getHandoffOptions(
+            ctx,
+            parsed.data.rootTaskId,
+            parsed.data.selectedTaskId ?? parsed.data.rootTaskId,
+          ),
+        );
       return reply(
         await getConsoleTaskTree(
           ctx,

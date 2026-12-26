@@ -2,6 +2,14 @@
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { Input } from "@/components/motion/input";
+import { FormSelect } from "@/components/ui/FormSelect";
+import {
+  ACP_ENGINES,
+  type AcpEngine,
+  acpEngineLabel,
+  acpSupportsProvider,
+  isAcpEngine,
+} from "@/lib/agents/acp-engine";
 import { CenterMorphModalClose } from "@/components/motion/center-morph-modal";
 import {
   DialogHeader,
@@ -84,6 +92,7 @@ export type AgentRow = {
 };
 
 type CreateOptions = {
+  canManageAgents: boolean;
   providers: Array<ModelProviderOption & { format: string }>;
   defaultModel?: { providerId: string; model: string } | null;
   deployments: AgentResourceOption[];
@@ -91,6 +100,11 @@ type CreateOptions = {
 };
 
 type CreateStep = "basic" | "instructions" | "builtInTools" | "mcp" | "skills";
+
+const engineOptions = [
+  { value: "", label: agentRuntimeDisplayName("pi-sdk") },
+  ...ACP_ENGINES.map((value) => ({ value, label: acpEngineLabel(value) })),
+];
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -154,6 +168,7 @@ export function AgentsBrowser({
     {},
   );
   const runtime = "pi-sdk";
+  const [acpEngine, setAcpEngine] = useState<AcpEngine>();
   const configuredDefaultNativeModel =
     createOptions.defaultModel &&
     createOptions.providers.some(
@@ -219,9 +234,13 @@ export function AgentsBrowser({
     (agent) =>
       isExecutableAgentRuntimeKind(agent.runtimeKind) && !isAgentReady(agent),
   ).length;
-  const hasProviders = createOptions.providers.length > 0;
-  const compatibleProviders = createOptions.providers.filter((provider) =>
-    agentRuntimeSupportsProviderFormat(runtime, provider.format),
+  const compatibleProviders = createOptions.providers.filter(
+    (provider) =>
+      agentRuntimeSupportsProviderFormat(runtime, provider.format) &&
+      acpSupportsProvider(acpEngine, provider.format),
+  );
+  const hasProviders = compatibleProviders.some(
+    (provider) => provider.models.length > 0,
   );
   const selectedProvider =
     compatibleProviders.find((provider) => provider.id === providerId) ?? null;
@@ -261,6 +280,7 @@ export function AgentsBrowser({
 
   function closeCreateForm() {
     setCreating(false);
+    setAcpEngine(undefined);
     setCreateStep("basic");
     setAgentName("");
     setAgentDescription("");
@@ -369,6 +389,7 @@ export function AgentsBrowser({
                 const dirty =
                   step.id === "basic"
                     ? agentName !== "" ||
+                      Boolean(acpEngine) ||
                       agentDescription !== "" ||
                       maxSteps !== String(AGENT_STEP_BOUNDS.default) ||
                       providerId !== (defaultNativeModel?.providerId ?? "") ||
@@ -427,6 +448,43 @@ export function AgentsBrowser({
                   />
                 </DialogField>
                 <input type="hidden" name="runtime" value={runtime} />
+                {createOptions.canManageAgents ? (
+                  <DialogField
+                    label={t("executionEngine")}
+                    htmlFor="agent-create-engine"
+                    description={acpEngine ? t("acpEngineHint") : undefined}
+                    dirty={Boolean(acpEngine)}
+                  >
+                    <FormSelect
+                      id="agent-create-engine"
+                      name="acpEngine"
+                      label={t("executionEngine")}
+                      options={engineOptions}
+                      disabled={createPending}
+                      value={acpEngine ?? ""}
+                      onValueChange={(value) => {
+                        const next = isAcpEngine(value) ? value : undefined;
+                        setAcpEngine(next);
+                        if (
+                          selectedProvider &&
+                          acpSupportsProvider(next, selectedProvider.format)
+                        )
+                          return;
+                        const match = createOptions.providers.find(
+                          (provider) =>
+                            provider.models.length > 0 &&
+                            agentRuntimeSupportsProviderFormat(
+                              runtime,
+                              provider.format,
+                            ) &&
+                            acpSupportsProvider(next, provider.format),
+                        );
+                        setProviderId(match?.id ?? "");
+                        setModelId(match?.models[0] ?? "");
+                      }}
+                    />
+                  </DialogField>
+                ) : null}
                 <DialogField
                   label={t("description")}
                   htmlFor="agent-create-description"
@@ -448,6 +506,9 @@ export function AgentsBrowser({
 
                 <DialogField
                   label={t("model")}
+                  description={
+                    acpEngine ? t(`acpProviderHint.${acpEngine}`) : undefined
+                  }
                   dirty={
                     providerId !== (defaultNativeModel?.providerId ?? "") ||
                     modelId !== (defaultNativeModel?.model ?? "")
@@ -535,12 +596,15 @@ export function AgentsBrowser({
                 aria-label={builtinFeatures("title")}
                 className="space-y-6 px-6 py-5"
               >
-                <AgentBuiltinFeatureInputs
-                  runtimeKind={runtime}
-                  disabledTools={disabledBuiltinTools}
-                  enabledOptionalTools={enabledOptionalTools}
-                />
+                {!acpEngine ? (
+                  <AgentBuiltinFeatureInputs
+                    runtimeKind={runtime}
+                    disabledTools={disabledBuiltinTools}
+                    enabledOptionalTools={enabledOptionalTools}
+                  />
+                ) : null}
                 <AgentBuiltinFeatures
+                  desktopOnly={Boolean(acpEngine)}
                   runtimeKind={runtime}
                   disabledTools={disabledBuiltinTools}
                   enabledOptionalTools={enabledOptionalTools}

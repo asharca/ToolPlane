@@ -9,6 +9,7 @@ import {
   REASONING_LEVELS,
 } from "./constants";
 import { OMP_VERSION, OmpConfigSnapshotSchema } from "./omp-config";
+import { ACP_ENGINES } from "./acp-engine";
 import {
   SubagentPinSchema,
   NativeRoleModelSchema,
@@ -313,7 +314,13 @@ const PiRevisionConfigSchema = z
 
 export const AgentRevisionConfigSchema = z
   .discriminatedUnion("runtimeKind", [
-    PiRevisionConfigSchema,
+    PiRevisionConfigSchema.extend({
+      acpEngine: z.enum(ACP_ENGINES).optional(),
+      acpEngineVersion: z
+        .string()
+        .regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
+        .optional(),
+    }).strict(),
     PiRevisionConfigSchema.extend({
       runtimeKind: z.literal("omp"),
       subagentMode: SubagentModeSchema.optional(),
@@ -323,6 +330,16 @@ export const AgentRevisionConfigSchema = z
     }).strict(),
   ])
   .superRefine((config, ctx) => {
+    if (
+      config.runtimeKind === "pi-sdk" &&
+      (config.acpEngine === undefined) !==
+        (config.acpEngineVersion === undefined)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["acpEngine"],
+        message: "ACP_ENGINE_INVALID",
+      });
     if (
       config.computerSandboxId &&
       !config.externalSandboxes.some(

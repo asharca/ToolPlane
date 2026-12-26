@@ -3,6 +3,8 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { AGENT_STEP_BOUNDS, REASONING_LEVELS } from "@/lib/agents/constants";
+import { ACP_ENGINES } from "@/lib/agents/acp-engine";
+import { agentCreationAuthorization } from "@/lib/agents/action-access";
 import {
   AGENT_CONTROL_RUNTIME_KINDS,
   agentOptionalBuiltinToolOptions,
@@ -142,6 +144,7 @@ const CreateAgentInput = z
     name: z.string().trim().min(1).max(60),
     description: z.string().trim().max(500).nullable().optional(),
     runtime: z.enum(AGENT_CONTROL_RUNTIME_KINDS).default("pi-sdk"),
+    acpEngine: z.enum(ACP_ENGINES).optional(),
     systemPrompt: z.string().max(100_000).nullable().optional(),
     contextFiles: z.boolean().optional(),
     providerId: IdSchema.nullable().optional(),
@@ -681,7 +684,11 @@ export const agentOperations = [
             toolkitIds: input.toolkitIds,
             externalSandboxes: input.externalSandboxes,
           },
-          { runtime: input.runtime },
+          {
+            runtime: input.runtime,
+            acpEngine: input.acpEngine,
+            authorize: agentCreationAuthorization(scope, input.acpEngine),
+          },
         );
         if (input.knowledgeBaseIds) {
           await syncAgentKnowledgeBases(
@@ -1220,7 +1227,12 @@ export const agentOperations = [
               workspaceId: scope.id,
               ...ORDINARY_AGENT_FILTER,
             },
-            select: { id: true, runtimeKind: true, retiredAt: true },
+            select: {
+              id: true,
+              runtimeKind: true,
+              acpEngine: true,
+              retiredAt: true,
+            },
           });
           if (!agent) {
             throw new ControlError("not_found", "Agent not found.", 404);
@@ -1232,6 +1244,12 @@ export const agentOperations = [
               409,
             );
           }
+          if (agent.acpEngine && parsed.data.length)
+            throw new ControlError(
+              "ACP_PERMISSION_UNSUPPORTED",
+              "ACP does not support Pi stream rules.",
+              409,
+            );
           await db.agent.update({
             where: { id: agent.id },
             data: {

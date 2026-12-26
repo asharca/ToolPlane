@@ -50,6 +50,23 @@ export function resolvePiPackageMcpPolicy(
   for (const tools of Object.values(result)) tools.sort();
   return result;
 }
+export function missingPluginMcpTools(
+  requirements: unknown,
+  resourceMap: unknown,
+  grants: readonly {
+    deploymentId: string;
+    allowedToolNames: readonly string[];
+  }[],
+) {
+  const policy = resolvePiPackageMcpPolicy(requirements, resourceMap);
+  return Object.entries(policy).flatMap(([id, tools]) => {
+    const allowed = grants.find(
+      (grant) => grant.deploymentId === id,
+    )?.allowedToolNames;
+    return tools.filter((tool) => !allowed?.includes(tool));
+  });
+}
+
 /** A snapshot pins code, not permission: every original capability must remain granted. */
 export function assertPiSessionMcpAccess(
   requirements: unknown,

@@ -1,4 +1,5 @@
 import "server-only";
+import { assertAcpEngineConfig } from "../acp-engine";
 import { StreamRuleTriggerSchema } from "../stream-rules";
 import { assistantTextStreamRules } from "@/lib/governance/evaluate";
 import { serializeSandboxStep } from "../sandbox-execution-gate";
@@ -15,10 +16,7 @@ import { readFile, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { db } from "@/lib/db";
 import { modelReasoningSupported, resolveModelContext } from "../model";
-import {
-  AgentRevisionConfigSchema,
-  type AgentRevisionConfig,
-} from "../revision-types";
+import { AgentRevisionConfigSchema } from "../revision-types";
 import { runtimeModelProxyBase } from "../runtime-access";
 import { parseContextBreakdown } from "@/lib/context-usage";
 import {
@@ -29,6 +27,7 @@ import {
 } from "../runtime-kind";
 import { RuntimeCommandsSchema, parseRuntimeUsage } from "../runtime-commands";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
+import { pluginHostResources, pluginTarget } from "@/lib/plugins/compatibility";
 import { HOST_ONLY_COMMAND_NAMES } from "../runtime-commands";
 import { z } from "zod";
 import { prepareLspRuntime } from "../lsp-runtime";
@@ -351,13 +350,20 @@ export async function runPiSdk(
     prompts: [] as string[],
     themes: [] as string[],
   };
-  for (const item of packages)
+  const revisionConfig = revision
+    ? AgentRevisionConfigSchema.parse(revision.config)
+    : undefined;
+  const target = pluginTarget({
+    ...(revisionConfig ?? { runtimeKind: "pi-sdk" }),
+    disabledBuiltinTools: options.disabledBuiltinTools,
+    optionalBuiltinTools: options.optionalBuiltinTools,
+  });
+  for (const item of packages) {
+    const selected = pluginHostResources(item.manifest.package, target);
     for (const kind of ["extensions", "skills", "prompts", "themes"] as const)
-      resources[kind].push(
-        ...item.manifest.package.resources[kind].map(
-          (path) => `${item.root}/${path}`,
-        ),
-      );
+      for (const path of selected[kind])
+        resources[kind].push(`${item.root}/${path}`);
+  }
   const models = JSON.parse(
     buildPiModelsConfig({
       ...options,
@@ -375,7 +381,6 @@ export async function runPiSdk(
     baseUrl: models.baseUrl,
     contextWindow: options.contextWindow,
   };
-  let revisionConfig: AgentRevisionConfig | undefined;
   let advisor:
     | {
         providerId: string;
@@ -384,9 +389,9 @@ export async function runPiSdk(
         model: Record<string, unknown>;
       }
     | undefined;
-  if (revision) {
+  if (revisionConfig) {
+    assertAcpEngineConfig(revisionConfig);
     try {
-      revisionConfig = AgentRevisionConfigSchema.parse(revision.config);
       const selected = revisionConfig.advisor;
       if (selected) {
         const [provider, advisorInput] = await Promise.all([
@@ -525,6 +530,12 @@ export async function runPiSdk(
             : undefined,
       }),
       model: sessionModel,
+      ...(revisionConfig?.runtimeKind === "pi-sdk" && revisionConfig.acpEngine
+        ? {
+            acpEngine: revisionConfig.acpEngine,
+            acpEngineVersion: revisionConfig.acpEngineVersion,
+          }
+        : {}),
       systemPrompt: options.systemPrompt?.trim() ?? "",
       contextFiles: options.contextFiles === true,
       excludeTools,

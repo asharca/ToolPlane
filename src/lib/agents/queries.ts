@@ -259,6 +259,7 @@ export async function getAgentPageData(workspaceId: string, agentId: string) {
       name: true,
       slug: true,
       runtimeKind: true,
+      acpEngine: true,
       ompConfig: true,
       description: true,
       systemPrompt: true,

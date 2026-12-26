@@ -7,6 +7,7 @@ import type { SubagentSource } from "../agents/SubagentActivity";
 import type { A2AContextSummary } from "./A2AContextView";
 
 export type WorkAgent = {
+  acpEngine?: string | null;
   id: string;
   name: string;
   description?: string | null;

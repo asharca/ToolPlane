@@ -25,6 +25,8 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 
 import { listPluginCards, pluginReleaseLabel } from "@/lib/plugins/catalog";
 import { listPluginSources } from "@/lib/plugins/sources";
+import { pluginEngines } from "@/lib/plugins/compatibility";
+import { PluginCompatibilityStatus } from "@/components/dashboard/plugins/PluginCompatibilityStatus";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +69,9 @@ export default async function PluginsPage({
     capabilities.find((item) => item === value("capability")) ?? "";
   const availability =
     availabilities.find((item) => item === value("availability")) ?? "";
+  const engine = pluginEngines.find((item) => item === value("engine")) ?? "";
   const filterParams = {
+    engine,
     q,
     source: sourceId,
     origin,
@@ -77,7 +81,7 @@ export default async function PluginsPage({
     pluginChannel,
   };
   const hasFilters = Boolean(
-    q || sourceId || origin || capability || availability,
+    q || sourceId || origin || capability || availability || engine,
   );
   const [catalog, sources] = await Promise.all([
     listPluginCards(workspace, {
@@ -90,6 +94,13 @@ export default async function PluginsPage({
   const items = catalog.items.filter((plugin) => {
     const official = Boolean(plugin.githubRegistryResource?.registry.official);
     if (origin && official !== (origin === "official")) return false;
+    if (
+      engine &&
+      !plugin.card.compatibility.some(
+        (item) => item.engine === engine && item.status !== "unsupported",
+      )
+    )
+      return false;
     if (capability === "mcp" && !plugin.card.mcpCount) return false;
     if (
       capability &&
@@ -102,6 +113,18 @@ export default async function PluginsPage({
     );
   });
   const filters = [
+    {
+      name: "engine",
+      label: t("compatibility.title"),
+      value: engine,
+      options: [
+        { value: "", label: t("compatibility.all") },
+        ...pluginEngines.map((item) => ({
+          value: item,
+          label: t(`compatibility.${item}`),
+        })),
+      ],
+    },
     ...(sources.length > 1 || sourceId
       ? [
           {
@@ -260,6 +283,11 @@ export default async function PluginsPage({
                     {t("noSummary")}
                   </p>
                 )}
+                {plugin.card.compatibility
+                  .filter((item) => item.engine === (engine || "pi-sdk"))
+                  .map((item) => (
+                    <PluginCompatibilityStatus key={item.engine} value={item} />
+                  ))}
                 {!plugin.card.available ? (
                   <p className="text-xs text-destructive">
                     {plugin.card.revoked

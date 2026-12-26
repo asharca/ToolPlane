@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
+import { executeAgentControlTool } from "@/lib/agents/control-mcp";
+import { testWorkspaceScope } from "../helpers/workspace-scope";
 import { publishFixtureAgentRevision } from "./agent-revision-fixture";
 import {
   createAgentFromControl,
@@ -216,6 +218,40 @@ function createInput(
 }
 
 describe("Agent Control service", () => {
+  it("keeps ACP creation restricted to Agent managers and returns an unpublished draft", async () => {
+    const membership = await db.membership.create({
+      data: { workspaceId, userId: foreignOwnerId, role: "member" },
+    });
+    const input = createInput({
+      acpEngine: "omp",
+      deploymentIds: [],
+      toolkitIds: [],
+    });
+    try {
+      const member = await testWorkspaceScope(
+        workspaceId,
+        foreignOwnerId,
+        "read",
+      );
+      await expect(
+        executeAgentControlTool(member, "create_agent", input),
+      ).rejects.toMatchObject({ code: "not_found" });
+      expect(
+        await db.agent.count({ where: { workspaceId, name: input.name } }),
+      ).toBe(0);
+      const owner = await testWorkspaceScope(workspaceId, ownerId, "read");
+      await expect(
+        executeAgentControlTool(owner, "create_agent", input),
+      ).resolves.toMatchObject({
+        agent: { acpEngine: "omp", runtime: { kind: "pi-sdk" }, ready: false },
+      });
+    } finally {
+      await db.membership.delete({ where: { id: membership.id } });
+      await db.agent.deleteMany({
+        where: { workspaceId, name: input.name, acpEngine: input.acpEngine },
+      });
+    }
+  });
   it("returns discoverable resources without provider, deployment, skill, or sandbox secrets", async () => {
     const resources = await listAgentControlResources(workspaceId);
     expect(resources.providers).toContainEqual({
@@ -240,8 +276,7 @@ describe("Agent Control service", () => {
 
   it("atomically creates a configured native agent with all workspace bindings", async () => {
     const result = await createAgentFromControl(
-      workspaceId,
-      workspaceSlug,
+      await testWorkspaceScope(workspaceId, ownerId, "read"),
       createInput({
         name: "Atomic research agent",
       }),
@@ -357,7 +392,10 @@ describe("Agent Control service", () => {
     async (_label, buildInput) => {
       const before = await db.agent.count({ where: { workspaceId } });
       await expect(
-        createAgentFromControl(workspaceId, workspaceSlug, buildInput()),
+        createAgentFromControl(
+          await testWorkspaceScope(workspaceId, ownerId, "read"),
+          buildInput(),
+        ),
       ).rejects.toMatchObject({ code: "invalid_arguments" });
       await expect(db.agent.count({ where: { workspaceId } })).resolves.toBe(
         before,

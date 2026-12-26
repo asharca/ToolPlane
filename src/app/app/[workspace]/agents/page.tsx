@@ -89,6 +89,7 @@ export default async function AgentsPage({
             runtimeStatus: null,
           }))}
           createOptions={{
+            canManageAgents: ws.permissions.includes("agents"),
             providers: providers.map((provider) => ({
               id: provider.id,
               name: provider.name,

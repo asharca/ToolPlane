@@ -102,6 +102,108 @@ function pluginId(name: string) {
     .replace(/-$/, "");
 }
 
+export const nativePluginManifests = {
+  ".omp-plugin/plugin.json": "omp",
+  ".claude-plugin/plugin.json": "claude-code",
+  ".codex-plugin/plugin.json": "codex",
+  ".antigravity-plugin/plugin.json": "antigravity",
+  "plugin.json": "antigravity",
+} as const;
+
+const marketplaceFiles = [
+  ".omp-plugin/marketplace.json",
+  ".claude-plugin/marketplace.json",
+  ".agents/plugins/marketplace.json",
+];
+
+// Marketplace sources may only narrow the same immutable tree. Never resolve a
+// second repository/ref, package manager, or marketplace-level component override.
+function localMarketplaceIndex(
+  raw: unknown,
+  repository: string,
+  tree: TreeEntry[],
+) {
+  const parsed = z
+    .object({
+      plugins: z
+        .array(
+          z
+            .object({
+              name: z.string().min(1).max(240),
+              source: z.union([
+                z.string(),
+                z
+                  .object({ source: z.literal("local"), path: z.string() })
+                  .strict(),
+              ]),
+              description: z.unknown().optional(),
+              version: z.unknown().optional(),
+              author: z.unknown().optional(),
+              homepage: z.unknown().optional(),
+              repository: z.unknown().optional(),
+              license: z.unknown().optional(),
+              keywords: z.unknown().optional(),
+              category: z.unknown().optional(),
+              tags: z.unknown().optional(),
+              strict: z.boolean().optional(),
+              skills: z
+                .array(z.string().min(1).max(242))
+                .min(1)
+                .max(200)
+                .optional(),
+              policy: z
+                .object({
+                  installation: z
+                    .enum(["AVAILABLE", "INSTALLED_BY_DEFAULT"])
+                    .optional(),
+                  authentication: z.string().optional(),
+                })
+                .strict()
+                .optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(200),
+    })
+    .safeParse(raw);
+  if (!parsed.success)
+    throw new GithubRegistryError("plugin_marketplace_unsupported");
+  // Some Agent Skills collections also publish several Claude marketplace
+  // entries at the repository root. Keep the existing single skills package.
+  if (
+    parsed.data.plugins.every((entry) => entry.source === "./" && entry.skills)
+  ) {
+    const available = new Set(skillDirectories(tree));
+    const roots = new Set<string>();
+    for (const entry of parsed.data.plugins) {
+      for (const path of entry.skills ?? []) {
+        const root = path.replace(/^\.\//, "").replace(/\/$/, "");
+        if (!available.has(root))
+          throw new GithubRegistryError("plugin_resource_missing");
+        roots.add(root);
+      }
+    }
+    const index = parseGithubRegistryIndex({
+      schemaVersion: 3,
+      plugins: [{ id: pluginId(repository.split("/")[1]), path: "" }],
+    });
+    return {
+      ...index,
+      plugins: [{ ...index.plugins[0], skills: [...roots].sort() }],
+    };
+  }
+  return parseGithubRegistryIndex({
+    schemaVersion: 3,
+    plugins: parsed.data.plugins.map(({ name, source, strict, skills }) => {
+      const path = typeof source === "string" ? source : source.path;
+      if (!path.startsWith("./") || strict === false || skills)
+        throw new GithubRegistryError("plugin_marketplace_unsupported");
+      return { id: pluginId(name), path: path.slice(2).replace(/\/$/, "") };
+    }),
+  });
+}
+
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_DIRECTORY_BYTES = 32 * 1024 * 1024;
@@ -339,7 +441,7 @@ export class GithubRegistryTransport {
       entry.size > MAX_FILE_BYTES
     )
       throw new GithubRegistryError("github_file_unsafe");
-    let data: Buffer;
+    let data: Buffer | undefined;
     if (this.privacy.get(repository) === false) {
       // Raw public downloads do not spend the unauthenticated API quota, and never receive a token.
       const path = entry.path.split("/").map(encodeURIComponent).join("/");
@@ -358,11 +460,12 @@ export class GithubRegistryTransport {
       }
       if (!response.ok) {
         await response.body?.cancel();
-        throw new GithubRegistryError("github_request_failed");
-      }
-      data = await boundedBody(response, MAX_FILE_BYTES);
-    } else {
-      // Private blobs stay on api.github.com; credentials are scoped to the registered repository.
+        if (response.status < 500)
+          throw new GithubRegistryError("github_request_failed");
+      } else data = await boundedBody(response, MAX_FILE_BYTES);
+    }
+    if (data === undefined) {
+      // Private blobs and public CDN outages use the exact Git object on api.github.com.
       const parsed = z
         .object({
           encoding: z.literal("base64"),
@@ -402,14 +505,42 @@ export class GithubRegistryTransport {
     const tree = await this.tree(repository, commit);
     const entry = tree.find((item) => item.path === "registry.json");
     if (!entry) {
-      const root = tree.find((item) => item.path === "package.json");
-      if (root) {
-        const pkg = z
-          .object({ name: z.string().min(1) })
-          .parse(parseJsonFile(await this.blob(repository, commit, root)));
+      const descriptor = tree.find((item) =>
+        Object.hasOwn(nativePluginManifests, item.path),
+      );
+      const root =
+        descriptor ?? tree.find((item) => item.path === "package.json");
+      const pkg = root
+        ? z
+            .object({
+              name: z.string().min(1).max(240),
+              pi: z.unknown().optional(),
+              omp: z.unknown().optional(),
+            })
+            .safeParse(parseJsonFile(await this.blob(repository, commit, root)))
+        : null;
+      if (!descriptor && !pkg?.data?.pi && !pkg?.data?.omp) {
+        const marketplace = tree.find((item) =>
+          marketplaceFiles.includes(item.path),
+        );
+        if (marketplace) {
+          if ((marketplace.size ?? Infinity) > 256 * 1024)
+            throw new GithubRegistryError("registry_index_invalid");
+          return localMarketplaceIndex(
+            parseJsonFile(await this.blob(repository, commit, marketplace)),
+            repository,
+            tree,
+          );
+        }
+      }
+      if (pkg) {
+        if (!pkg.success)
+          throw new GithubRegistryError(
+            descriptor ? "plugin_native_invalid" : "plugin_package_invalid",
+          );
         return parseGithubRegistryIndex({
           schemaVersion: 3,
-          plugins: [{ id: pluginId(pkg.name), path: "" }],
+          plugins: [{ id: pluginId(pkg.data.name), path: "" }],
         });
       }
       const skills = skillDirectories(tree);
@@ -441,14 +572,16 @@ export class GithubRegistryTransport {
     if (!parents.size) return [];
 
     const candidates = new Set<string>();
+    const suffixes = [
+      "package.json",
+      ...Object.keys(nativePluginManifests),
+    ].map((name) => `/${name}`);
     for (const entry of await this.tree(repository, commit)) {
-      if (
-        !entry.path.endsWith("/package.json") ||
-        entry.type !== "blob" ||
-        (entry.mode !== "100644" && entry.mode !== "100755")
-      )
+      if (entry.type !== "blob" || !REGULAR_FILE_MODES.includes(entry.mode))
         continue;
-      const directory = entry.path.slice(0, -"/package.json".length);
+      const suffix = suffixes.find((name) => entry.path.endsWith(name));
+      if (!suffix) continue;
+      const directory = entry.path.slice(0, -suffix.length);
       const slash = directory.lastIndexOf("/");
       if (
         slash > 0 &&
@@ -525,9 +658,8 @@ export class GithubRegistryTransport {
   }
 }
 export function parseJsonFile(data: Buffer): unknown {
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
   try {
-    return JSON.parse(text);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
   } catch {
     throw new GithubRegistryError("registry_json_invalid");
   }

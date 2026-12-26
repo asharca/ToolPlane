@@ -88,6 +88,7 @@ import {
   getConsoleMutationTaskTree,
 } from "@/lib/a2a/console-tasks";
 import { getConsoleContexts } from "@/lib/a2a/console-contexts";
+import { getHandoffOptions, submitHandoff } from "@/lib/a2a/console-handoff";
 import {
   handleA2AConsoleContexts,
   handleA2AConsoleTasks,
@@ -1636,6 +1637,136 @@ describe("console task tree authorization", () => {
     actorId: user,
     agentId: agents[0],
     slug: "unused",
+  });
+  it("hands Pi output to a freshly authorized Codex context without reusing the source sandbox", async () => {
+    const responses = await db.modelProvider.create({
+      data: {
+        workspaceId: ws,
+        name: "Handoff responses",
+        format: "openai-responses",
+        baseUrl: "https://model.test.invalid",
+        apiKey: "handoff-fixture-key",
+      },
+    });
+    const sandbox = await db.sandbox.create({
+      data: {
+        workspace: { connect: { id: ws } },
+        deployment: {
+          create: { workspaceId: ws, name: "Codex handoff", source: "config" },
+        },
+        name: "Codex handoff",
+        slug: "codex-handoff",
+        kind: "docker",
+        network: "isolated",
+      },
+    });
+    const { id: targetId } = await db.agent.create({
+      data: {
+        workspaceId: ws,
+        name: "Codex handoff",
+        slug: "codex-handoff",
+        runtimeKind: "pi-sdk",
+        acpEngine: "codex",
+        providerId: responses.id,
+        model: "fixture",
+        toolApproval: { mode: "off" },
+        sandboxes: { create: { sandboxId: sandbox.id, isDefault: true } },
+      },
+    });
+    const targetRevision = await publishFixtureAgentRevision(ws, targetId);
+    await savePlatformSubagents(
+      await testWorkspaceScope(ws, user, "agents"),
+      agents[0],
+      {
+        native: false,
+        agentIds: [targetId],
+        nativePolicy: { maxConcurrency: 4, maxDepth: 3 },
+      },
+    );
+    await publishFixtureAgentRevision(ws, agents[0]);
+    grant = await createLocalRootGrant(ws, agents[0], user);
+    const parent = await root();
+    await publishLocalArtifact(parent.id, assertDefined(parent.leaseToken), {
+      artifactId: "report",
+      name: "Review",
+      parts: [{ text: "Approved findings" }],
+    });
+    await finishTask(
+      parent.id,
+      assertDefined(parent.leaseToken),
+      TaskState.TASK_STATE_COMPLETED,
+      undefined,
+      textArtifact("Unselected result"),
+    );
+    const options = await getHandoffOptions(actor(), parent.id, parent.id);
+    expect(options.targets.find((item) => item.id === targetId)).toMatchObject({
+      acpEngine: "codex",
+      revisionId: targetRevision.id,
+    });
+    const input = {
+      action: "handoff" as const,
+      taskId: parent.id,
+      rootTaskId: parent.id,
+      targetId,
+      targetRevisionId: targetRevision.id,
+      requestId: randomUUID(),
+      summary: "Check these findings",
+      selections: [options.outputs[0].key],
+    };
+    await expect(
+      submitHandoff({ ...actor(), actorId: otherUser }, input),
+    ).rejects.toBeInstanceOf(TaskNotFoundError);
+    await expect(
+      submitHandoff({ ...actor(), workspaceId: randomUUID() }, input),
+    ).rejects.toBeInstanceOf(TaskNotFoundError);
+    await expect(
+      submitHandoff(actor(), {
+        ...input,
+        targetRevisionId: grant.agentRevisionId,
+      }),
+    ).rejects.toBeInstanceOf(TaskNotFoundError);
+    await expect(
+      submitHandoff(actor(), { ...input, targetId: agents[0] }),
+    ).rejects.toThrow("cycle");
+    const accepted = await submitHandoff(actor(), input);
+    expect(await submitHandoff(actor(), input)).toEqual(accepted);
+    const childRun = assertDefined(await claimTask(accepted.taskId));
+    expect(taskSandbox(childRun).sandboxId).not.toBe(
+      taskSandbox(parent).sandboxId,
+    );
+    expect(childRun.contextId).not.toBe(parent.contextId);
+    expect(JSON.stringify(childRun.request)).toContain("Approved findings");
+    expect(JSON.stringify(childRun.request)).not.toContain("Unselected result");
+    await finishTask(
+      childRun.id,
+      assertDefined(childRun.leaseToken),
+      TaskState.TASK_STATE_COMPLETED,
+      undefined,
+      textArtifact("Findings verified"),
+    );
+    const tree = await getConsoleTaskTree(actor(), parent.id, childRun.id);
+    expect(tree.nodes[1]).toMatchObject({
+      id: childRun.id,
+      parentTaskId: parent.id,
+      acpEngine: "codex",
+      state: "TASK_STATE_COMPLETED",
+    });
+    expect(JSON.stringify(tree.selectedTask.artifacts)).toContain(
+      "Findings verified",
+    );
+    const original = await getConsoleTaskTree(actor(), parent.id);
+    expect(JSON.stringify(original.selectedTask.artifacts)).toContain(
+      "Unselected result",
+    );
+    expect(JSON.stringify(original.selectedTask)).not.toContain(
+      "Findings verified",
+    );
+    await db.agentSubAgent.delete({
+      where: { parentId_childId: { parentId: agents[0], childId: targetId } },
+    });
+    await expect(
+      submitHandoff(actor(), { ...input, requestId: randomUUID() }),
+    ).rejects.toBeInstanceOf(TaskNotFoundError);
   });
   it("shares real output and attachments across revisions without granting mutations", async () => {
     const parent = await root();

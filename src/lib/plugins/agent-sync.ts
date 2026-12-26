@@ -13,12 +13,10 @@ import {
 import { pinCurrentAgentRevision } from "@/lib/agents/revisions";
 import { applyPiPackageToAgent } from "@/lib/pi-packages/agent-apply";
 import { parsePiPackageReleaseManifest } from "@/lib/pi-packages/manifest";
-import { prepareSessionMcpDefinition } from "@/lib/process/mcp-definition";
-import { ensureWorkspaceMcpDeploymentPinned } from "@/lib/process/mcp-pinning";
-import { resolvePiPackageMcpPolicy } from "@/lib/agents/pi-package-mcp";
-import type { AgentPackageMcpConnection } from "@/lib/pi-packages/agent-apply";
+import { missingPluginMcpTools } from "@/lib/agents/pi-package-mcp";
 import { PluginError, visiblePluginWhere } from "./catalog";
 import { assertAgentPluginEnvReady } from "./env-store";
+import { pluginTarget, resolvePluginResources } from "./compatibility";
 
 /** Drafts have no applied environment to publish; only their selected package pin follows. */
 async function followDraftPlugin(
@@ -46,7 +44,14 @@ async function followDraftPlugin(
         retiredAt: null,
         publicRuntimeAllocation: null,
       },
-      select: { currentRevisionVersion: true },
+      select: {
+        currentRevisionVersion: true,
+        runtimeKind: true,
+        acpEngine: true,
+        servers: { select: { deploymentId: true, allowedToolNames: true } },
+        disabledBuiltinTools: true,
+        optionalBuiltinTools: true,
+      },
     });
     if (!agent) throw new PluginError("not_found", "Agent not found.", 404);
     if (agent.currentRevisionVersion !== 0) return false;
@@ -62,7 +67,7 @@ async function followDraftPlugin(
           releases: { some: { id: releaseId, reviewStatus: "approved" } },
         },
       },
-      select: { id: true },
+      select: { id: true, resourceMap: true },
     });
     if (!install)
       throw new PluginError(
@@ -77,6 +82,24 @@ async function followDraftPlugin(
       throw new PluginError(
         "stale_sync",
         "Plugin update is no longer available.",
+      );
+    const snapshot = parsePiPackageReleaseManifest(
+      release.manifest,
+      release.checksum,
+    ).package;
+    if (
+      resolvePluginResources(snapshot, {
+        ...pluginTarget(agent),
+        missingMcp: missingPluginMcpTools(
+          snapshot.toolplane?.mcp,
+          install.resourceMap,
+          agent.servers,
+        ),
+      }).compatibility.status === "unsupported"
+    )
+      throw new PluginError(
+        "tools_unavailable",
+        "Plugin dependencies are unavailable.",
       );
     const agentCreds = await tx.agentEnvironmentCredential.findMany({
       where: { agentId, workspaceId, revokedAt: null },
@@ -180,36 +203,8 @@ async function syncAgentPlugin(
           "stale_sync",
           "The plugin update target is no longer current.",
         );
-      const manifest = parsePiPackageReleaseManifest(
-        release.manifest,
-        release.checksum,
-      );
-      const policy = resolvePiPackageMcpPolicy(
-        manifest.package.toolplane?.mcp,
-        binding.marketInstall.resourceMap,
-      );
       if (await followDraftPlugin(scope, agentId, installId, release.id))
         return;
-      const connections: AgentPackageMcpConnection[] = [];
-      for (const [deploymentId, tools] of Object.entries(policy)) {
-        const selected = await db.deployment.findFirst({
-          where: { id: deploymentId, workspaceId },
-        });
-        if (!selected)
-          throw new PluginError(
-            "tools_unavailable",
-            "Plugin MCP deployment is unavailable.",
-          );
-        const deployment = await ensureWorkspaceMcpDeploymentPinned({
-          workspaceId,
-          deploymentId,
-        });
-        connections.push({
-          deploymentId,
-          allowedToolNames: tools,
-          prepared: await prepareSessionMcpDefinition(deployment),
-        });
-      }
       const current = await pinCurrentAgentRevision(db, agentId);
       await applyPiPackageToAgent(scope, {
         agentId,
@@ -219,14 +214,15 @@ async function syncAgentPlugin(
           releaseId: release.id,
           integrity: release.checksum,
         },
-        connections,
         syncTarget: { releaseId: release.id, requestedById: requestedBy },
       });
     });
     return true;
   } catch (error) {
     // A busy Agent is deliberately deferred, not a synchronization failure.
-    if (!(error instanceof AgentExecutionBusyError)) {
+    const deferred = error instanceof AgentExecutionBusyError;
+    let syncError: string | null = null;
+    if (!deferred) {
       const reason =
         error instanceof PluginError &&
         [
@@ -241,28 +237,24 @@ async function syncAgentPlugin(
                 error.message === "PI_PACKAGE_ENV_CONFLICT")
             ? error.message
             : "PLUGIN_SYNC_FAILED";
+      // Persist only allowlisted reasons, never exception text from a plugin.
+      syncError =
+        reason === "NOT_AUTHORIZED" ? "Workspace access denied." : reason;
       logSystemEvent("plugins.agent.sync_failed", {
         domain: "agent",
         agentId,
         workspaceId,
-        error,
         errorCode: reason,
       });
     }
     await db.agentPiPackage.updateMany({
       where: pendingWhere,
       data: {
-        syncStatus:
-          error instanceof AgentExecutionBusyError ? "pending" : "failed",
-        syncError:
-          error instanceof AgentExecutionBusyError
-            ? null
-            : error instanceof Error
-              ? error.message
-              : "Plugin synchronization failed.",
+        syncStatus: deferred ? "pending" : "failed",
+        syncError,
       },
     });
-    return !(error instanceof AgentExecutionBusyError);
+    return !deferred;
   }
 }
 

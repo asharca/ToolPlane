@@ -81,9 +81,7 @@ if (process.argv[2] !== "worker") {
     for (const item of packages)
       for (const kind of Object.keys(resources))
         resources[kind].push(
-          ...item.manifest.package.resources[kind].map((path) =>
-            join(item.root, path),
-          ),
+          ...item.resources[kind].map((path) => join(item.root, path)),
         );
     for (const bundle of input.skills) {
       const root = `${cwd}/skills/${bundle.directory}`;

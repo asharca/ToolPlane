@@ -20,7 +20,12 @@ import {
   GET as getStreamRules,
   PUT as putStreamRules,
 } from "@/app/api/v1/agents/[agentId]/stream-rules/route";
-import { captureAgentRevisionConfig } from "@/lib/agents/revisions";
+import {
+  captureAgentRevisionConfig,
+  requireAgentRevision,
+} from "@/lib/agents/revisions";
+import { ACP_ENGINE_VERSIONS } from "@/lib/agents/acp-engine";
+import { getAgentConversationRevisionDiff } from "@/lib/agents/conversation-revisions";
 import { diffAgentRevisions } from "@/lib/agents/conversation-revisions";
 import { sessionMcpProcessId } from "@/lib/process/session-mcp";
 const auth = vi.hoisted(() => ({ userId: null as string | null }));
@@ -72,6 +77,61 @@ const config: AgentRevisionConfig = {
     policy: { schemaVersion: 1, targets: [] },
   },
 };
+
+it("allows reviewing an ACP upgrade without executing the unavailable previous version", async () => {
+  const agent = await db.agent.create({
+    data: {
+      workspaceId,
+      name: "ACP upgrade",
+      slug: "acp-upgrade",
+      runtimeKind: "pi-sdk",
+      acpEngine: "omp",
+    },
+  });
+  const previous = await db.agentRevision.create({
+    data: {
+      agentId: agent.id,
+      version: 1,
+      config: { ...config, acpEngine: "omp", acpEngineVersion: "0.0.0" },
+    },
+  });
+  await db.agentRevision.create({
+    data: {
+      agentId: agent.id,
+      version: 2,
+      config: {
+        ...config,
+        acpEngine: "omp",
+        acpEngineVersion: ACP_ENGINE_VERSIONS.omp,
+      },
+    },
+  });
+  await db.agent.update({
+    where: { id: agent.id },
+    data: { currentRevisionVersion: 2 },
+  });
+  const conversation = await db.conversation.create({
+    data: {
+      agentId: agent.id,
+      agentRevisionId: previous.id,
+      legacyRevisionUnresolved: false,
+    },
+  });
+  await expect(
+    requireAgentRevision(db, agent.id, previous.id),
+  ).rejects.toMatchObject({ code: "ACP_ENGINE_VERSION_MISMATCH" });
+  await expect(
+    getAgentConversationRevisionDiff({
+      workspaceId,
+      agentId: agent.id,
+      conversationId: conversation.id,
+      targetVersion: 2,
+    }),
+  ).resolves.toMatchObject({
+    changedFields: ["environment"],
+    grantsNewPermissions: true,
+  });
+});
 
 it("reports obfuscation changes while treating historical omission as disabled", () => {
   const before = { version: 1, config };
