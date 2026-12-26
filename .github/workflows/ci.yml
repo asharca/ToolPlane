@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   pull_request_target:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
     inputs:
       full:
@@ -269,6 +269,14 @@ jobs:
       startsWith(github.event.pull_request.head.ref, 'release-please--branches--')
     runs-on: ubuntu-latest
     steps:
+      # Only trusted base code runs with pull_request_target permissions.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
       - name: Verify release metadata only
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,3 +286,4 @@ jobs:
           actual_files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' | LC_ALL=C sort)"
           test "$actual_files" = "$expected_files"
           test "${GITHUB_EVENT_NAME}" = pull_request_target
+          node scripts/release-calver.mjs check-pr
