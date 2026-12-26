@@ -124,6 +124,7 @@ export default async function PluginDetailPage({
             id: true,
             name: true,
             runtimeKind: true,
+            acpEngine: true,
             disabledBuiltinTools: true,
             optionalBuiltinTools: true,
             servers: { select: { deploymentId: true, allowedToolNames: true } },

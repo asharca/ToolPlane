@@ -328,6 +328,7 @@ export async function updatePlugin(
           agent: {
             select: {
               runtimeKind: true,
+              acpEngine: true,
               disabledBuiltinTools: true,
               optionalBuiltinTools: true,
             },

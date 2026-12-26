@@ -111,11 +111,6 @@ describe("settings permission additions", () => {
       { optionalBuiltinTools: ["task"] },
       { toolApproval: { mode: "write" } },
       { toolApproval: { mode: "off", overrides: { bash: "deny" } } },
-      {
-        packages: [
-          { marketInstallId: "pkg", releaseId: "release", integrity: "digest" },
-        ],
-      },
       { toolDiscoveryMode: "deferred" },
     ]) {
       const revision = AgentRevisionConfigSchema.parse({

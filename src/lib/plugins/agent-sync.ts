@@ -47,6 +47,7 @@ async function followDraftPlugin(
       select: {
         currentRevisionVersion: true,
         runtimeKind: true,
+        acpEngine: true,
         servers: { select: { deploymentId: true, allowedToolNames: true } },
         disabledBuiltinTools: true,
         optionalBuiltinTools: true,

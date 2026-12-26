@@ -1,15 +1,10 @@
 import { satisfies } from "semver";
 import { PI_SDK_VERSION } from "@/lib/agents/pi-version";
+import { ACP_ENGINE_VERSIONS, ACP_ENGINES } from "@/lib/agents/acp-engine";
 import { agentRuntimeBuiltinTools } from "@/lib/agents/runtime-kind";
 import type { PiPackageSnapshotV1 } from "@/lib/pi-packages/manifest";
 
-export const pluginEngines = [
-  "pi-sdk",
-  "omp",
-  "claude-code",
-  "codex",
-  "antigravity",
-] as const;
+export const pluginEngines = ["pi-sdk", ...ACP_ENGINES] as const;
 export type PluginEngine = (typeof pluginEngines)[number];
 
 export type PluginTarget = {
@@ -28,7 +23,8 @@ export type PluginAgent = {
 };
 
 function engineVersion(engine: PluginEngine | null) {
-  return engine === "pi-sdk" ? PI_SDK_VERSION : undefined;
+  if (!engine) return undefined;
+  return engine === "pi-sdk" ? PI_SDK_VERSION : ACP_ENGINE_VERSIONS[engine];
 }
 
 /** An ACP engine is a selection inside Pi. A retired runtime never becomes a target. */

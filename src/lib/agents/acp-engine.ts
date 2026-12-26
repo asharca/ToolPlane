@@ -63,7 +63,6 @@ export function hasUnsupportedAcpPermissions(config: {
   optionalBuiltinTools?: readonly string[];
   governanceRules?: readonly unknown[] | null;
   streamRules?: readonly unknown[];
-  packages?: readonly unknown[];
   toolDiscoveryMode?: "eager" | "deferred";
 }) {
   return Boolean(
@@ -74,7 +73,6 @@ export function hasUnsupportedAcpPermissions(config: {
       config.optionalBuiltinTools?.length ||
       config.governanceRules?.length ||
       config.streamRules?.length ||
-      config.packages?.length ||
       config.toolDiscoveryMode === "deferred",
   );
 }

@@ -1297,36 +1297,28 @@ export function AgentSettingsForm(props: Props) {
                     />
                   </div>
                   <div hidden={!showSection("piPackages")}>
-                    {acpEngine ? (
-                      <p className="text-sm text-muted-foreground">
-                        {t("acpEngineHint")}
-                      </p>
-                    ) : (
-                      <AgentPluginsPanel
-                        title={t("piPackages")}
-                        slug={slug}
-                        agentId={agentId}
-                        runtimeKind={runtimeKind}
-                        options={piPackages}
-                        catalog={pluginCatalog}
-                        deployments={pluginDeployments}
-                        packages={packages}
-                        applied={appliedConfig?.packages ?? []}
-                        canManage={canApprovePluginSync}
-                        locked={dirty || pending}
-                        flowContext={pluginFlow.context}
-                        flowResult={pluginFlow.result}
-                        clearFlowResult={pluginFlow.clearResult}
-                        onAdd={(listingId) =>
-                          selectPlugin(listingId, piPackages)
-                        }
-                        onInstalled={pluginFlow.add}
-                        onChange={(next) => {
-                          setPackages(next);
-                          changed();
-                        }}
-                      />
-                    )}
+                    <AgentPluginsPanel
+                      title={t("piPackages")}
+                      slug={slug}
+                      agentId={agentId}
+                      runtimeKind={runtimeKind}
+                      options={piPackages}
+                      catalog={pluginCatalog}
+                      deployments={pluginDeployments}
+                      packages={packages}
+                      applied={appliedConfig?.packages ?? []}
+                      canManage={canApprovePluginSync}
+                      locked={dirty || pending}
+                      flowContext={pluginFlow.context}
+                      flowResult={pluginFlow.result}
+                      clearFlowResult={pluginFlow.clearResult}
+                      onAdd={(listingId) => selectPlugin(listingId, piPackages)}
+                      onInstalled={pluginFlow.add}
+                      onChange={(next) => {
+                        setPackages(next);
+                        changed();
+                      }}
+                    />
                   </div>
                   {/* Subagents save through their own request, not the form. */}
                   <div

@@ -953,6 +953,7 @@ export function WorkspaceWork({
     selected.status === "failed" &&
     !sessionReadOnly &&
     selected.runtimeKind === "pi-sdk" &&
+    !controlAgent?.acpEngine &&
     !selectedActive &&
     !composerPending &&
     !conversationAccessRevoked &&
@@ -1847,6 +1848,7 @@ export function WorkspaceWork({
                             selected &&
                               !composer.pendingTurn &&
                               !sessionReadOnly &&
+                              !controlAgent?.acpEngine &&
                               selected.runtimeKind === "pi-sdk",
                           )}
                           treeActionsDisabled={
@@ -2183,7 +2185,9 @@ export function WorkspaceWork({
                           }
                           loading={running && !messageQueue.fallback}
                           onRunningSubmit={
-                            selectedActive && !messageQueue.fallback
+                            selectedActive &&
+                            !controlAgent?.acpEngine &&
+                            !messageQueue.fallback
                               ? (mode) => void composer.sendQueuedMessage(mode)
                               : undefined
                           }

@@ -1875,13 +1875,15 @@ async function promptAcp(message) {
     stateDir: google ? join(config.workspaceRoot, ".toolplane") : sessionsDir,
     prompt,
     systemPrompt: session.systemPrompt,
-    modelId: id,
-    api,
-    ...(google ? {} : { baseUrl, apiKey: context.runtimeToken }),
+    ...(google
+      ? {}
+      : { api, modelId: id, baseUrl, apiKey: context.runtimeToken }),
     signal,
     historyRequired,
     emit(update) {
-      if (update.type === "acp_capabilities") emit(update);
+      if (update.type === "acp_capabilities" || update.type === "reply_start")
+        emit(update);
+      else if (update.type === "tool_execution_end") emit(update);
       else event(update);
     },
     tools: [...toolMap.values()],
@@ -1937,20 +1939,24 @@ async function promptAcp(message) {
   if (!result.text?.trim()) fail("PI_SDK_MODEL_FAILED", "EMPTY_RESPONSE");
   texts.push(result.text);
   usage = result.usage;
+  const input = usage?.inputTokens ?? 0;
+  const output = usage?.outputTokens ?? 0;
+  const cacheRead = usage?.cacheReadTokens ?? 0;
+  const cacheWrite = usage?.cacheWriteTokens ?? 0;
   manager.appendMessage({
     role: "assistant",
     content: [{ type: "text", text: result.text }],
     provider: config.acpEngine,
-    model: id,
+    model: google ? "antigravity" : id,
     api,
     stopReason: "stop",
     timestamp: Date.now(),
     usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      totalTokens: input + output + cacheRead + cacheWrite,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
   });

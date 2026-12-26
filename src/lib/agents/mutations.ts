@@ -166,8 +166,6 @@ export async function createAgentRecords(
       "Invalid ACP engine.",
       "ACP_ENGINE_INVALID",
     );
-  if (options.acpEngine && options.piPackages?.length)
-    assertAcpDraftPermissions({ piPackages: options.piPackages });
   const agent = await tx.agent.create({
     data: {
       workspaceId,
@@ -509,8 +507,7 @@ export async function createConfiguredAgent(
   if (!isExecutableAgentRuntimeKind(runtime)) {
     throw new AgentConfigurationError("Only native Pi Agents can be created.");
   }
-  if (options.acpEngine)
-    assertAcpDraftPermissions(cfg, options.piPackages ?? cfg.piPackages);
+  if (options.acpEngine) assertAcpDraftPermissions(cfg);
   const cleanName = cfg.name.trim() || "New agent";
   const deploymentIds = uniqueIds(tools.deploymentIds);
   const installedSkillIds = uniqueIds(tools.installedSkillIds);

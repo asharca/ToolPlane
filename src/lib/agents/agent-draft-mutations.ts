@@ -128,11 +128,8 @@ export type AgentConfig = {
   piPackages?: Array<{ marketInstallId: string; releaseId?: string }>;
 };
 
-export function assertAcpDraftPermissions(
-  cfg: Partial<AgentConfig>,
-  packages = cfg.piPackages,
-) {
-  if (hasUnsupportedAcpPermissions({ ...cfg, packages }))
+export function assertAcpDraftPermissions(cfg: Partial<AgentConfig>) {
+  if (hasUnsupportedAcpPermissions(cfg))
     throw new AgentConfigurationError(
       "ACP engines do not support Pi-specific tools, extensions or per-call policies.",
       "ACP_PERMISSION_UNSUPPORTED",
@@ -239,6 +236,7 @@ export async function validateAndWritePiPackages(
         where: { id: agentId, workspaceId },
         select: {
           runtimeKind: true,
+          acpEngine: true,
           disabledBuiltinTools: true,
           optionalBuiltinTools: true,
           servers: {
@@ -410,10 +408,9 @@ export async function setAgentPiPackages(
           publicRuntimeAllocation: null,
           workspace: { status: "active" },
         },
-        select: { id: true, acpEngine: true },
+        select: { id: true },
       });
       if (!agent) throw new AgentConfigurationError("pi_package_unavailable");
-      if (agent.acpEngine) assertAcpDraftPermissions({ piPackages });
       await validateAndWritePiPackages(
         tx,
         workspaceId,
