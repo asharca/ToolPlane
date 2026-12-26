@@ -8,6 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { CONNECTOR_PROTOCOL_VERSION } from "./connector";
 import { findSandboxByConnectorToken } from "./connector-auth";
+import { type LocalAcpConnection, openLocalAcp } from "./local-acp";
 import {
   dockerDesktopInfo,
   openDesktopStream,
@@ -72,6 +73,7 @@ type ConnectorClient = {
   capabilities: string[];
   token?: string;
   pending: Map<string, PendingRequest>;
+  acp?: LocalAcpConnection;
 };
 
 type TerminalSession = {
@@ -112,6 +114,7 @@ type BrokerState = {
   internalToken: string;
   clients: Map<string, ConnectorClient>;
   pendingClients: Set<ConnectorClient>;
+  revokedAcp: Set<string>;
   terminalSessions: Map<string, TerminalSession>;
   screenSessions: Map<string, ScreenSession>;
   screenTickets: Map<string, string>;
@@ -138,12 +141,14 @@ function state(): BrokerState {
         randomBytes(32).toString("base64url"),
       clients: new Map(),
       pendingClients: new Set(),
+      revokedAcp: new Set(),
       terminalSessions: new Map(),
       screenSessions: new Map(),
       screenTickets: new Map(),
     };
   }
   g.__sandboxConnectorBroker.pendingClients ??= new Set();
+  g.__sandboxConnectorBroker.revokedAcp ??= new Set();
   g.__sandboxConnectorBroker.screenSessions ??= new Map();
   g.__sandboxConnectorBroker.screenTickets ??= new Map();
   return g.__sandboxConnectorBroker;
@@ -268,17 +273,25 @@ function attachClient(client: ConnectorClient) {
   if (existing && existing.ws.readyState === WebSocket.OPEN) {
     clearTerminalSessions(client.sandboxId);
     clearScreenSessions(client.sandboxId, "connector session replaced");
+    existing.acp?.disconnect(false);
     existing.ws.close(4000, "replaced by a newer connector session");
   }
+  s.revokedAcp.delete(client.sandboxId);
   s.clients.set(client.sandboxId, client);
 }
 
-function detachClient(client: ConnectorClient) {
+function detachClient(client: ConnectorClient, revoked = false) {
+  client.acp?.disconnect(revoked);
   const s = state();
   s.pendingClients.delete(client);
   const wasActive = s.clients.get(client.sandboxId) === client;
   if (wasActive) {
     s.clients.delete(client.sandboxId);
+    if (client.acp && revoked) {
+      s.revokedAcp.add(client.sandboxId);
+      const { sandboxId } = client;
+      setTimeout(() => s.revokedAcp.delete(sandboxId), 15 * 60_000).unref();
+    }
     clearTerminalSessions(client.sandboxId);
     clearScreenSessions(client.sandboxId, "connector disconnected");
   }
@@ -346,6 +359,10 @@ function sendConnectorRequest(
     return Promise.reject(new Error("Connector client is not connected."));
   }
 
+  if (client.acp)
+    return Promise.reject(
+      new Error("Local ACP cannot run sandbox operations."),
+    );
   const id = randomUUID();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -396,12 +413,21 @@ async function handleWsMessage(client: ConnectorClient, raw: RawData) {
       : [];
     const compatible =
       msg.protocolVersion === CONNECTOR_PROTOCOL_VERSION &&
-      REQUIRED_CONNECTOR_CAPABILITIES.every((capability) =>
-        capabilities.includes(capability),
-      );
+      (capabilities.includes("acp_v1") ||
+        REQUIRED_CONNECTOR_CAPABILITIES.every((capability) =>
+          capabilities.includes(capability),
+        ));
     if (!compatible) {
       client.ws.close(4002, "connector upgrade required");
       return;
+    }
+    if (capabilities.includes("acp_v1")) {
+      const acp = openLocalAcp(client.ws, msg, current.connector.tokenHash);
+      if (!acp) {
+        client.ws.close(4002, "invalid local ACP profile");
+        return;
+      }
+      client.acp = acp;
     }
     client.root = text(msg.root, 2048);
     client.version = text(msg.version);
@@ -411,7 +437,7 @@ async function handleWsMessage(client: ConnectorClient, raw: RawData) {
     client.shellFamily = text(msg.shellFamily);
     client.nodeVersion = text(msg.nodeVersion);
     client.device = normalizeDevice(msg.device);
-    client.displays = normalizeDisplays(msg.displays);
+    client.displays = client.acp ? [] : normalizeDisplays(msg.displays);
     client.capabilities = capabilities;
     client.token = undefined;
     client.ready = true;
@@ -420,6 +446,7 @@ async function handleWsMessage(client: ConnectorClient, raw: RawData) {
   }
 
   if (!client.ready) return;
+  if (client.acp) return client.acp.receive(msg);
 
   if (msg.type === "response") {
     const id = String(msg.id ?? "");
@@ -699,7 +726,7 @@ async function handleConnectorUpgrade(
         ws.close(1011, "connector message failed"),
       );
     });
-    ws.on("close", () => detachClient(client));
+    ws.on("close", (code) => detachClient(client, code === 4001));
     ws.on("error", () => detachClient(client));
     ws.send(
       JSON.stringify({
@@ -1260,6 +1287,14 @@ export function vmScreenUserControlled(sandboxId: string): boolean {
   return false;
 }
 
+export function localAcpConnection(sandboxId: string) {
+  const broker = state();
+  return {
+    connection: broker.clients.get(sandboxId)?.acp,
+    revoked: broker.revokedAcp.has(sandboxId),
+  };
+}
+
 export function connectorStatus(sandboxId: string): {
   connected: boolean;
   connectedAt: string | null;
@@ -1321,7 +1356,7 @@ export function disconnectConnector(
   const active = s.clients.get(sandboxId);
   if (active) clients.add(active);
   for (const client of clients) {
-    detachClient(client);
+    detachClient(client, true);
     if (
       client.ws.readyState === WebSocket.CONNECTING ||
       client.ws.readyState === WebSocket.OPEN

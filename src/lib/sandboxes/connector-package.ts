@@ -74,6 +74,7 @@ export async function buildConnectorPackageTarball(
   const cli = await readFile(path.join(packageRoot, "bin", "connector.mjs"));
   const runtime = await readFile(path.join(packageRoot, "bin", "runtime.mjs"));
   const android = await readFile(path.join(packageRoot, "bin", "android.mjs"));
+  const acp = await readFile(path.join(packageRoot, "bin", "acp.mjs"));
 
   return gzipSync(
     buildTar([
@@ -81,6 +82,7 @@ export async function buildConnectorPackageTarball(
       { name: "package/bin/connector.mjs", body: cli, mode: 0o755 },
       { name: "package/bin/runtime.mjs", body: runtime, mode: 0o644 },
       { name: "package/bin/android.mjs", body: android, mode: 0o644 },
+      { name: "package/bin/acp.mjs", body: acp, mode: 0o644 },
     ]),
     { level: 9 },
   );

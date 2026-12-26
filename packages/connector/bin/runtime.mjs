@@ -8,7 +8,7 @@ import process from "node:process";
 import pty from "node-pty";
 import WebSocket from "ws";
 
-export const VERSION = "0.1.14";
+export const VERSION = "0.1.15";
 export const PROTOCOL_VERSION = "2026-07-connector-ws-v2";
 const MAX_OUTPUT = 128_000;
 const MAX_WRITE = 2_000_000;
@@ -40,6 +40,7 @@ function usage(exitCode = 0) {
   out.write(`toolplane connector ${VERSION}
 
 Usage:
+  connector acp --server <url> --token <token>  (select executable and directory locally)
   connector connect --server <url> --token <token> [--root <path>] [--android <serial|auto>]
   connector connect --server <url> --token <token> [--root <path>] [--screen-vnc <127.0.0.1:port|auto>]
 
@@ -69,12 +70,14 @@ export function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (!command || command === "--help" || command === "-h")
     return { help: true };
-  if (command !== "connect")
+  if (command !== "connect" && command !== "acp")
     throw new Error(`Unknown connector command: ${command}`);
   const flags = parseFlags(rest);
 
   if (!flags.server || !flags.token)
     throw new Error("Both --server and --token are required.");
+  if (command === "acp" && Object.keys(flags).length !== 2)
+    throw new Error("Local ACP accepts only --server and --token.");
   const parsed = {
     help: false,
     command,
@@ -1073,6 +1076,15 @@ async function connectOnce(wsUrl, token, runtime) {
 
 async function runSandboxConnector(args) {
   const boot = await bootstrap(args.server, args.token);
+  if (args.command === "acp") {
+    const { connectLocalAcp } = await import("./acp.mjs");
+    return connectLocalAcp(
+      boot.wsUrl,
+      args.token,
+      PROTOCOL_VERSION,
+      terminateChild,
+    );
+  }
   let runtime;
   if (args.android) {
     const { createAndroidRuntime, resolveAndroidRoot } = await import(

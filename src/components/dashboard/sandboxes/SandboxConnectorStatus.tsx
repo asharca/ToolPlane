@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 
 type Status = {
   connected: boolean;
+  capabilities?: string[];
   connectedAt: string | null;
   lastSeen: string | null;
   root: string | null;
@@ -94,7 +95,9 @@ export function SandboxConnectorStatus({
 
   const connected = Boolean(status?.connected);
   const label = connected
-    ? t("connectorConnected")
+    ? status?.capabilities?.includes("acp_v1")
+      ? t("localAcp")
+      : t("connectorConnected")
     : status
       ? t("waitingForConnector")
       : t("checkingConnector");

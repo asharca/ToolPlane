@@ -11,6 +11,9 @@ import {
   vi,
 } from "vitest";
 import { CONNECTOR_PROTOCOL_VERSION } from "@/lib/sandboxes/connector";
+import { revokeWorkspaceStreams } from "@/lib/workspace/access-stream";
+import { serveLocalAcp } from "../../packages/connector/bin/acp.mjs";
+import { assertDefined } from "../assert-defined";
 
 const mocks = vi.hoisted(() => ({ findSandboxByConnectorToken: vi.fn() }));
 
@@ -30,7 +33,7 @@ function sandboxRecord() {
     deploymentId: "dep-broker",
     name: "Broker integration",
     slug: "broker-integration",
-    connector: {},
+    connector: { tokenHash: "broker-test-hash" },
   };
 }
 
@@ -166,6 +169,53 @@ describe("connector broker integration", () => {
       "mcpcon_broker_test",
     );
     ws.close();
+  });
+
+  it("consumes local ACP grants once, isolates replies and stops the device on revocation", async () => {
+    const ws = await openConnector();
+    const run = vi.fn(async (prompt: string, signal: AbortSignal) => {
+      if (prompt === "wait")
+        await new Promise<void>((done) =>
+          signal.addEventListener("abort", () => done(), { once: true }),
+        );
+      return { status: "completed", text: "reviewed reply" };
+    });
+    serveLocalAcp(ws, { engine: "omp", run }, CONNECTOR_PROTOCOL_VERSION);
+    const device = () => broker.localAcpConnection("sb-broker");
+    await waitFor(() => Boolean(device().connection));
+    const connection = assertDefined(device().connection);
+    const view = () => connection.view("alice", "broker-test-hash");
+    const start = (id: string, prompt: string) =>
+      connection.run(
+        "ws-broker",
+        "alice",
+        "broker-test-hash",
+        id,
+        prompt,
+        async () => true,
+      );
+    const id = assertDefined(view().startId);
+    expect(connection.view("alice", "rotated")).toEqual({ status: "revoked" });
+    expect(start(id, "hello")).toBe(true);
+    expect(start(id, "hello")).toBe(false);
+    await waitFor(() => view().status === "completed");
+    expect(view().text).toBe("reviewed reply");
+    expect(connection.view("bob", "broker-test-hash").text).toBeUndefined();
+    expect(start(id, "hello")).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    const next = assertDefined(view().startId);
+    expect(start(next, "wait")).toBe(true);
+    await waitFor(() => run.mock.calls.length === 2);
+    expect(connection.cancel("bob", "broker-test-hash", next)).toBe(false);
+    expect(connection.cancel("alice", "broker-test-hash", next)).toBe(true);
+    await waitFor(() => view().status === "cancelled");
+    expect(view().text).toBeUndefined();
+    expect(start(assertDefined(view().startId), "wait")).toBe(true);
+    await waitFor(() => run.mock.calls.length === 3);
+    revokeWorkspaceStreams("ws-broker", "alice");
+    await waitFor(() => device().revoked);
+    expect(run.mock.calls[2][1].aborted).toBe(true);
+    expect(device().connection).toBeUndefined();
   });
 
   it("revokes an authenticated socket even when hello is delayed", async () => {

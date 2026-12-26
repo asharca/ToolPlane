@@ -28,6 +28,7 @@ import {
   type SandboxFileEntry,
 } from "@/lib/sandboxes/file-list";
 import {
+  connectorAcpClientCommand,
   connectorAndroidClientCommand,
   connectorClientCommand,
   connectorFromConfig,
@@ -296,6 +297,7 @@ export default async function SandboxDetailPage({
     (sandbox.kind === "connector" && !connector);
   const canUseConsole =
     status === "running" &&
+    !connectorLive?.capabilities.includes("acp_v1") &&
     !disabledLegacy &&
     (sandbox.kind !== "connector" || Boolean(connectorLive?.connected));
   const showConnectorSetup = Boolean(connector && !connectorLive?.connected);
@@ -363,6 +365,20 @@ export default async function SandboxDetailPage({
       </form>
 
       <div className="grid gap-4 lg:grid-cols-3">
+        {token &&
+        ws.role !== "member" &&
+        ws.permissions.includes("resources") ? (
+          <div className="min-w-0 space-y-3 lg:col-span-3">
+            <CommandBlock
+              label={t("localAcp")}
+              command={connectorAcpClientCommand(connector, token)}
+              copyLabel={t("copyCommand")}
+            />
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("localAcpHint")}
+            </p>
+          </div>
+        ) : null}
         {token ? (
           <div className="min-w-0 space-y-3">
             <CommandBlock
@@ -513,6 +529,7 @@ export default async function SandboxDetailPage({
                   sandboxId={sandbox.id}
                   initialStatus={{
                     connected: Boolean(connectorLive?.connected),
+                    capabilities: connectorLive?.capabilities,
                     connectedAt: connectorLive?.connectedAt ?? null,
                     lastSeen: connectorLive?.lastSeen ?? null,
                     root: connectorLive?.root ?? null,
