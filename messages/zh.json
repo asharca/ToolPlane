@@ -4280,7 +4280,8 @@
       },
       "emptyReply": "模型没有返回内容。请重新生成，或切换到其他模型。",
       "runFailures": {
-        "CHAT_RUN_OUTCOME_UNKNOWN": "对话执行已中断，外部调用结果未知，请勿盲目重试。",
+        "CHAT_RUN_OUTCOME_UNKNOWN": "工具可能已做出更改。请先到外部服务核实结果，再继续对话，避免重复操作。",
+        "CHAT_RUN_LEASE_EXPIRED": "对话已中断。请先查看已保存的回复和工具结果，再继续对话。",
         "CHAT_RUN_CANCELLED": "本轮对话已停止。",
         "CHAT_RUN_TIMED_OUT": "本轮对话已超时。",
         "CHAT_RUN_MCP_UNAVAILABLE": "此助手使用的 MCP 连接当前不可用，请在 MCP 页面检查其状态后重试。",
@@ -4832,7 +4833,7 @@
       "dropFilesToAttach": "松开以添加附件",
       "failures": {
         "WORK_EXECUTION_FAILED": "工作执行失败，请查看执行记录后再恢复或重试。",
-        "WORK_INTERRUPTED": "工作因服务重启而中断，请查看执行记录后再恢复。",
+        "WORK_INTERRUPTED": "工作已中断。请先查看执行记录并核实外部更改，再恢复工作。结果未确认前，请勿重复操作。",
         "WORK_READ_ONLY": "历史工作会话仅供只读查看，请新建工作会话。",
         "WORK_SANDBOX_UNAVAILABLE": "工作沙箱不可用。",
         "WORK_IDENTITY_UNAVAILABLE": "工作执行身份不可用。",

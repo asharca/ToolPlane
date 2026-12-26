@@ -214,8 +214,8 @@ function abortError(signal: AbortSignal) {
 }
 
 async function appendAssistantResult(
+  tx: Prisma.TransactionClient,
   conversationId: string,
-  text: string,
   trace: WorkTracePart[],
   contextUsage?: ContextUsageSnapshot,
   timing?: WorkTurnTiming,
@@ -225,9 +225,6 @@ async function appendAssistantResult(
   const parts: Prisma.InputJsonValue[] = [
     ...metadata,
     ...(trace as unknown as Prisma.InputJsonValue[]),
-    ...(text
-      ? [{ type: "text", text, state: "done" } as Prisma.InputJsonValue]
-      : []),
     ...files,
     ...(contextUsage
       ? [
@@ -242,17 +239,17 @@ async function appendAssistantResult(
       : []),
   ];
   if (!parts.length) return;
-  const user = await db.message.findFirst({
+  const user = await tx.message.findFirst({
     where: { conversationId, role: "user", supersededAt: null },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     select: { piTurnLeafId: true },
   });
-  const previous = await db.message.findFirst({
+  const previous = await tx.message.findFirst({
     where: { conversationId },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     select: { createdAt: true },
   });
-  await db.message.create({
+  await tx.message.create({
     data: {
       conversationId,
       role: "assistant",
@@ -263,7 +260,7 @@ async function appendAssistantResult(
       piEntryId: user?.piTurnLeafId,
       textCharacters: trace.reduce(
         (total, part) => total + (part.type === "text" ? part.text.length : 0),
-        text.length,
+        0,
       ),
     },
   });
@@ -341,9 +338,8 @@ async function executeWork(workSessionId: string) {
   let reasoningActive = false;
   let activeReasoningStartedAt: number | undefined;
   const stageMarks: NonNullable<WorkTurnTiming["stages"]> = [];
-  let runtimeStatus: "completed" | "failed" | "cancelled" = "completed";
   let failureCode: WorkFailureValue = "WORK_EXECUTION_FAILED";
-  let tracePersisted = false;
+  let replyText: string | undefined;
   let contextUsage: ContextUsageSnapshot | undefined;
   let budgetWarning: BudgetWarning | undefined;
   let commands: RuntimeCommand[] | undefined;
@@ -657,7 +653,10 @@ async function executeWork(workSessionId: string) {
   /** The final reply text comes from the committed task; streamed segments only
    * place it among the process parts. Without a matching stream, keep it last.
    * An interrupted turn commits no reply, so what was streamed is all there is. */
-  const traceParts = (replyText?: string): WorkTracePart[] => {
+  const traceParts = (
+    replyText?: string,
+    runtimeStatus: "completed" | "failed" | "cancelled" = "completed",
+  ): WorkTracePart[] => {
     const streamed = trace
       .map((part) => (part.type === "text" ? part.text : ""))
       .join("");
@@ -730,7 +729,6 @@ async function executeWork(workSessionId: string) {
       );
     }
 
-    let response: string;
     let replyFiles: CapturedArtifact[];
     {
       const commandText =
@@ -876,7 +874,7 @@ async function executeWork(workSessionId: string) {
             reason: runtimeFailure.reason,
           });
         }
-        response = agentEntryResult(result.task, result.path);
+        replyText = agentEntryResult(result.task, result.path).trim();
         replyFiles = await captureReplyArtifacts({
           workspaceId: work.workspaceId,
           conversationId: work.conversationId,
@@ -911,9 +909,33 @@ async function executeWork(workSessionId: string) {
       }
     }
     if (controller.signal.aborted) throw abortError(controller.signal);
-    const fallbackText = response.trim();
     finishReasoning();
     settleUnfinishedTools("failed");
+    // The reply and the transition must survive a restart together. Claim the
+    // row before writing so a concurrent stop cannot acquire a success reply.
+    await db.$transaction(async (tx) => {
+      const updated = await updateWorkSessionStatus(
+        tx,
+        { id: work.id, workspaceId: work.workspaceId, status: "running" },
+        {
+          status: "idle",
+          result: null,
+          error: null,
+          waitingQuestion: null,
+          completedAt: new Date(),
+        },
+      );
+      if (!updated.count) throw new Error("Work is no longer running.");
+      await appendAssistantResult(
+        tx,
+        work.conversationId,
+        traceParts(replyText),
+        contextUsage,
+        turnTiming(),
+        runtimeMetadata(),
+        replyArtifactParts(replyFiles),
+      );
+    });
     publishWorkActivity(work.id, {
       id: "runtime:final",
       type: "runtime",
@@ -921,16 +943,6 @@ async function executeWork(workSessionId: string) {
       runtimeKind: work.runtimeKind,
     });
 
-    await appendAssistantResult(
-      work.conversationId,
-      "",
-      traceParts(fallbackText),
-      contextUsage,
-      turnTiming(),
-      runtimeMetadata(),
-      replyArtifactParts(replyFiles),
-    );
-    tracePersisted = true;
     if (!executedCommand && !pendingTitles.has(work.id)) {
       pendingTitles.add(work.id);
       void generateWorkSessionTitle(
@@ -948,72 +960,85 @@ async function executeWork(workSessionId: string) {
         )
         .finally(() => pendingTitles.delete(work.id));
     }
-    await updateWorkSessionStatus(
-      db,
-      { id: work.id, workspaceId: work.workspaceId, status: "running" },
-      {
-        status: "idle",
-        result: null,
-        error: null,
-        waitingQuestion: null,
-        completedAt: new Date(),
-      },
-    );
   } catch (error) {
-    runtimeStatus = controller.signal.aborted ? "cancelled" : "failed";
-    await recordEvent({
-      domain: "agent",
-      eventName: "work.run.failed",
-      runId: work.id,
-      outcome: controller.signal.aborted ? "cancelled" : "error",
-      error,
-      durationMs: Date.now() - runStartedAt,
-    });
     finishReasoning();
-    settleUnfinishedTools(runtimeStatus);
+    // A lost commit acknowledgement must not append a second reply. Only an
+    // unsettled row can still accept a trace. The persisted stop wins even if
+    // the daemon has not received its abort signal yet.
+    if (
+      controller.signal.aborted ||
+      replyText !== undefined ||
+      (failureCode === "WORK_EXECUTION_FAILED" &&
+        trace.some(
+          (part) => part.type === "work-tool" && part.status === "running",
+        ))
+    )
+      failureCode = "WORK_INTERRUPTED";
+    const running = {
+      id: work.id,
+      workspaceId: work.workspaceId,
+      status: "running",
+    } as const;
+    const failure = {
+      status: "failed",
+      error: failureCode,
+      completedAt: new Date(),
+    } as const;
+    let runtimeStatus: "failed" | "cancelled" = "failed";
+    try {
+      const saved = await db.$transaction<"failed" | "cancelled" | null>(
+        async (tx) => {
+          const [current] = await tx.$queryRaw<
+            { status: string; uiProjection: Prisma.JsonValue }[]
+          >`SELECT status::text AS status, "uiProjection" FROM "WorkSession"
+          WHERE id = ${work.id} AND "workspaceId" = ${work.workspaceId}
+          AND status IN ('running', 'cancelling') FOR UPDATE`;
+          if (!current) return null;
+          const status =
+            current.status === "cancelling" ? "cancelled" : "failed";
+          if (status === "failed")
+            await updateWorkSessionStatus(tx, running, failure);
+          settleUnfinishedTools(status);
+          if (!latestTodos.length) {
+            const projected = nativeUiView(current.uiProjection).todos;
+            if (projected.length && JSON.stringify(projected) !== initialTodos)
+              latestTodos = projected;
+          }
+          await appendAssistantResult(
+            tx,
+            work.conversationId,
+            traceParts(status === "cancelled" ? undefined : replyText, status),
+            contextUsage,
+            turnTiming(),
+            runtimeMetadata(),
+          );
+          return status;
+        },
+      );
+      if (!saved) return;
+      runtimeStatus = saved;
+    } catch (traceError) {
+      logSystemEvent("work.activity.persist_failed", {
+        domain: "runtime",
+        runId: work.id,
+        error: traceError,
+      });
+      await updateWorkSessionStatus(db, running, failure);
+    }
     publishWorkActivity(work.id, {
       id: "runtime:final",
       type: "runtime",
       status: runtimeStatus,
       runtimeKind: work.runtimeKind,
     });
-    if (!tracePersisted) {
-      if (!latestTodos.length) {
-        const currentWork = await db.workSession
-          .findUnique({
-            where: { id: work.id },
-            select: { uiProjection: true },
-          })
-          .catch(() => null);
-        const projected = nativeUiView(currentWork?.uiProjection).todos;
-        if (projected.length && JSON.stringify(projected) !== initialTodos)
-          latestTodos = projected;
-      }
-      try {
-        await appendAssistantResult(
-          work.conversationId,
-          "",
-          traceParts(),
-          contextUsage,
-          turnTiming(),
-          runtimeMetadata(),
-        );
-        tracePersisted = true;
-      } catch (traceError) {
-        logSystemEvent("work.activity.persist_failed", {
-          domain: "runtime",
-          runId: work.id,
-          error: traceError,
-        });
-      }
-    }
-    if (!controller.signal.aborted) {
-      await updateWorkSessionStatus(
-        db,
-        { id: work.id, workspaceId: work.workspaceId, status: "running" },
-        { status: "failed", error: failureCode, completedAt: new Date() },
-      );
-    }
+    await recordEvent({
+      domain: "agent",
+      eventName: "work.run.failed",
+      runId: work.id,
+      outcome: runtimeStatus === "cancelled" ? "cancelled" : "error",
+      error,
+      durationMs: Date.now() - runStartedAt,
+    });
   } finally {
     unregisterWorkRun(workSessionId, controller);
     const finalized = await finalizeWorkSessionCancellation(
@@ -1063,6 +1088,7 @@ async function claimNextWork(
     const work = await db.workSession.findFirst({
       where: {
         status: "queued",
+        id: { notIn: [...state.active] },
         runtimeKind: { in: ["pi-sdk"] },
         agentRevisionId: { not: null },
         legacyRevisionUnresolved: false,

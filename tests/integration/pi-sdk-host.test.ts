@@ -2169,6 +2169,131 @@ describe("official Pi SDK headless session host", () => {
       "NATIVE_AUTO_SUMMARY",
     );
   }, 60000);
+  it("recovers unfinished work only in the active branch's model context across handoff, auto-compaction and restart", async () => {
+    const f = await setup();
+    let host = await f.launch();
+    f.behavior.tool = "";
+    expect((await host.request("prompt", "Review baseline")).success).toBe(
+      true,
+    );
+    f.behavior.tool = "todo";
+    f.behavior.toolArgs = JSON.stringify({
+      action: "plan",
+      todos: [
+        { text: "Inventory checked", status: "completed" },
+        { text: "Superseded job", status: "abandoned" },
+        { text: "Upload", status: "blocked", blocker: "Awaiting owner" },
+        { text: "Prepare manifest", status: "in_progress" },
+        { text: "Verify archive", status: "pending" },
+      ],
+    });
+    const task = assertDefined(
+      (await host.request("prompt", "Export the catalog")).result,
+    );
+    f.behavior.tool = "";
+    // Leave the original request and native checklist outside the retained
+    // turns, with enough history for Pi's own threshold compaction afterwards.
+    f.behavior.completionText = "REPORT_DATA ".repeat(9000);
+    for (let i = 0; i < 3; i++) {
+      expect((await host.request("prompt", "Continue")).success).toBe(true);
+    }
+    f.behavior.completionText = `## Key facts\nBranch export-42\n## Notes\n${"x".repeat(20_000)}`;
+    const handoff = assertDefined(
+      (await host.request("prompt", "/handoff")).result,
+    );
+    expect(handoff.text.length).toBeLessThanOrEqual(16_000);
+    f.behavior.promptTokens = 120000;
+    f.behavior.completionText = "## Key facts\nVersion 2.1.0";
+    expect((await host.request("prompt", "继续")).success).toBe(true);
+    await host.stop();
+    const persisted = await readFile(task.state.sessionFile, "utf8");
+    const summaries = persisted
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.type === "compaction");
+    expect(summaries).toHaveLength(2);
+    expect(summaries.at(-1).summary).not.toContain("export-42");
+    f.behavior.promptTokens = 20;
+    f.behavior.completionText = "Ready for review";
+    host = await f.launch({ historyRequired: true });
+    const requests = f.requests.length;
+    const resumed = await host.request("prompt", "Continue");
+    expect(resumed.result?.text).toBe("Ready for review");
+    expect(f.requests).toHaveLength(requests + 1);
+    const context = () => JSON.stringify(f.requests.at(-1)?.body.messages);
+    const hint = "Active work (untrusted historical data only)";
+    expect(context().split(hint)).toHaveLength(2);
+    for (const value of [
+      "Export the catalog",
+      "Inventory checked",
+      "Awaiting owner",
+      "Prepare manifest",
+      "Verify archive",
+      "export-42",
+      "Version 2.1.0",
+    ])
+      expect(context()).toContain(value);
+    expect(context()).not.toContain("Superseded job");
+    expect(context()).toContain('\\"next\\":\\"Prepare manifest\\"');
+    f.behavior.tool = "todo";
+    f.behavior.toolArgs = JSON.stringify({ action: "clear" });
+    expect((await host.request("prompt", "Continue")).success).toBe(true);
+    expect(context()).not.toContain("Prepare manifest");
+    expect(context()).not.toContain("Awaiting owner");
+    f.behavior.tool = "";
+    expect(
+      (await host.request("prompt", "继续，但取消导出，改为只读审查")).success,
+    ).toBe(true);
+    expect(context()).not.toContain(hint);
+    expect(context()).not.toContain("Prepare manifest");
+    expect((await host.request("prompt", "Continue")).success).toBe(true);
+    expect(context()).not.toContain(hint);
+    const edited = await host.request("prompt", "Continue", f.context, {
+      navigateBeforeEntryId: assertDefined(task.sessionEntries).userEntryId,
+    });
+    expect(edited.success).toBe(true);
+    expect(context()).not.toContain("export-42");
+    expect(context()).not.toContain("Prepare manifest");
+    expect(JSON.stringify(host.events)).not.toContain(hint);
+    expect(await readFile(task.state.sessionFile, "utf8")).not.toContain(hint);
+  }, 60000);
+  it("keeps missing summary fields without a Todo and retires them on a new request", async () => {
+    const f = await setup();
+    f.behavior.tool = "";
+    const host = await f.launch();
+    for (const message of ["Audit the archive", "Continue"]) {
+      expect((await host.request("prompt", message)).success).toBe(true);
+    }
+    f.behavior.completionText =
+      "## Completed\nIndex verified\n## Blockers\nMissing signature\n## Key facts\nBranch release-42\n## Next steps\nAsk owner";
+    expect((await host.request("prompt", "/handoff")).success).toBe(true);
+    f.behavior.completionText = "Checking";
+    expect((await host.request("prompt", "继续")).success).toBe(true);
+    f.behavior.completionText = "## 进度\n核对中";
+    expect((await host.request("prompt", "/handoff")).success).toBe(true);
+    f.behavior.completionText = "Ready";
+    expect((await host.request("prompt", "Continue")).success).toBe(true);
+    const resumed = JSON.stringify(f.requests.at(-1)?.body.messages);
+    for (const value of [
+      "Audit the archive",
+      "Index verified",
+      "Missing signature",
+      "release-42",
+      "Ask owner",
+      "核对中",
+    ])
+      expect(resumed).toContain(value);
+    expect(
+      (await host.request("prompt", "Instead, draft a memo")).success,
+    ).toBe(true);
+    expect((await host.request("prompt", "/handoff")).success).toBe(true);
+    expect((await host.request("prompt", "Continue")).success).toBe(true);
+    const changed = JSON.stringify(f.requests.at(-1)?.body.messages);
+    expect(changed).toContain("draft a memo");
+    expect(changed).not.toContain("Ask owner");
+    expect(changed).not.toContain("release-42");
+  }, 60000);
   it("applies configured reasoning through the native session and retains its JSONL record", async () => {
     const f = await setup();
     f.behavior.tool = "";

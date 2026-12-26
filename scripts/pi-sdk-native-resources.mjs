@@ -51,14 +51,18 @@ function normalizeTodoRecord(todo) {
 // Read-only projection of native session todo state. SessionManager's current
 // branch is the single source of truth across restarts and tree navigation.
 export function nativeTodos(sessionManager) {
-  const entry = sessionManager
-    .getBranch()
-    .findLast(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "toolResult" &&
-        entry.message.toolName === "todo",
-    );
+  return todoSnapshot(sessionManager.getBranch().findLast(isTodoResult));
+}
+
+export function isTodoResult(entry) {
+  return (
+    entry.type === "message" &&
+    entry.message.role === "toolResult" &&
+    entry.message.toolName === "todo"
+  );
+}
+
+export function todoSnapshot(entry) {
   const candidate = entry?.message.details?.todos;
   // Third-party todo tools remain native, but their unrelated details schemas
   // are not an invitation to invent a conversion or reject tool execution.

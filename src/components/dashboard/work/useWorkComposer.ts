@@ -122,6 +122,7 @@ export function useWorkComposer({
   setDraftSelectionKey,
   setOptimisticWorkSessionId,
   resetStream,
+  isCurrentSession,
 }: {
   slug: string;
   workspaceId: string;
@@ -158,6 +159,7 @@ export function useWorkComposer({
   setDraftSelectionKey: Dispatch<SetStateAction<string | null>>;
   setOptimisticWorkSessionId?: Dispatch<SetStateAction<string | null>>;
   resetStream: (workSessionId: string) => void;
+  isCurrentSession: () => boolean;
 }) {
   const t = useTranslations("console.work");
   const tAgents = useTranslations("console.agents");
@@ -457,6 +459,7 @@ export function useWorkComposer({
       const result = await apiRequest<{
         kind?: string;
         workSessionId?: string;
+        messageId?: string;
         contextOnly?: boolean;
         filesRewound?: boolean;
         externalEffectsRewound?: boolean;
@@ -495,23 +498,40 @@ export function useWorkComposer({
         `${t(action.kind === "branch" ? "tree.branched" : "tree.queued")}${contextOnly ? ` ${t("tree.contextOnly")}` : ""}`,
       );
       if (action.kind === "branch") {
-        if (activeResourceIdRef.current === `session:${target.id}`)
+        if (isCurrentSession())
           router.push(workHref(slug, outcome.workSessionId));
-      } else {
-        if (activeResourceIdRef.current === `session:${target.id}`) {
-          setError(null);
-          setFollowingOutput(true);
-          resetStream(target.id);
-          setLiveSelected({
-            ...target,
-            status: "queued",
-            error: null,
-            result: null,
-            artifacts: [],
-            completedAt: null,
-            waitingQuestion: null,
+      } else if (isCurrentSession()) {
+        setError(null);
+        setFollowingOutput(true);
+        resetStream(target.id);
+        const index = target.messages.findIndex(
+          (message) => message.id === action.messageId,
+        );
+        const messages = target.messages.slice(0, index < 0 ? 0 : index);
+        const original = target.messages[index];
+        if (original && outcome.messageId) {
+          messages.push({
+            ...original,
+            id: outcome.messageId,
+            parts:
+              action.kind === "edit"
+                ? [
+                    { type: "text", text: action.text },
+                    ...original.parts.filter((part) => part.type !== "text"),
+                  ]
+                : original.parts,
           });
         }
+        setLiveSelected({
+          ...target,
+          messages,
+          status: "queued",
+          error: null,
+          result: null,
+          artifacts: [],
+          completedAt: null,
+          waitingQuestion: null,
+        });
         await refreshSelected();
       }
       router.refresh();
@@ -654,6 +674,11 @@ export function useWorkComposer({
     }
     setAttachments([]);
     setReferenceSelection({ scope: "", items: [] });
+    if (!isCurrentSession()) {
+      setPendingTurn(null);
+      setBusy(null);
+      return;
+    }
     resetStream(selected.id);
     setLiveSelected({
       ...selected,

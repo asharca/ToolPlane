@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { parseConversationBudgetWarning } from "@/components/dashboard/ConversationMessage";
 import type { BudgetWarning } from "@/lib/agents/budget-warning";
 import type { AgentExecutionStage } from "@/lib/agents/execution-stages";
@@ -58,6 +64,7 @@ export function useWorkSessionStream({
   selectedWorkSessionId,
   creatingMode,
   selectedActive,
+  invalidateHistory,
   refreshSelected,
   notifyCompletion,
   observeMessageQueue,
@@ -65,6 +72,7 @@ export function useWorkSessionStream({
   selectedWorkSessionId: string | null;
   creatingMode: boolean;
   selectedActive: boolean;
+  invalidateHistory: () => void;
   refreshSelected: () => Promise<boolean>;
   notifyCompletion: (workSessionId: string, startedAt: number) => void;
   observeMessageQueue: (queue: AgentMessageQueue) => void;
@@ -78,13 +86,14 @@ export function useWorkSessionStream({
   );
   const setStreamOutput = store.set;
   const outputSubscription = useRef<(() => void) | null>(null);
-  useEffect(() => {
+  const [generation, reconnect] = useState(0);
+  useLayoutEffect(() => {
     if (creatingMode || !selectedWorkSessionId) return;
     return () => {
       outputSubscription.current?.();
-      outputSubscription.current = null;
+      setStreamOutput({ workSessionId: "", text: "", activities: [] });
     };
-  }, [creatingMode, selectedWorkSessionId]);
+  }, [creatingMode, selectedWorkSessionId, setStreamOutput]);
 
   useEffect(() => {
     if (
@@ -98,31 +107,46 @@ export function useWorkSessionStream({
 
     let disposed = false;
     let finishing = false;
+    let retryTimer: number | undefined;
     const completion = createWorkCompletionTransition();
     const source = new EventSource(
       `/api/v1/work-sessions/${encodeURIComponent(selectedWorkSessionId)}/events`,
     );
 
     const payload = <T>(event: Event): T | null => {
+      if (disposed || finishing) return null;
       try {
-        return JSON.parse((event as MessageEvent).data) as T;
+        const next = JSON.parse((event as MessageEvent).data);
+        const startedAt = store.get().startedAt;
+        if (startedAt !== undefined && next?.startedAt < startedAt) return null;
+        return next as T;
       } catch {
         return null;
       }
     };
+    const reopen = () => {
+      if (disposed) return;
+      dispose();
+      reconnect(generation + 1);
+    };
     const finish = async () => {
-      if (finishing) return;
+      if (disposed || finishing) return;
       finishing = true;
       source.close();
+      invalidateHistory();
       const refreshed = await refreshSelected();
-      if (!disposed && refreshed) {
-        setStreamOutput({
-          workSessionId: selectedWorkSessionId,
-          text: "",
-          activities: [],
-        });
+      if (disposed) return;
+      if (!refreshed) {
+        retryTimer = window.setTimeout(reopen, 2_000);
+        return;
       }
-      dispose();
+      setStreamOutput({
+        workSessionId: selectedWorkSessionId,
+        text: "",
+        activities: [],
+      });
+      // Another tab can start the next turn before the final GET resolves.
+      reopen();
     };
 
     source.addEventListener("snapshot", (event) => {
@@ -142,6 +166,10 @@ export function useWorkSessionStream({
       }>(event);
       if (!next) return;
       completion.observe("snapshot", next);
+      if (next.done) {
+        void finish();
+        return;
+      }
       observeMessageQueue(
         next.messageQueue ?? { messages: [], pendingMessageCount: 0 },
       );
@@ -167,10 +195,6 @@ export function useWorkSessionStream({
           ? { modelName: next.modelName }
           : {}),
       });
-      if (next.done) {
-        void finish();
-        return;
-      }
     });
     source.addEventListener("start", (event) => {
       const next = payload<{
@@ -181,7 +205,9 @@ export function useWorkSessionStream({
         modelName?: string;
         executionStage?: AgentExecutionStage;
       }>(event);
-      if (next) completion.observe("start", next);
+      if (!next) return;
+      invalidateHistory();
+      completion.observe("start", next);
       setStreamOutput({
         workSessionId: selectedWorkSessionId,
         text: "",
@@ -262,7 +288,10 @@ export function useWorkSessionStream({
         executionStage: next.executionStage,
       }));
       // Stage snapshots also carry consumption boundaries, not just stage labels.
-      if (next.refreshTranscript) void refreshSelected();
+      if (next.refreshTranscript) {
+        invalidateHistory();
+        void refreshSelected();
+      }
     });
     source.addEventListener("todos", (event) => {
       const next = payload<{ todos?: unknown; startedAt?: number }>(event);
@@ -402,7 +431,17 @@ export function useWorkSessionStream({
       });
     };
     source.addEventListener("data-budget-warning", receiveBudgetWarning);
-    source.addEventListener("error", () => completion.disconnect());
+    source.addEventListener("error", () => {
+      if (disposed || finishing) return;
+      completion.disconnect();
+      // EventSource doesn't expose HTTP status. The detail request distinguishes
+      // a transient interruption from revocation or deletion.
+      void refreshSelected();
+      if (source.readyState === EventSource.CLOSED) {
+        finishing = true;
+        retryTimer = window.setTimeout(reopen, 2_000);
+      }
+    });
     source.addEventListener("done", (event) => {
       if (disposed) return;
       receiveBudgetWarning(event);
@@ -411,7 +450,8 @@ export function useWorkSessionStream({
         done?: boolean;
         startedAt?: number;
       }>(event);
-      const startedAt = next ? completion.observe("done", next) : null;
+      if (!next) return;
+      const startedAt = completion.observe("done", next);
       if (startedAt !== null)
         notifyCompletion(selectedWorkSessionId, startedAt);
       void finish();
@@ -419,6 +459,7 @@ export function useWorkSessionStream({
 
     function dispose() {
       disposed = true;
+      window.clearTimeout(retryTimer);
       completion.disconnect();
       source.close();
       if (outputSubscription.current === dispose)
@@ -429,6 +470,9 @@ export function useWorkSessionStream({
     outputSubscription.current = dispose;
   }, [
     creatingMode,
+    generation,
+    invalidateHistory,
+    store,
     refreshSelected,
     selectedActive,
     selectedWorkSessionId,
@@ -439,9 +483,13 @@ export function useWorkSessionStream({
 
   /** A queued retry or edit starts a fresh live turn for this session. */
   const resetStream = useCallback(
-    (workSessionId: string) =>
-      setStreamOutput({ workSessionId, text: "", activities: [] }),
-    [setStreamOutput],
+    (workSessionId: string) => {
+      invalidateHistory();
+      outputSubscription.current?.();
+      setStreamOutput({ workSessionId, text: "", activities: [] });
+      reconnect((current) => current + 1);
+    },
+    [invalidateHistory, setStreamOutput],
   );
   return { store, resetStream };
 }

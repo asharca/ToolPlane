@@ -1,5 +1,9 @@
 "use client";
 import { useAgentUiLabels } from "../agent-ui-labels";
+import {
+  lostConversationAccess,
+  useSnapshotOrder,
+} from "@/lib/hooks/use-snapshot-order";
 import { ModelProviderNotice } from "@/components/dashboard/ModelProviderNotice";
 import {
   Alert,
@@ -387,7 +391,12 @@ export function WorkspaceWork({
     setItems((current) => {
       const known = new Set(sessions.map((item) => item.id));
       return [
-        ...current.filter((item) => item.optimistic && !known.has(item.id)),
+        ...current.filter(
+          (item) =>
+            item.optimistic &&
+            !known.has(item.id) &&
+            !deletedWorkSessionIds.current.has(item.id),
+        ),
         ...sessions.filter(
           (item) => !deletedWorkSessionIds.current.has(item.id),
         ),
@@ -439,7 +448,11 @@ export function WorkspaceWork({
     workSidebarCookieName(workspaceId),
   );
   const selected =
-    creatingMode || conversation || viewingA2A
+    creatingMode ||
+    conversation ||
+    viewingA2A ||
+    (effectiveWorkSessionId &&
+      deletedWorkSessionIds.current.has(effectiveWorkSessionId))
       ? null
       : liveSelected?.id === effectiveWorkSessionId
         ? liveSelected
@@ -448,6 +461,7 @@ export function WorkspaceWork({
             : null) ??
           items.find((item) => item.id === effectiveWorkSessionId) ??
           null);
+  if (liveSelected && liveSelected.id !== selected?.id) setLiveSelected(null);
   const initialAgentId =
     selectedConversation?.agentId ??
     initialSelected?.agentId ??
@@ -687,13 +701,26 @@ export function WorkspaceWork({
   const activeResourceIdRef = useRef(activeResourceId);
   activeResourceIdRef.current = activeResourceId;
 
+  const order = useSnapshotOrder(selected?.id ?? null);
   const refreshSelected = useCallback(async () => {
-    if (!effectiveWorkSessionId || creatingMode) return false;
-    const result = await apiRequest<WorkItem>(
-      `/api/v1/work-sessions/${effectiveWorkSessionId}`,
-      { cache: "no-store" },
-    );
-    if (!result.ok || !result.data) return false;
+    const id = order.scope;
+    if (!id || !order.active || deletedWorkSessionIds.current.has(id))
+      return false;
+    const request = order.begin();
+    const result = await apiRequest<WorkItem>(`/api/v1/work-sessions/${id}`, {
+      cache: "no-store",
+    });
+    if (!order.active || deletedWorkSessionIds.current.has(id)) return false;
+    if (lostConversationAccess(result.status)) {
+      order.invalidate();
+      deletedWorkSessionIds.current.add(id);
+      setLiveSelected(null);
+      setItems((current) => current.filter((item) => item.id !== id));
+      router.refresh();
+      return false;
+    }
+    if (!result.ok || result.data?.id !== id || !order.accept(request))
+      return false;
     const next: WorkItem = {
       ...result.data,
       artifacts: Array.isArray(result.data.artifacts)
@@ -707,7 +734,7 @@ export function WorkspaceWork({
       current.map((item) => (item.id === next.id ? next : item)),
     );
     return true;
-  }, [creatingMode, effectiveWorkSessionId]);
+  }, [order, router]);
 
   const messageQueue = useAgentMessageQueue({
     agentId: selected?.agentId,
@@ -719,7 +746,8 @@ export function WorkspaceWork({
     },
   });
   const stream = useWorkSessionStream({
-    selectedWorkSessionId: effectiveWorkSessionId,
+    selectedWorkSessionId: order.scope,
+    invalidateHistory: order.invalidate,
     creatingMode,
     selectedActive,
     refreshSelected,
@@ -780,6 +808,10 @@ export function WorkspaceWork({
     setDraftSelectionKey,
     setOptimisticWorkSessionId,
     resetStream: stream.resetStream,
+    isCurrentSession: () =>
+      order.active &&
+      Boolean(order.scope) &&
+      !deletedWorkSessionIds.current.has(order.scope ?? ""),
   });
   const sessionArtifacts = useMemo<SessionArtifactItem[]>(() => {
     if (viewingA2A) return a2aArtifacts;
@@ -1068,12 +1100,22 @@ export function WorkspaceWork({
   );
 
   useEffect(() => {
-    if (!selected?.titlePending) return;
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refreshSelected();
-    }, 2_000);
-    return () => window.clearInterval(interval);
-  }, [refreshSelected, selected?.titlePending]);
+    if (!order.scope) return;
+    // Idle sessions have no SSE. Revalidate on return and pick up turns or
+    // deletions from other tabs while both are visible.
+    const refresh = () => {
+      if (!document.hidden) void refreshSelected();
+    };
+    const interval =
+      selected?.titlePending || !selectedActive
+        ? window.setInterval(refresh, selected?.titlePending ? 2_000 : 5_000)
+        : undefined;
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [order, selectedActive, refreshSelected, selected?.titlePending]);
 
   function startNewWork(nextAgentId = agentId) {
     sidebarPreferences.revealAgent(nextAgentId);

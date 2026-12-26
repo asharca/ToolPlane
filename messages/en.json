@@ -4280,7 +4280,8 @@
       },
       "emptyReply": "The model returned no content. Regenerate the reply or switch to another model.",
       "runFailures": {
-        "CHAT_RUN_OUTCOME_UNKNOWN": "Chat execution was interrupted; remote effect outcome is unknown. Do not replay.",
+        "CHAT_RUN_OUTCOME_UNKNOWN": "A tool may have made changes. Check the external service before continuing. Do not repeat the operation.",
+        "CHAT_RUN_LEASE_EXPIRED": "Chat was interrupted. Review the saved reply and tool results before continuing.",
         "CHAT_RUN_CANCELLED": "Chat turn cancelled.",
         "CHAT_RUN_TIMED_OUT": "Chat turn timed out.",
         "CHAT_RUN_MCP_UNAVAILABLE": "An MCP connection used by this Assistant is unavailable. Check its status on the MCP page, then try again.",
@@ -4832,7 +4833,7 @@
       "dropFilesToAttach": "Drop files to attach",
       "failures": {
         "WORK_EXECUTION_FAILED": "Work execution failed. Review the transcript, then resume it.",
-        "WORK_INTERRUPTED": "Work was interrupted by a server restart. Review the transcript, then resume it.",
+        "WORK_INTERRUPTED": "Work was interrupted. Check the transcript and any external changes before resuming. Do not repeat unconfirmed operations.",
         "WORK_READ_ONLY": "Historical Work is read-only. Start a new Work session.",
         "WORK_SANDBOX_UNAVAILABLE": "Work sandbox is unavailable.",
         "WORK_IDENTITY_UNAVAILABLE": "Work execution identity is unavailable.",

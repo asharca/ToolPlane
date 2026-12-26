@@ -7,6 +7,16 @@ export type AgentTool = Tool & {
 
 export type AgentToolSet = Record<string, AgentTool>;
 
+/** A returned tool error is a known result the model can act on. */
+export function isToolErrorResult(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    (("isError" in value && value.isError === true) ||
+      ("error" in value && Boolean(value.error)))
+  );
+}
+
 export function agentTool(input: AgentTool): AgentTool {
   return input;
 }

@@ -15,7 +15,7 @@ import {
   type ProviderConfig,
 } from "./model";
 import { resolveMaxSteps, type ReasoningEffort } from "./constants";
-import type { AgentToolSet } from "./agent-tool";
+import { isToolErrorResult, type AgentToolSet } from "./agent-tool";
 import { observe, recordEvent } from "@/lib/observability/events";
 import { withLogContext } from "@/lib/observability/context";
 
@@ -382,23 +382,22 @@ async function runNativeSteps(options: NativeRunOptions): Promise<string> {
             validateToolCall(tools, toolCall) as Record<string, unknown>,
             { toolCallId: toolCall.id },
           );
+          isError = isToolErrorResult(output);
         } catch (error) {
+          // A lost execution owner or unknown effect must stop the loop before
+          // its exception can become a tool result or prompt another invocation.
+          options.signal?.throwIfAborted();
           isError = true;
           toolError = error;
           output = {
             error: error instanceof Error ? error.message : String(error),
           };
         }
-        const semanticError =
-          output &&
-          typeof output === "object" &&
-          (("isError" in output && output.isError === true) ||
-            ("error" in output && Boolean(output.error)));
         await recordEvent({
           domain: "agent",
           eventName: "tool.call",
           toolName: toolCall.name,
-          outcome: isError || semanticError ? "error" : "success",
+          outcome: isError ? "error" : "success",
           error: toolError,
           durationMs: Math.round(performance.now() - toolStart),
           attributes: { toolCallId: toolCall.id },

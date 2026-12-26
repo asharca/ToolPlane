@@ -12,7 +12,7 @@ import {
   updateChatAssistant,
 } from "@/lib/chat/assistants";
 import { createChatThread, deleteChatThread } from "@/lib/chat/threads";
-import { finishChatTurn } from "@/lib/chat/history";
+import { completeChatTurn, finishChatTurn } from "@/lib/chat/history";
 import { db } from "@/lib/db";
 import { createApiToken } from "@/lib/auth/tokens";
 import { POST, DELETE } from "@/app/api/v1/chat/threads/[threadId]/turns/route";
@@ -24,6 +24,7 @@ import {
 } from "@/app/api/v1/chat/threads/[threadId]/revision/route";
 import {
   appendChatRunEvent,
+  cancelChatRun,
   getChatRunSnapshot,
   recoverStaleChatRuns,
   startChatRun,
@@ -69,15 +70,17 @@ async function thread() {
     },
   });
 }
-async function leasedRun() {
+async function leasedRun(claimed = true) {
   const chat = await thread();
   const fence = { leaseToken: randomUUID(), generation: 1 };
   const turn = await db.chatTurn.create({
     data: {
       threadId: chat.id,
       actorUserId: userId,
-      ...fence,
-      leaseExpiresAt: new Date(Date.now() + 60_000),
+      ...(claimed && {
+        ...fence,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      }),
     },
   });
   const message = await db.chatMessage.create({
@@ -919,15 +922,22 @@ describe("assistant background execution with real persistence", () => {
     const calls = provider.state().calls;
     await db.chatTurn.update({
       where: { id: scope.turnId },
-      data: { leaseExpiresAt: new Date(Date.now() - 1) },
+      data: { leaseExpiresAt: new Date(0), stopRequestedAt: new Date() },
     });
-    await recoverStaleChatRuns(scope.threadId);
+    await Promise.all([
+      recoverStaleChatRuns(scope.threadId),
+      recoverStaleChatRuns(scope.threadId),
+    ]);
     const snapshot = assertDefined(
       await getChatRunSnapshot(scope.threadId, { workspace: scope.workspace }),
     );
     expect(snapshot.status).toBe("failed");
     expect(snapshot.phase).toBe("execution_unknown");
     expect(snapshot.confirmations[0].status).toBe("execution_unknown");
+    expect(snapshot.error).toBe(
+      chatRunFailures.text("CHAT_RUN_OUTCOME_UNKNOWN"),
+    );
+    expect(snapshot.messages[0].metadata?.failure).toBe(snapshot.error);
     expect(snapshot.messages[0].parts).toEqual([
       { type: "text", id: "partial", text: "Retain this partial answer" },
     ]);
@@ -953,8 +963,147 @@ describe("assistant background execution with real persistence", () => {
       chunks.push(next.value);
     }
     expect(chunks.some((chunk) => chunk.type === "text-delta")).toBe(false);
-    expect(chunks.some((chunk) => chunk.type === "error")).toBe(true);
+    expect(chunks.filter((chunk) => chunk.type === "error")).toEqual([
+      { type: "error", errorText: snapshot.error },
+    ]);
     expect(provider.state().calls).toBe(calls);
+  });
+
+  it("recovers a stopped owner as cancelled when no effect is uncertain", async () => {
+    const { scope } = await leasedRun();
+    await db.chatTurn.update({
+      where: { id: scope.turnId },
+      data: { leaseExpiresAt: new Date(0), stopRequestedAt: new Date() },
+    });
+    const snapshot = await getChatRunSnapshot(scope.threadId, {
+      workspace: scope.workspace,
+    });
+    expect(snapshot).toMatchObject({
+      phase: "cancelled",
+      error: null,
+      messages: [{ status: "cancelled" }],
+    });
+    expect(
+      await db.chatRunEvent.findMany({ where: { turnId: scope.turnId } }),
+    ).toMatchObject([{ payload: { type: "abort" } }]);
+  });
+
+  it("elects exactly one terminal event when cancellation races completion", async () => {
+    const { scope, fence } = await leasedRun();
+    const { threadId, turnId, assistantMessageId, workspace } = scope;
+    const parts = [{ type: "text", text: "Final answer" }];
+    const [stopped] = await Promise.all([
+      cancelChatRun(workspace, threadId, turnId),
+      completeChatTurn(threadId, turnId, assistantMessageId, parts, fence),
+    ]);
+    expect(await getChatRunSnapshot(threadId, { workspace })).toMatchObject({
+      status: stopped ? "cancelled" : "completed",
+      messages: [{ status: stopped ? "cancelled" : "success", parts }],
+    });
+    expect(await db.chatRunEvent.findMany({ where: { turnId } })).toMatchObject(
+      [{ payload: { type: stopped ? "abort" : "finish" } }],
+    );
+  });
+
+  it.each(["before", "after"] as const)(
+    "retains a single reply when the finalizer fails %s commit",
+    async (when) => {
+      const { scope } = await leasedRun(false);
+      const { threadId, turnId, assistantMessageId, workspace } = scope;
+      const partial = { type: "text", id: "part", text: "Partial answer" };
+      const final = { type: "text", text: "Saved answer" };
+      const output = await startChatRun(
+        scope,
+        () =>
+          new ReadableStream<UIMessageChunk>({
+            start(controller) {
+              controller.enqueue({
+                type: "text-delta",
+                id: partial.id,
+                delta: partial.text,
+              });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            },
+          }),
+        async (fence) => {
+          // PostgreSQL JSONB rejects U+0000, rolling back the entire final write.
+          const parts =
+            when === "before" ? [{ ...final, text: "\u0000" }] : [final];
+          await completeChatTurn(
+            threadId,
+            turnId,
+            assistantMessageId,
+            parts,
+            fence,
+          );
+          throw new Error("Lost commit acknowledgement");
+        },
+      );
+      await output.stream.cancel();
+      await until(
+        async () =>
+          (await db.chatTurn.findUniqueOrThrow({ where: { id: turnId } }))
+            .status !== "pending",
+      );
+      const committed = when === "after";
+      const replay = assertDefined(
+        await subscribeChatRun(threadId, null, {
+          workspace,
+          runId: turnId,
+          afterSequence: 1,
+        }),
+      );
+      const terminal = [];
+      const reader = replay.stream.getReader();
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        if (next.value.type !== "data-chat-cursor")
+          terminal.push(next.value.type);
+      }
+      expect(terminal).toEqual([committed ? "finish" : "error"]);
+      expect(await getChatRunSnapshot(threadId, { workspace })).toMatchObject({
+        status: committed ? "completed" : "failed",
+        error: committed ? null : chatRunFailures.text("CHAT_RUN_FAILED"),
+        messages: [
+          {
+            parts: [committed ? final : partial],
+            status: committed ? "success" : "failed",
+          },
+        ],
+      });
+    },
+  );
+
+  it("stores a model-readable MCP error as a failed tool alongside a successful reply", async () => {
+    const { scope, fence } = await leasedRun();
+    const { threadId, turnId, assistantMessageId, workspace } = scope;
+    const result = {
+      isError: true,
+      content: [{ type: "text", text: "Record not found" }],
+    };
+    const tools = wrapChatTools(
+      {
+        lookup: {
+          name: "lookup",
+          description: "Find a record",
+          parameters: jsonSchema({ type: "object", properties: {} }),
+          execute: async () => result,
+        },
+      },
+      { ...scope, fence, signal: new AbortController().signal },
+    );
+    await expect(
+      tools.lookup.execute({}, { toolCallId: "lookup" }),
+    ).resolves.toEqual(result);
+    const parts = [{ type: "text", text: "Which record did you mean?" }];
+    await completeChatTurn(threadId, turnId, assistantMessageId, parts, fence);
+    expect(await getChatRunSnapshot(threadId, { workspace })).toMatchObject({
+      status: "completed",
+      messages: [{ status: "success", parts }],
+      confirmations: [{ status: "failed", result }],
+    });
   });
 
   it("settles a proven pre-dispatch revocation without an unknown effect or deletion blockade", async () => {
@@ -1498,6 +1647,9 @@ describe("assistant background execution with real persistence", () => {
     ).toBe("effect committed");
     await expect(
       tools.mutate.execute({}, { toolCallId: "effect" }),
+    ).rejects.toThrow("must not be replayed");
+    await expect(
+      tools.mutate.execute({}, { toolCallId: "replacement-effect" }),
     ).rejects.toThrow("must not be replayed");
     await db.chatTurn.update({
       where: { id: scope.turnId },

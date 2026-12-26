@@ -1423,6 +1423,7 @@ function allowTransientStreamRetry(session) {
       ...args,
     );
     if (result?.usage) recordUsage(result.usage, selected, !actualModel);
+    result.summary = contextMaintenance.boundSummary(result.summary);
     return result;
   };
 }

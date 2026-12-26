@@ -360,6 +360,88 @@ describe("WorkspaceAssistantChat", () => {
     }
   });
 
+  it("replaces a retried branch across tabs and rejects late polls, regressing cursors and revoked history", async () => {
+    const { AssistantConversation } = await vi.importActual<
+      typeof AssistantConversationModule
+    >("@/components/dashboard/chat/AssistantConversation");
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const requests: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      if (String(input).includes("state=1")) {
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        requests.push(resolve);
+        return promise;
+      }
+      return Response.json({ revision: 1, templates: [] });
+    });
+    const answer = (id: string, text: string) => ({
+      id,
+      role: "assistant" as const,
+      parts: [{ type: "text" as const, text }],
+    });
+    const original = answer("original", "Previous branch");
+    const changed = answer("retry", "Regenerated answer");
+    const next = answer("next", "Second turn");
+    const state = (message: typeof next, cursor: number) =>
+      Response.json({
+        runId: message.id,
+        cursor,
+        status: "completed",
+        phase: "completed",
+        confirmations: [],
+        stopRequested: false,
+        messages: [message],
+        history: message.id === "original" ? [original] : [changed, message],
+      });
+    const view = render(
+      <DraftConversation
+        component={AssistantConversation}
+        {...modelProps}
+        assistantName="Test Assistant"
+        threadId="thread-1"
+        revision={1}
+        readOnly={false}
+        initialMessages={[original]}
+        onConversationChanged={vi.fn()}
+        onStartBranch={vi.fn()}
+      />,
+    );
+    try {
+      const poll = intervals.mock.calls.find(
+        ([, delay]) => delay === 2000,
+      )?.[0];
+      if (typeof poll !== "function") throw new Error("Missing Assistant poll");
+      await act(async () => {
+        poll();
+        requests[1](state(next, 8));
+      });
+      await act(async () => {
+        requests[0](state(original, 20));
+      });
+      await act(async () => {
+        poll();
+        requests[2](state(answer("next", "Partial"), 6));
+      });
+      expect(screen.queryByText("Previous branch")).not.toBeInTheDocument();
+      expect(screen.queryByText("Partial")).not.toBeInTheDocument();
+      expect(screen.getAllByText("Regenerated answer")).toHaveLength(1);
+      expect(screen.getAllByText("Second turn")).toHaveLength(1);
+      await act(async () => {
+        poll();
+        poll();
+        requests[4](new Response(null, { status: 404 }));
+      });
+      await act(async () => {
+        requests[3](state(next, 10));
+      });
+      expect(screen.queryByText("Regenerated answer")).not.toBeInTheDocument();
+      expect(screen.queryByText("Second turn")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      intervals.mockRestore();
+    }
+  });
+
   it("reconciles one canonical turn without duplicating optimistic users or streamed assistant IDs", async () => {
     const { reconcileAssistantMessages } = await vi.importActual<
       typeof AssistantConversationModule
