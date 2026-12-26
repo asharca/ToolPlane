@@ -2,6 +2,10 @@
 
 import { useAgentUiLabels } from "../agent-ui-labels";
 import { apiRequest } from "@/lib/client/api";
+import {
+  lostConversationAccess,
+  useSnapshotOrder,
+} from "@/lib/hooks/use-snapshot-order";
 import type {
   AssistantUIMessage,
   ChatMessageMetadata,
@@ -186,6 +190,9 @@ type Snapshot = {
     metadata?: ChatMessageMetadata;
   }>;
   confirmations: Confirmation[];
+};
+type HistoryResponse = (Snapshot | { runId?: never }) & {
+  history?: AssistantUIMessage[];
 };
 type Submission = {
   key: string;
@@ -772,7 +779,10 @@ export function AssistantConversation({
     runId: string;
     clientMessageId: string;
   } | null>(null);
-  const restoreGeneration = useRef(0);
+  const order = useSnapshotOrder(threadId);
+  const initialHead = initialMessages.at(-1)?.id ?? "";
+  const historyHead = useRef(initialHead);
+  const previousHead = useRef(initialHead);
   const liveStatus = useRef("ready");
   const subscription = useRef<AbortController | null>(null);
   const subscribedRunIdRef = useRef<string | null>(null);
@@ -785,7 +795,18 @@ export function AssistantConversation({
   const restoreRef = useRef<((subscribe: boolean) => Promise<void>) | null>(
     null,
   );
-  const mounted = useRef(true);
+  const [revoked, setRevoked] = useState(false);
+  const transportController = useRef<AbortController | null>(null);
+  const revoke = useCallback(() => {
+    if (!order.active || observationStoppedRef.current) return;
+    observationStoppedRef.current = true;
+    order.invalidate();
+    subscription.current?.abort();
+    transportController.current?.abort();
+    setSnapshot(null);
+    setRevoked(true);
+    onConversationChangedRef.current();
+  }, [order]);
   const receiveExecutionProgress = useCallback((value: unknown) => {
     const progress = readChatExecutionProgress(value);
     if (!progress || progress.runId !== cursor.current?.runId) return;
@@ -797,7 +818,8 @@ export function AssistantConversation({
     );
   }, []);
   const subscribeSavedProgress = useCallback(() => {
-    if (!cursor.current || !mounted.current) return;
+    if (!cursor.current || !order.active || observationStoppedRef.current)
+      return;
     subscription.current?.abort();
     const controller = new AbortController();
     subscription.current = controller;
@@ -808,6 +830,8 @@ export function AssistantConversation({
         `${api}/stream?runId=${encodeURIComponent(runId)}&afterSequence=${sequence}`,
         { signal: controller.signal, cache: "no-store" },
       );
+      if (controller.signal.aborted) return;
+      if (lostConversationAccess(response.status)) return revoke();
       if (!response.ok) throw new Error(response.statusText);
       if (!response.body) return;
       setConnected(true);
@@ -837,27 +861,35 @@ export function AssistantConversation({
         }
       } finally {
         reader.releaseLock();
-        if (subscribedRunIdRef.current === runId)
+      }
+      if (!controller.signal.aborted) await restoreRef.current?.(false);
+    })()
+      .catch((cause: Error) => {
+        if (!controller.signal.aborted) {
+          setConnected(false);
+          setError(displayErrorText(cause, processFailedText));
+        }
+      })
+      .finally(() => {
+        if (subscription.current === controller)
           subscribedRunIdRef.current = null;
-      }
-      if (!controller.signal.aborted && observeOnly && mounted.current) {
-        void restoreRef.current?.(false);
-      }
-    })().catch((cause: Error) => {
-      if (subscribedRunIdRef.current === runId)
-        subscribedRunIdRef.current = null;
-      if (!controller.signal.aborted) {
-        setConnected(false);
-        setError(displayErrorText(cause, processFailedText));
-      }
-    });
-  }, [api, observeOnly, receiveExecutionProgress, processFailedText]);
+      });
+  }, [api, order, receiveExecutionProgress, processFailedText, revoke]);
   const transport = useMemo(
     () =>
       new DefaultChatTransport<AssistantUIMessage>({
         api,
         fetch: async (input, init) => {
-          const response = await fetch(input, init);
+          const controller = new AbortController();
+          transportController.current = controller;
+          const response = await fetch(input, {
+            ...init,
+            signal: init?.signal
+              ? AbortSignal.any([init.signal, controller.signal])
+              : controller.signal,
+          });
+          controller.signal.throwIfAborted();
+          if (lostConversationAccess(response.status)) revoke();
           if (response.status === 503) {
             const failure = await response
               .clone()
@@ -882,11 +914,13 @@ export function AssistantConversation({
               throw new DisplayError(failure.error);
           }
           const runId = response.headers.get("X-Chat-Run-Id");
-          if (runId)
+          if (runId) {
+            order.invalidate();
             cursor.current = {
               runId,
               sequence: Number(response.headers.get("X-Chat-Cursor") ?? 0),
             };
+          }
           if (runId && pending.current)
             turnIdentity.current = {
               runId,
@@ -916,7 +950,7 @@ export function AssistantConversation({
           return { body: admittedBody.current.body };
         },
       }),
-    [api],
+    [api, order, revoke],
   );
   const chat = useChat<AssistantUIMessage>({
     throttle: 50,
@@ -928,14 +962,17 @@ export function AssistantConversation({
       if (part.type === "data-chat-cursor") {
         const data = part.data as { runId: string; sequence: number };
         if (
-          !cursor.current ||
-          cursor.current.runId !== data.runId ||
+          cursor.current?.runId === data.runId &&
           data.sequence > cursor.current.sequence
         )
           cursor.current = data;
       }
     },
     onFinish: ({ isError, isDisconnect }) => {
+      if (!order.active || observationStoppedRef.current) return;
+      order.invalidate();
+      // A pending snapshot may contain only a prefix of the final SDK output.
+      setSnapshot(null);
       if (!isError && !isDisconnect) {
         pending.current = null;
         setHasPendingSubmission(false);
@@ -954,8 +991,6 @@ export function AssistantConversation({
     },
   });
   liveStatus.current = chat.status;
-  const activeHistory = useRef(chat.messages);
-  activeHistory.current = chat.messages;
   const {
     setMessages,
     regenerate: regenerateChat,
@@ -963,52 +998,55 @@ export function AssistantConversation({
   } = chat;
   const restore = useCallback(
     async (subscribe: boolean) => {
-      if (observationStoppedRef.current) return;
-      const generation = restoreGeneration.current;
-      const response = await apiRequest<Snapshot | null>(
-        `${api}/stream?state=1`,
-        {
-          cache: "no-store",
-        },
+      if (!order.active || observationStoppedRef.current) return;
+      const request = order.begin();
+      const head = historyHead.current;
+      const response = await apiRequest<HistoryResponse>(
+        `${api}/stream?state=1&head=${encodeURIComponent(head)}`,
+        { cache: "no-store" },
       );
-      if (generation !== restoreGeneration.current) return;
-      if (observeOnly && response.status === 404) {
-        observationStoppedRef.current = true;
-        subscription.current?.abort();
-        setConnected(false);
-        setRestored(true);
-        onConversationChangedRef.current();
-        return;
-      }
+      if (lostConversationAccess(response.status)) return revoke();
+      if (!order.accept(request)) return;
       if (!response.ok)
         throw new DisplayError(response.message ?? processFailedText);
-      const candidate = response.status === 204 ? null : response.data;
-      // A poll started during admission may still return the preceding turn.
-      // Never let that terminal snapshot replace the newly admitted Run cursor.
+      const data = response.status === 204 ? null : response.data;
+      const state = data?.runId ? data : null;
+      const streaming =
+        liveStatus.current === "submitted" ||
+        liveStatus.current === "streaming";
+      // Polls can overlap admission and stream teardown. Neither another Run
+      // nor a shorter cursor owns the SDK's current response.
       if (
-        candidate &&
-        candidate.status !== "pending" &&
-        pending.current &&
-        (turnIdentity.current?.clientMessageId !== pending.current.messageId ||
-          candidate.runId !== turnIdentity.current?.runId)
-      ) {
-        setRestored(true);
+        (pending.current &&
+          !turnIdentity.current &&
+          (streaming || !data?.history)) ||
+        (streaming && state?.runId !== turnIdentity.current?.runId) ||
+        (state &&
+          cursor.current?.runId === state.runId &&
+          state.cursor < cursor.current.sequence)
+      )
         return;
-      }
-      const state =
-        candidate &&
-        (observeOnly ||
-          candidate.status === "pending" ||
-          pending.current ||
-          !activeHistory.current.length ||
-          candidate.messages.some(
-            (saved) =>
-              saved.role === "assistant" &&
-              activeHistory.current.some((message) => message.id === saved.id),
-          ))
-          ? candidate
-          : null;
       const previousObserved = lastObservedRunRef.current;
+      if (
+        state?.runId !== subscribedRunIdRef.current ||
+        state?.status !== "pending"
+      ) {
+        subscription.current?.abort();
+        subscribedRunIdRef.current = null;
+      }
+      if (!streaming && data?.history) {
+        historyHead.current = data.history.at(-1)?.id ?? "";
+        setEditingMessage(null);
+        if (
+          !turnIdentity.current ||
+          state?.runId !== turnIdentity.current.runId
+        ) {
+          turnIdentity.current = null;
+          pending.current = null;
+          setHasPendingSubmission(false);
+          onConversationChangedRef.current();
+        }
+      }
       setSnapshot(state);
       setConnected(true);
       if (state) {
@@ -1022,13 +1060,10 @@ export function AssistantConversation({
         receiveExecutionProgress(state.execution);
         // Do not inject snapshots into the SDK's actively mutating stream array.
         // Rendering reconciles that stream with durable, turn-bound identities.
-        if (
-          liveStatus.current !== "submitted" &&
-          liveStatus.current !== "streaming"
-        )
+        if (!streaming)
           setMessages((messages) =>
             reconcileAssistantMessages(
-              messages,
+              data?.history ?? messages,
               state.messages,
               turnIdentity.current?.runId === state.runId
                 ? turnIdentity.current.clientMessageId
@@ -1056,12 +1091,18 @@ export function AssistantConversation({
             status: state.status,
           };
         }
+      } else if (data?.history && !streaming) {
+        cursor.current = null;
+        setExecutionProgress(null);
+        setMessages(data.history);
       }
       setRestored(true);
     },
     [
       api,
       observeOnly,
+      order,
+      revoke,
       subscribeSavedProgress,
       setMessages,
       receiveExecutionProgress,
@@ -1069,33 +1110,18 @@ export function AssistantConversation({
     ],
   );
   restoreRef.current = restore;
+  // Router refreshes can arrive out of order. A changed leaf is a reason to
+  // revalidate, never a reason to remount over a locally streaming turn.
   useEffect(() => {
-    if (!observeOnly) return;
-    setMessages((current) => {
-      const currentById = new Map(
-        current.map((message) => [message.id, message]),
-      );
-      if (initialMessages.every((message) => currentById.has(message.id)))
-        return current;
-      const merged: AssistantUIMessage[] = [];
-      const seen = new Set<string>();
-      for (const message of initialMessages) {
-        const existing = currentById.get(message.id);
-        merged.push(
-          existing && existing.parts.length >= message.parts.length
-            ? existing
-            : message,
-        );
-        seen.add(message.id);
-      }
-      for (const message of current) {
-        if (!seen.has(message.id)) merged.push(message);
-      }
-      return merged;
+    if (initialHead === previousHead.current) return;
+    previousHead.current = initialHead;
+    if (initialHead === historyHead.current) return;
+    order.invalidate();
+    void restore(false).catch((cause: Error) => {
+      if (order.active) setError(displayErrorText(cause, processFailedText));
     });
-  }, [initialMessages, observeOnly, setMessages]);
+  }, [initialHead, order, restore, processFailedText]);
   useEffect(() => {
-    mounted.current = true;
     let active = true;
     const refresh = async () => {
       try {
@@ -1113,13 +1139,16 @@ export function AssistantConversation({
         setRestored(true);
       }
     });
-    const timer = setInterval(() => {
+    const onVisible = () => {
       if (!document.hidden) void refresh();
-    }, 2000);
+    };
+    const timer = setInterval(onVisible, 2000);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
-      mounted.current = false;
       subscription.current?.abort();
+      transportController.current?.abort();
+      document.removeEventListener("visibilitychange", onVisible);
       clearInterval(timer);
     };
   }, [restore, processFailedText]);
@@ -1156,10 +1185,14 @@ export function AssistantConversation({
     currentExecution?.stage ??
     (chat.status === "submitted" ? "queued" : "preparing");
   const executionLabel = workT(CHAT_EXECUTION_LABELS[executionStage]);
+  const messagesBeforeSubmit = useRef(chat.messages);
+  messagesBeforeSubmit.current = chat.messages;
   const executePendingTurn = useCallback(
     async (retry: boolean) => {
       const request = pending.current;
       if (!request) return;
+      const before = messagesBeforeSubmit.current;
+      order.invalidate();
       // Opening a disclosure pauses following; a new turn returns to the live edge.
       setFollowingOutput(true);
       try {
@@ -1167,23 +1200,31 @@ export function AssistantConversation({
         if (request.regenerateId) {
           await regenerateChat({ messageId: request.regenerateId });
         } else {
-          if (retry) {
+          if (retry && !request.editMessageId) {
             setMessages((messages) =>
               messages.filter((message) => message.id !== request.messageId),
             );
           }
           await sendChatMessage({
             id: request.messageId,
+            messageId: request.editMessageId,
             role: "user",
             parts: [{ type: "text", text: request.text }, ...request.files],
           });
         }
+        // The SDK truncates on edit/regeneration before admission. A refused
+        // request must leave the original branch available for another attempt.
+        if (
+          (request.editMessageId || request.regenerateId) &&
+          !turnIdentity.current
+        )
+          setMessages(before);
         await restore(false);
       } catch (cause) {
         setError(displayErrorText(cause, workT("processFailed")));
       }
     },
-    [regenerateChat, restore, sendChatMessage, setMessages, workT],
+    [order, regenerateChat, restore, sendChatMessage, setMessages, workT],
   );
   const startNewTurn = useCallback(
     async ({
@@ -1204,7 +1245,6 @@ export function AssistantConversation({
       webSearchEnabled: boolean;
     }) => {
       if (!turnText.trim() && !turnFiles.length) return;
-      restoreGeneration.current += 1;
       subscription.current?.abort();
       cursor.current = null;
       turnIdentity.current = null;
@@ -1353,7 +1393,6 @@ export function AssistantConversation({
         snapshotPhase === "execution_unknown"
       )
         return;
-      restoreGeneration.current += 1;
       subscription.current?.abort();
       cursor.current = null;
       turnIdentity.current = null;
@@ -1429,6 +1468,7 @@ export function AssistantConversation({
         method: "DELETE",
         json: { turnId },
       });
+      if (lostConversationAccess(response.status)) return revoke();
       if (!response.ok)
         throw new DisplayError(response.message ?? t("stopNotAccepted"));
       const result = response.data;
@@ -1500,8 +1540,10 @@ export function AssistantConversation({
         input: receipt.input,
         ...(receipt.result != null ? { output: receipt.result } : {}),
         ...(errorText ? { errorText } : {}),
-        // Confirmed executions settle outside the model's view.
-        ...(status === "failed" ? { platformFailure: true } : {}),
+        // A returned MCP error is available to the model for correction.
+        ...(status === "failed" && receipt.result == null
+          ? { platformFailure: true }
+          : {}),
       };
       overrides.set(toolCallId, override);
       steps.push({
@@ -1708,6 +1750,7 @@ export function AssistantConversation({
     () => new Map(branchNavigation.map((item) => [item.messageId, item])),
     [branchNavigation],
   );
+  if (revoked) return null;
   return (
     <div
       {...(observeOnly ? {} : dropProps)}

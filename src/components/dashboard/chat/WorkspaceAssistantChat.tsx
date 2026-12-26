@@ -1952,7 +1952,7 @@ export function WorkspaceAssistantChat({
 
               {activeAssistant && activeThread ? (
                 <AssistantConversation
-                  key={`${activeThread.id}:${activeThread.id === selectedThreadId ? (branch?.activeMessageId ?? "root") : "root"}`}
+                  key={activeThread.id}
                   threadId={activeThread.id}
                   draftText={composerDrafts[activeThread.id] ?? ""}
                   onDraftTextChange={(text) =>

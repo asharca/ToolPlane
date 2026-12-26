@@ -226,7 +226,7 @@ export async function recoverStaleChatRuns(threadId?: string) {
   });
   for (const candidate of stale) {
     const recovered = await db.$transaction(async (tx) => {
-      const claim = await tx.chatTurn.updateMany({
+      const [turn] = await tx.chatTurn.updateManyAndReturn({
         where: {
           id: candidate.id,
           status: "pending",
@@ -244,16 +244,15 @@ export async function recoverStaleChatRuns(threadId?: string) {
           generation: { increment: 1 },
           leaseToken: null,
           leaseExpiresAt: null,
-          status: "failed",
-          error: "Execution interrupted: owner lease expired.",
-          errorAt: new Date(),
-          completedAt: new Date(),
+        },
+        select: {
+          id: true,
+          generation: true,
+          lastEventSequence: true,
+          stopRequestedAt: true,
         },
       });
-      if (!claim.count) return false;
-      const turn = await tx.chatTurn.findUniqueOrThrow({
-        where: { id: candidate.id },
-      });
+      if (!turn) return null;
       await tx.chatToolConfirmation.updateMany({
         where: { turnId: turn.id, status: "executing" },
         data: {
@@ -261,19 +260,43 @@ export async function recoverStaleChatRuns(threadId?: string) {
           error: "Execution owner lost; reconcile externally, do not replay.",
         },
       });
+      const unknown = await tx.chatToolConfirmation.findFirst({
+        where: { turnId: turn.id, status: "execution_unknown" },
+        select: { id: true },
+      });
+      const code = unknown
+        ? "CHAT_RUN_OUTCOME_UNKNOWN"
+        : turn.stopRequestedAt
+          ? "CHAT_RUN_CANCELLED"
+          : "CHAT_RUN_LEASE_EXPIRED";
+      const cancelled = code === "CHAT_RUN_CANCELLED";
+      const status = cancelled ? "cancelled" : "failed";
+      const error = chatRunFailures.text(code);
+      const completedAt = new Date();
+      await tx.chatTurn.update({
+        where: { id: turn.id },
+        data: {
+          status,
+          error: cancelled ? null : error,
+          errorAt: cancelled ? null : completedAt,
+          completedAt,
+        },
+      });
       await tx.chatMessage.updateMany({
         where: { turnId: turn.id, role: "assistant" },
-        data: { status: "failed" },
+        data: { status },
       });
       await tx.chatRunEvent.create({
         data: {
           turnId: turn.id,
           generation: turn.generation,
           sequence: turn.lastEventSequence + 1,
-          payload: { type: "error", errorText: turn.error },
+          payload: cancelled
+            ? { type: "abort" }
+            : { type: "error", errorText: error },
         },
       });
-      return true;
+      return code;
     });
     if (recovered) {
       const active = runs.get(candidate.threadId);
@@ -284,11 +307,11 @@ export async function recoverStaleChatRuns(threadId?: string) {
         runId: candidate.id,
         conversationId: candidate.threadId,
         workspaceId: candidate.thread.workspaceId,
-        outcome: "error",
+        outcome: recovered === "CHAT_RUN_CANCELLED" ? "cancelled" : "error",
         durationMs:
           Date.now() - (candidate.startedAt ?? candidate.createdAt).getTime(),
-        error: new Error("Chat execution lease expired."),
-        errorCode: "CHAT_RUN_LEASE_EXPIRED",
+        error: new Error(chatRunFailures.text(recovered)),
+        errorCode: recovered,
       });
     }
   }
@@ -424,9 +447,7 @@ export async function startChatRun(
             },
           })
         )
-          throw new Error(
-            "Chat execution interrupted; remote effect outcome unknown. Do not replay.",
-          );
+          throw new Error(chatRunFailures.text("CHAT_RUN_OUTCOME_UNKNOWN"));
         if (finalize) settlement = await finalize(fence);
         else {
           const message = await db.chatMessage.findUniqueOrThrow({
@@ -785,8 +806,8 @@ export async function getChatRunSnapshot(
   )
     ? "execution_unknown"
     : turn.status !== "pending"
-      ? turn.error?.includes("interrupted") ||
-        turn.error?.includes("owner lease expired")
+      ? turn.error === chatRunFailures.text("CHAT_RUN_LEASE_EXPIRED") ||
+        turn.error === "Execution interrupted: owner lease expired."
         ? "interrupted"
         : turn.status
       : turn.stopRequestedAt

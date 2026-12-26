@@ -889,6 +889,50 @@ describe.sequential("Work and local A2A owner revisions", () => {
     expect(JSON.stringify(parts)).not.toContain("Replaced attempt");
   });
 
+  it("keeps only the streamed history when a persisted stop precedes final delivery", async () => {
+    const { agent } = await fixture();
+    const work = await createWorkSession({
+      workspaceId,
+      agentId: agent.id,
+      a2aActorId: userId,
+      task: "stop before delivery",
+    });
+    if (!work) throw new Error("Work fixture unavailable");
+    vi.mocked(runAgentEntry).mockImplementationOnce(async () => {
+      await workRuntimeObserver(work.id)?.onTextDelta?.("Already displayed");
+      // The stop has committed, but its daemon abort signal is still in flight.
+      await cancelWorkSession(workspaceId, work.id);
+      return {
+        path: "/work",
+        task: Task.fromJSON({
+          id: randomUUID(),
+          status: { state: "TASK_STATE_COMPLETED" },
+          artifacts: [{ parts: [{ text: "Late final reply" }] }],
+        }),
+      };
+    });
+    workCoordinator.kickWorkCoordinator();
+    await vi.waitFor(async () =>
+      expect(
+        await db.workSession.findUniqueOrThrow({ where: { id: work.id } }),
+      ).toMatchObject({
+        status: "idle",
+        error: null,
+      }),
+    );
+    const replies = await db.message.findMany({
+      where: { conversationId: work.conversationId, role: "assistant" },
+    });
+    expect(replies).toHaveLength(1);
+    expect(replies[0].parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Already displayed" }),
+    );
+    expect(replies[0].parts).toContainEqual(
+      expect.objectContaining({ type: "work-runtime", status: "cancelled" }),
+    );
+    expect(JSON.stringify(replies)).not.toContain("Late final reply");
+  });
+
   it("does not expose or mutate another workspace or Agent through the conversation tree API", async () => {
     const { agent } = await fixture();
     const other = await fixture();

@@ -3,7 +3,9 @@ import { defineFailures, type FailureCodeOf } from "@/lib/errors/registry";
 /** Assistant turn failures that reach users; the persisted turn error is the safe text. */
 export const chatRunFailures = defineFailures({
   CHAT_RUN_OUTCOME_UNKNOWN:
-    "Chat execution interrupted; remote effect outcome unknown. Do not replay.",
+    "A tool may have made changes. Check the external service before continuing. Do not repeat the operation.",
+  CHAT_RUN_LEASE_EXPIRED:
+    "Chat was interrupted. Review the saved reply and tool results before continuing.",
   CHAT_RUN_CANCELLED: "Chat turn cancelled.",
   CHAT_RUN_TIMED_OUT: "Chat turn timed out.",
   CHAT_RUN_MCP_UNAVAILABLE:

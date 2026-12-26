@@ -542,6 +542,73 @@ describe("Work attachment transaction failures", () => {
     },
   );
 
+  it("hands a completed stream to the next tab's turn and prevents stale REST or SSE from restoring deleted output", async () => {
+    class WorkEvents extends EventTarget {
+      static latest: WorkEvents;
+      constructor() {
+        super();
+        WorkEvents.latest = this;
+      }
+      close() {}
+      emit(type: string, data: unknown) {
+        this.dispatchEvent(
+          new MessageEvent(type, { data: JSON.stringify(data) }),
+        );
+      }
+    }
+    vi.stubGlobal("EventSource", WorkEvents);
+    const requests: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/v1/work-sessions/work") {
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        requests.push(resolve);
+        return promise;
+      }
+      return Response.json({});
+    });
+    showSession({ status: "running" });
+    const first = WorkEvents.latest;
+    act(() => {
+      first.emit("start", { active: true, startedAt: 100 });
+      first.emit("done", { done: true, active: false, startedAt: 100 });
+    });
+    const history = [
+      {
+        id: "answer",
+        role: "assistant",
+        parts: [{ type: "text", text: "Persisted first turn" }],
+      },
+    ];
+    await act(async () => {
+      requests[1](
+        Response.json({ ...session, status: "running", messages: history }),
+      );
+    });
+    const second = WorkEvents.latest;
+    act(() => {
+      second.emit("snapshot", { text: "Second", active: true, startedAt: 200 });
+      second.emit("delta", { delta: " turn" });
+      first.emit("delta", { delta: "Late frame" });
+    });
+    await act(async () => {
+      requests[0](Response.json(session));
+    });
+    expect(screen.getAllByText("Persisted first turn")).toHaveLength(1);
+    expect(screen.getAllByText("Second turn")).toHaveLength(1);
+    act(() => second.emit("error", {}));
+    await act(async () => {
+      requests[2](new Response(null, { status: 403 }));
+    });
+    act(() =>
+      second.emit("snapshot", {
+        text: "Second turn",
+        active: true,
+        startedAt: 200,
+      }),
+    );
+    expect(screen.queryByText("Second turn")).not.toBeInTheDocument();
+    expect(screen.queryByText("Persisted first turn")).not.toBeInTheDocument();
+  });
   it("recovers a running turn snapshot, ignores malformed events, and replaces streamed text with persisted completion", async () => {
     class WorkEvents {
       static latest: WorkEvents;

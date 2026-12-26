@@ -2,7 +2,7 @@ import "server-only";
 import { workspaceScopeWhere } from "@/lib/workspace/scope";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import type { AgentToolSet } from "@/lib/agents/agent-tool";
+import { isToolErrorResult, type AgentToolSet } from "@/lib/agents/agent-tool";
 import { defineFailures } from "@/lib/errors/registry";
 import { logSystemEvent } from "@/lib/observability/system";
 import { McpToolNotDispatchedError } from "@/lib/remote-mcp/pinned-connection";
@@ -57,10 +57,12 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
             });
             if (!authorized)
               throw new Error("Tool execution authority was revoked.");
-            const existing = await tx.chatToolConfirmation.findUnique({
+            const existing = await tx.chatToolConfirmation.findFirst({
               where: {
-                turnId_toolCallId: { turnId: scope.turnId, toolCallId },
+                turnId: scope.turnId,
+                OR: [{ toolCallId }, { status: "execution_unknown" }],
               },
+              select: { id: true },
             });
             if (existing)
               throw new Error(
@@ -114,12 +116,13 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
             // Await settlement even after abort: an HTTP cancellation is not evidence
             // that a remote mutation was rolled back.
             const result = await tool.execute(args, ...rest);
+            const phase = isToolErrorResult(result) ? "failed" : "succeeded";
             await db.$transaction(async (tx) => {
               const turn = await lockChatRun(tx, scope.turnId, scope.fence);
               await tx.chatToolConfirmation.update({
                 where: { id: confirmation.id },
                 data: {
-                  status: "succeeded",
+                  status: phase,
                   result: result == null ? Prisma.JsonNull : json(result),
                   executionCompletedAt: new Date(),
                 },
@@ -134,7 +137,7 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
                     data: {
                       toolCallId,
                       toolName: name,
-                      phase: "succeeded",
+                      phase,
                       result: json(result),
                     },
                   },
@@ -146,6 +149,8 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
             // Only the transport can prove it never reached tools/call. Everything
             // else may have committed an external mutation, including cancellation.
             const notDispatched = error instanceof McpToolNotDispatchedError;
+            // Stop the model even if the following write also loses its lease.
+            if (!notDispatched) scope.onUnknownOutcome?.(error);
             const phase = notDispatched ? "failed" : "execution_unknown";
             const code = notDispatched
               ? "CHAT_TOOL_NOT_DISPATCHED"
@@ -157,7 +162,7 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
             });
             await db.$transaction(async (tx) => {
               const turn = await lockChatRun(tx, scope.turnId, scope.fence);
-              await tx.chatToolConfirmation.updateMany({
+              const updated = await tx.chatToolConfirmation.updateMany({
                 where: { id: confirmation.id, status: "executing" },
                 data: {
                   status: phase,
@@ -167,6 +172,8 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
                   error: confirmationFailures.text(code),
                 },
               });
+              // A lost commit acknowledgement may hide an already saved result.
+              if (!updated.count) return;
               await tx.chatRunEvent.create({
                 data: {
                   turnId: scope.turnId,
@@ -183,7 +190,6 @@ export function wrapChatTools(tools: AgentToolSet, scope: Scope): AgentToolSet {
                 },
               });
             });
-            if (!notDispatched) scope.onUnknownOutcome?.(error);
             throw error;
           }
         },

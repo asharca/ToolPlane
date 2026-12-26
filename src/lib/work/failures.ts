@@ -8,7 +8,7 @@ export const workFailures = defineFailures({
   WORK_EXECUTION_FAILED:
     "Work execution failed. Review the transcript, then resume it.",
   WORK_INTERRUPTED:
-    "Work was interrupted by a server restart. Review the transcript, then resume it.",
+    "Work was interrupted. Check the transcript and any external changes before resuming. Do not repeat unconfirmed operations.",
   WORK_READ_ONLY: "Historical Work is read-only. Start a new Work session.",
   WORK_SANDBOX_UNAVAILABLE: "Work sandbox is unavailable.",
   WORK_IDENTITY_UNAVAILABLE: "Work execution identity is unavailable.",

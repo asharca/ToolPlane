@@ -424,7 +424,7 @@ export async function runChatTurn(
       threadId,
       turn.id,
       "failed",
-      error instanceof Error ? error.message : "Chat start failed",
+      chatRunFailures.text(chatExecutionFailureCode(error)),
       turn.assistantMessageId,
     );
     throw error;
