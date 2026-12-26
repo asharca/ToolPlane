@@ -22,6 +22,12 @@ import {
 } from "@/lib/agents/channel-sender-access";
 import { GET, POST } from "@/app/api/v1/workspaces/[slug]/agent-channels/route";
 import { sendChannelNotice } from "@/lib/agents/channel-runtime";
+import {
+  bindAlerts,
+  deliverInboxAlerts,
+  issueAlertCode,
+} from "@/lib/work/inbox-channel";
+import { testWorkspaceScope } from "../helpers/workspace-scope";
 
 import { publishFixtureAgentRevision } from "./agent-revision-fixture";
 import type * as SandboxRuntimeModule from "@/lib/agents/sandbox-runtime";
@@ -162,6 +168,57 @@ function getAccess(id: string) {
 }
 
 describe("channel sender access with durable Postgres policies", () => {
+  it("pairs a private recipient once, skips historical inbox items, and stops on sender revocation", async () => {
+    const channel = await connection({
+      status: "running",
+      allowedUserIds: ["recipient"],
+      unauthorizedDm: "ignore",
+    });
+    const owner = await testWorkspaceScope(workspace.id, ownerId, "read");
+    const createWaiting = async () =>
+      db.workSession.create({
+        data: {
+          workspaceId: workspace.id,
+          agentId,
+          a2aActorId: ownerId,
+          status: "waiting_user",
+          runtimeKind: "pi-sdk",
+          title: "sensitive-title",
+          waitingQuestion: "private-question",
+          conversationId: (await db.conversation.create({ data: { agentId } }))
+            .id,
+        },
+      });
+    await createWaiting();
+    const message = await issueAlertCode(channel.id, "recipient", "dm");
+    const code = message.match(/[0-9a-f]{24}/)?.[0] ?? "";
+    expect(
+      await bindAlerts(
+        await testWorkspaceScope(foreign.id, ownerId, "read"),
+        code,
+      ),
+    ).toBe(false);
+    expect(await bindAlerts(owner, code)).toBe(true);
+    expect(await bindAlerts(owner, code)).toBe(false);
+    await deliverInboxAlerts();
+    expect(sendChannelNotice).not.toHaveBeenCalled();
+    await createWaiting();
+    await Promise.all([deliverInboxAlerts(), deliverInboxAlerts()]);
+    await deliverInboxAlerts();
+    expect(sendChannelNotice).toHaveBeenCalledTimes(1);
+    expect(sendChannelNotice).toHaveBeenCalledWith(
+      channel.id,
+      "dm",
+      expect.not.stringMatching(/sensitive-title|private-question/),
+    );
+    await db.agentChannelConnection.update({
+      where: { id: channel.id },
+      data: { allowedUserIds: [] },
+    });
+    await createWaiting();
+    await deliverInboxAlerts();
+    expect(sendChannelNotice).toHaveBeenCalledTimes(1);
+  });
   it("denies empty allowlists and logs a safe, throttled rejection", async () => {
     const row = await connection({ unauthorizedDm: "ignore" });
     expect(await admit(row)).toEqual({

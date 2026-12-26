@@ -31,6 +31,7 @@ type TransitionFields = Pick<
   | "completedAt"
   | "result"
   | "startedAt"
+  | "turnStartedAt"
   | "uiLease"
   | "uiProjection"
   | "waitingQuestion"

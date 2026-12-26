@@ -1,6 +1,10 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
+import {
+  resolveWorkspaceScope,
+  workspaceAccessWhere,
+} from "@/lib/workspace/scope";
 import { recordEvent } from "@/lib/observability/events";
 import { sanitizeLog } from "@/lib/observability/redaction";
 
@@ -243,6 +247,19 @@ export async function decideMcpGatewayApproval(input: {
       },
     });
     if (!existing) return { ok: false, reason: "not_found" } as const;
+    const scope = await resolveWorkspaceScope(
+      { id: input.workspaceId },
+      input.actorId,
+      "read",
+      tx,
+    );
+    if (!scope) return { ok: false, reason: "not_found" } as const;
+    const capability =
+      existing.actorId === input.actorId
+        ? "read"
+        : scope.permissions.includes("agents")
+          ? "agents"
+          : "resources";
     const now = new Date();
     if (existing.expiresAt <= now && existing.status === "pending") {
       await tx.mcpGatewayApproval.updateMany({
@@ -258,6 +275,11 @@ export async function decideMcpGatewayApproval(input: {
     const updated = await tx.mcpGatewayApproval.updateMany({
       where: {
         id: existing.id,
+        workspaceId: input.workspaceId,
+        deployment: {
+          workspaceId: input.workspaceId,
+          workspace: workspaceAccessWhere(input.actorId, capability),
+        },
         status: "pending",
         consumedAt: null,
         expiresAt: { gt: now },

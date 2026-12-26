@@ -487,22 +487,24 @@ describe("MCP gateway scoped tokens & governance integration", () => {
     );
     expect(otherApproveAttempt.status).toBe(404);
 
-    // Owner approves via workspace approvals endpoint
-    const ownerApprove = await decideApprovalPost(
-      new Request(
-        `http://localhost/api/v1/workspaces/${workspaceSlug}/approvals/${approvalId}/decide`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${personalToken}`,
+    // The same owner submits from two devices. Only one decision commits.
+    const ownerApprove = () =>
+      decideApprovalPost(
+        new Request(
+          `http://localhost/api/v1/workspaces/${workspaceSlug}/approvals/${approvalId}/decide`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${personalToken}`,
+            },
+            body: JSON.stringify({ decision: "approve", kind: "gateway" }),
           },
-          body: JSON.stringify({ decision: "approve", kind: "gateway" }),
-        },
-      ),
-      { params: Promise.resolve({ slug: workspaceSlug, approvalId }) },
-    );
-    expect(ownerApprove.status).toBe(200);
+        ),
+        { params: Promise.resolve({ slug: workspaceSlug, approvalId }) },
+      );
+    const decisions = await Promise.all([ownerApprove(), ownerApprove()]);
+    expect(decisions.map((r) => r.status).sort()).toEqual([200, 409]);
 
     // Argument mismatch with approved id is rejected (and does not consume approval!)
     const mismatchRes = await rpcPost(

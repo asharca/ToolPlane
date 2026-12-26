@@ -27,6 +27,7 @@ import {
   updateExternalApp,
 } from "@/lib/external-apps/service";
 import { testWorkspaceScope } from "../helpers/workspace-scope";
+import { workInboxItems } from "@/lib/work/inbox";
 import { publishFixtureAgentRevision } from "./agent-revision-fixture";
 import { verifyWebhookSignature } from "../../examples/external-app-starter/src/server";
 
@@ -496,6 +497,17 @@ describe("External Apps Usage Report & Approval Webhook", () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
     expect(unconfigured).toEqual({ configured: false, dispatched: false });
+
+    const consoleScope = await testWorkspaceScope(
+      workspaceId,
+      ownerId,
+      "agents",
+    );
+    expect(
+      (await workInboxItems(consoleScope)).some(
+        (item) => item.approval?.id === approvalId,
+      ),
+    ).toBe(false);
 
     // Cross-app ExternalAppKey is rejected with 404
     const crossAppRes = await decideExternalApproval(

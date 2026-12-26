@@ -1,4 +1,6 @@
 import { testWorkspaceScope } from "../helpers/workspace-scope";
+import { workInboxItems, updateInboxReceipt } from "@/lib/work/inbox";
+import { POST as decideFromInbox } from "@/app/api/v1/workspaces/[slug]/approvals/[approvalId]/decide/route";
 // @vitest-environment node
 import { assertDefined } from "../assert-defined";
 import {
@@ -3370,6 +3372,104 @@ describe("unified native ingress mappings", () => {
     ).toMatchObject({ status: "pending" });
   }, 30000);
 
+  it("synchronizes the inbox without extending approvals or allowing another member to decide", async () => {
+    await approvalPolicy({ mode: "all" });
+    const input = await entry("chat");
+    const running = assertDefined(
+      await claimTask((await submitAgentEntry(input, vi.fn())).row.id),
+    );
+    await runtimeToolApproval(await runtimeToken(running), {
+      action: "request",
+      toolCallId: "inbox",
+      toolName: "bash",
+      arguments: { command: "echo test" },
+    });
+    const owner = await testWorkspaceScope(ws, user, "read");
+    const member = await testWorkspaceScope(ws, otherUser, "read");
+    const pending = (await workInboxItems(owner)).filter(
+      (item) => item.kind === "agent" && item.conversationId === input.sourceId,
+    );
+    expect(pending).toHaveLength(1);
+    const item = assertDefined(pending[0]);
+    const id = assertDefined(item.approval).id;
+    expect(await workInboxItems(member)).not.toContainEqual(
+      expect.objectContaining({ key: item.key }),
+    );
+    expect(await updateInboxReceipt(member, item.key, "snooze")).toBe(false);
+    expect(await updateInboxReceipt(owner, item.key, "snooze")).toBe(true);
+    const later = assertDefined(
+      (await workInboxItems(owner)).find((i) => i.key === item.key),
+    );
+    expect(later.snoozedUntil).toBeLessThan(assertDefined(item.expiresAt));
+    expect(later.expiresAt).toBe(item.expiresAt);
+    const request = (workspace: boolean) =>
+      new Request("http://localhost:3000/approve", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          decision: "deny",
+          ...(workspace ? { kind: "agent" } : { id }),
+        }),
+      });
+    const decide = () =>
+      decideFromInbox(request(true), {
+        params: Promise.resolve({ slug: owner.slug, approvalId: id }),
+      });
+    const conversation = () =>
+      handleConversationToolApprovals(
+        request(false),
+        agents[0],
+        input.sourceId,
+      );
+    await createSession(otherUser, 0);
+    expect((await decide()).status).toBe(403);
+    expect((await conversation()).status).toBe(404);
+    await createSession(user, 0);
+    const results = await Promise.all([decide(), conversation()]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const after = await workInboxItems(owner);
+    expect(after.some((i) => i.key === item.key)).toBe(false);
+    expect(after).toContainEqual(
+      expect.objectContaining({
+        kind: "denied",
+        conversationId: input.sourceId,
+      }),
+    );
+  });
+  it("tracks unread Work results by turn and never treats cancellation as completion", async () => {
+    const work = await entry("work");
+    const scope = await testWorkspaceScope(ws, user, "read");
+    const member = await testWorkspaceScope(ws, otherUser, "read");
+    const where = { id: work.sourceId };
+    const first = new Date(Date.now() - 60_000);
+    await db.workSession.update({
+      where,
+      data: { status: "idle", startedAt: first, completedAt: first },
+    });
+    const result = assertDefined(
+      (await workInboxItems(scope)).find(
+        (i) => i.workSessionId === work.sourceId,
+      ),
+    );
+    expect(result.kind).toBe("completed");
+    expect(await updateInboxReceipt(member, result.key, "read")).toBe(false);
+    expect(await updateInboxReceipt(scope, result.key, "read")).toBe(true);
+    const isUnread = async () =>
+      (await workInboxItems(scope)).some(
+        (i) => i.workSessionId === work.sourceId,
+      );
+    expect(await isUnread()).toBe(false);
+    await db.workSession.update({ where, data: { completedAt: new Date() } });
+    expect(await isUnread()).toBe(true);
+    await db.workSession.update({
+      where,
+      data: { cancelRequestedAt: new Date() },
+    });
+    expect(await isUnread()).toBe(false);
+  });
   it("authorizes console decisions by workspace membership and conversation ownership", async () => {
     await approvalPolicy({ mode: "all" });
     const input = await entry("chat");
