@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import { getTranslations } from "next-intl/server";
 import { db } from "@/lib/db";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { lockTask } from "@/lib/a2a/store";
 import { refreshTaskStorage } from "@/lib/a2a/quotas";
 import { assertLocalGrant } from "@/lib/a2a/local-policy";
@@ -485,17 +486,30 @@ export async function runtimeToolApproval(
 async function deliverChannelApproval(approval: AgentToolApproval) {
   const source = approval.channelSource as NormalizedMessagingSource | null;
   let sent = false;
-  if (approval.channelId && source?.chatId) {
+  const connection =
+    approval.channelId && source?.chatId && source.userId
+      ? await db.agentChannelConnection.findFirst({
+          where: {
+            id: approval.channelId,
+            workspaceId: approval.workspaceId,
+            agentId: approval.agentId,
+            status: { in: ["running", "starting"] },
+          },
+        })
+      : null;
+  if (
+    connection &&
+    source &&
+    (await admitChannelSender({ connection, source })).allowed
+  ) {
     const t = await getTranslations({
       locale: "zh",
       namespace: "console.toolApproval",
     });
     sent = await sendChannelApprovalNotice(
-      approval.channelId,
+      connection.id,
       source,
       t("channelRequest", {
-        tool: approval.toolName,
-        summary: approval.argumentSummary,
         code: approval.shortCode,
       }),
     );
@@ -535,7 +549,23 @@ export async function decideToolApproval(input: {
       },
     });
     if (!initial) throw new TaskNotFoundError();
-    await live(tx, initial.taskId, initial.lease);
+    const { grant } = await live(tx, initial.taskId, initial.lease);
+    if (
+      grant.agentId !== input.agentId ||
+      grant.workspaceId !== input.workspaceId
+    )
+      throw new TaskNotFoundError();
+    if (
+      !input.allowExternalApp &&
+      (grant.entryPolicy?.externalAppId ||
+        !(await resolveWorkspaceScope(
+          { id: input.workspaceId },
+          input.actorId,
+          grant.actorId === input.actorId ? "read" : "agents",
+          tx,
+        )))
+    )
+      throw new TaskNotFoundError();
     const current = await tx.agentToolApproval.findUniqueOrThrow({
       where: { id: initial.id },
     });

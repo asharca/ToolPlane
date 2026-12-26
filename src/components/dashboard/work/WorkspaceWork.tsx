@@ -134,6 +134,7 @@ import {
 import { useFeedbackCapture } from "@/components/dashboard/FeedbackScreenshotCapture";
 import { WorkTranscript } from "./WorkTranscript";
 import { WorkSidebar, useWorkSidebarPreferences } from "./WorkSidebar";
+import { WorkInboxButton } from "./WorkInboxButton";
 import { desktopActivity } from "./DesktopSwitch";
 import {
   WorkspacePanels,
@@ -369,8 +370,12 @@ export function WorkspaceWork({
         : serverAgents,
     [serverAgents, deletedAgentIds],
   );
-  const { control: completionNotificationControl, notifyCompletion } =
-    useWorkCompletionNotification(workspaceId, slug);
+  const {
+    control: completionNotificationControl,
+    notifyCompletion,
+    notifyInbox,
+    enabled: alertsEnabled,
+  } = useWorkCompletionNotification(workspaceId, slug);
   const sidebarPreferences = useWorkSidebarPreferences(
     workspaceId,
     initialExpandedAgents,
@@ -1576,6 +1581,15 @@ export function WorkspaceWork({
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <WorkInboxButton
+                      key={workspaceId}
+                      slug={slug}
+                      agents={agents}
+                      selected={selected}
+                      alertsEnabled={alertsEnabled}
+                      notifyCompletion={notifyCompletion}
+                      notifyInbox={notifyInbox}
+                    />
                     {completionNotificationControl}
                     <WorkspacePanelToggles
                       panels={panels}

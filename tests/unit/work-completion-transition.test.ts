@@ -1,6 +1,54 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { createWorkCompletionTransition } from "@/components/dashboard/work/completion-transition";
+import { inboxAlertKeys, newInboxAlerts } from "@/lib/work/inbox-alerts";
+
+it("baselines history, alerts once per new request and decision, and skips reconnect replays", () => {
+  const history = ["agent:old", "reply:waiting"];
+  expect(newInboxAlerts(null, history)).toEqual([]);
+  expect(newInboxAlerts(history, [...history, "gateway:new"])).toEqual([
+    "gateway:new",
+  ]);
+  const afterDecision = ["reply:waiting", "decision:agent:old"];
+  expect(newInboxAlerts(history, afterDecision)).toEqual([
+    "decision:agent:old",
+  ]);
+  expect(newInboxAlerts(afterDecision, [...afterDecision].reverse())).toEqual(
+    [],
+  );
+  expect(newInboxAlerts(afterDecision, [])).toEqual([]);
+});
+
+it("keeps private channel alerts scoped to their agent and skips already delivered channel approvals", () => {
+  const request = {
+    kind: "agent" as const,
+    title: null,
+    at: 10,
+    agentId: "a",
+    approval: {
+      id: "1",
+      entryKind: "work",
+      toolName: "bash",
+      argumentSummary: "{}",
+      shortCode: "abc",
+      expiresAt: new Date(1000).toISOString(),
+    },
+  };
+  expect(
+    inboxAlertKeys(
+      [
+        { ...request, key: "own" },
+        { ...request, key: "other", agentId: "b" },
+        {
+          ...request,
+          key: "channel",
+          approval: { ...request.approval, entryKind: "channel" },
+        },
+      ],
+      "a",
+    ),
+  ).toEqual(["own"]);
+});
 
 describe("Work completion notification transitions", () => {
   it("never rings for historical or reconnect-completed snapshots", () => {

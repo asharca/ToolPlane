@@ -806,6 +806,22 @@ async function start(
             );
           return;
         }
+        if (/^\/workalerts(?:@\w+)?$/i.test(event.text.trim())) {
+          if (
+            event.chatType === "dm" &&
+            event.userId &&
+            event.chatId &&
+            !event.threadId
+          ) {
+            const { issueAlertCode } = await import("@/lib/work/inbox-channel");
+            await adapter.sendMessage(
+              event.chatId,
+              await issueAlertCode(connectionId, event.userId, event.chatId),
+            );
+          }
+          receipt?.acknowledge();
+          return;
+        }
         const bounded: ChannelMessageEvent = {
           chatId: event.chatId,
           userId: event.userId,

@@ -36,12 +36,14 @@ export function useWorkCompletionNotification(
   const current = useRef({
     optedIn,
     title: t("completionNotificationTitle"),
+    inbox: t("inbox.alert"),
     failure: t("completionNotificationFailed"),
   });
   useEffect(() => {
     current.current = {
       optedIn,
       title: t("completionNotificationTitle"),
+      inbox: t("inbox.alert"),
       failure: t("completionNotificationFailed"),
     };
   }, [optedIn, t]);
@@ -124,12 +126,11 @@ export function useWorkCompletionNotification(
     }
   }
 
-  const notifyCompletion = useCallback(
-    (workSessionId: string, startedAt: number) => {
+  const deliver = useCallback(
+    (key: string, startedAt: number, workSessionId?: string) => {
       // No contents, task titles, agent names or workspace names leave the page.
       if (!current.current.optedIn || browserPermission() !== "granted") return;
       if (document.visibilityState !== "hidden" && document.hasFocus()) return;
-      const key = `toolplane:work-completion:${workspaceId}:${workSessionId}`;
       void navigator.locks
         .request(key, { ifAvailable: true }, (lock) => {
           if (
@@ -145,14 +146,19 @@ export function useWorkCompletionNotification(
             if (previous >= startedAt) return;
             // Claim before delivery, so a failure or second tab never replays it.
             window.localStorage.setItem(key, String(startedAt));
-            const notification = new Notification(current.current.title, {
-              tag: key,
-            });
+            const notification = new Notification(
+              workSessionId ? current.current.title : current.current.inbox,
+              {
+                tag: key,
+              },
+            );
             notification.onclick = () => {
               notification.close();
               window.focus();
               window.location.assign(
-                `/app/${encodeURIComponent(slug)}/work?w=${encodeURIComponent(workSessionId)}`,
+                workSessionId
+                  ? `/app/${encodeURIComponent(slug)}/work?w=${encodeURIComponent(workSessionId)}`
+                  : `/app/${encodeURIComponent(slug)}/work?inbox=1`,
               );
             };
           } catch {
@@ -171,11 +177,27 @@ export function useWorkCompletionNotification(
           notify(current.current.failure, { severity: "warning" });
         });
     },
-    [workspaceId, slug, setOptedIn],
+    [slug, setOptedIn],
+  );
+  const notifyCompletion = useCallback(
+    (workSessionId: string, startedAt: number) =>
+      deliver(
+        `toolplane:work-completion:${workspaceId}:${workSessionId}`,
+        startedAt,
+        workSessionId,
+      ),
+    [deliver, workspaceId],
+  );
+  const notifyInbox = useCallback(
+    (userId: string, key: string) =>
+      deliver(`toolplane:work-alert:${workspaceId}:${userId}:${key}`, 1),
+    [deliver, workspaceId],
   );
 
   return {
     notifyCompletion,
+    notifyInbox,
+    enabled,
     control: (
       <Button
         type="button"

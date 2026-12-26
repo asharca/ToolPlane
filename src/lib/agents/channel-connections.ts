@@ -352,6 +352,7 @@ export async function updateAgentChannelConnectionCredentials(params: {
                 status: statusForCredentials(platform, next),
                 lastError: null,
                 credentials: encryptSecretRecord(next) as Prisma.InputJsonValue,
+                workAlertBindings: { deleteMany: {} },
               }
             : {}),
           ...params.access,
@@ -418,7 +419,13 @@ export async function moveAgentChannelConnection(
   try {
     await db.agentChannelConnection.update({
       where: { id: connectionId, workspaceId },
-      data: { agentId, status: "stopped", runnerPid: null, lastError: null },
+      data: {
+        agentId,
+        status: "stopped",
+        runnerPid: null,
+        lastError: null,
+        workAlertBindings: { deleteMany: {} },
+      },
     });
     moved = true;
     if (restart) {

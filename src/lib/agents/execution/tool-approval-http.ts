@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { resolveRequestUser } from "@/lib/auth/request-user";
 import { getAgentForRequest } from "@/lib/agents/queries";
+import { resolveWorkspaceScope } from "@/lib/workspace/scope";
 import { agentRuntimeTokenFromRequest } from "@/lib/agents/runtime-access";
 import { parseJson } from "@/lib/agents/public-api/body";
 import { originFromRequest } from "@/lib/http/origin";
@@ -115,10 +116,18 @@ export async function handleConversationToolApprovals(
         notifyTaskOutput(taskId);
         return reply({ ok: true });
       }
+      const scope = await resolveWorkspaceScope(
+        { id: agent.workspaceId },
+        user.id,
+      );
+      if (!scope) return reply({ error: "NOT_FOUND" }, 404);
       const tasks = await db.a2ATask.findMany({
         where: {
           context: { workspaceId: agent.workspaceId, agentId },
           toolApprovals: { some: { conversationId, status: "pending" } },
+          ...(scope.permissions.includes("agents")
+            ? {}
+            : { grant: { path: ["actorId"], equals: user.id } }),
           phase: "executing",
           cancelRequestedAt: null,
           deadlineAt: { gt: new Date() },

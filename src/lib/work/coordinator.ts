@@ -174,6 +174,8 @@ type WorkTurnTiming = {
 
 type CoordinatorState = {
   draining: boolean;
+  nextAlertSync?: number;
+  syncingAlerts?: boolean;
   stopping?: boolean;
   active: Set<string>;
   /** Work ID → Agent ID for the per-Agent admin limit. */
@@ -303,7 +305,7 @@ async function executeWork(workSessionId: string) {
   }
   const controller = new AbortController();
   registerWorkRun(work.id, controller);
-  const runStartedAt = Date.now();
+  const runStartedAt = work.turnStartedAt?.getTime() ?? Date.now();
   const initialSnapshot = snapshot(work.runtimeSnapshot);
   // The session keeps its checklist across turns; a turn records it only when it changed.
   const initialTodos = JSON.stringify(nativeUiView(work.uiProjection).todos);
@@ -1110,6 +1112,7 @@ async function claimNextWork(
         error: null,
         waitingQuestion: null,
         ...(!work.startedAt ? { startedAt: new Date() } : {}),
+        turnStartedAt: new Date(),
       },
     );
     if (claimed.count) return { id: work.id, agentId: work.agentId };
@@ -1125,6 +1128,21 @@ async function drainWorkQueue() {
   )
     return;
   state.draining = true;
+  if (!state.syncingAlerts && Date.now() >= (state.nextAlertSync ?? 0)) {
+    state.syncingAlerts = true;
+    state.nextAlertSync = Date.now() + 5000;
+    void import("./inbox-channel")
+      .then(({ deliverInboxAlerts }) => deliverInboxAlerts())
+      .catch((error) =>
+        logSystemEvent("work.inbox.delivery_failed", {
+          domain: "runtime",
+          error,
+        }),
+      )
+      .finally(() => {
+        state.syncingAlerts = false;
+      });
+  }
   try {
     const stopping = await db.workSession.findMany({
       where: { status: "cancelling", id: { notIn: [...state.active] } },

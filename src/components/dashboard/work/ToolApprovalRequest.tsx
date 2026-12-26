@@ -93,7 +93,15 @@ export function ToolApprovalRequest({
   onDecide,
   onExpire,
 }: {
-  card: z.infer<typeof ToolApprovalCardSchema>;
+  card: Pick<
+    z.infer<typeof ToolApprovalCardSchema>,
+    | "id"
+    | "toolName"
+    | "argumentSummary"
+    | "expiresAt"
+    | "entryKind"
+    | "shortCode"
+  >;
   busy: boolean;
   disabled: boolean;
   onDecide?: (decision: ToolApprovalDecision) => void;

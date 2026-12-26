@@ -186,6 +186,8 @@ model ExternalAppFile {
 }
 
 model User {
+  workInboxReceipts WorkInboxReceipt[]
+  workAlertBindings WorkAlertBinding[]
   externalApps ExternalApp[] @relation("ExternalAppActor")
   chatRunActors ChatTurn[] @relation("ChatRunActor")
   chatToolApprovals ChatToolConfirmation[] @relation("ChatToolApprover")
@@ -361,6 +363,7 @@ model DailySnapshot {
 }
 
 model Workspace {
+  workInboxReceipts WorkInboxReceipt[]
   externalApps ExternalApp[]
   mcpOAuthCredentials McpOAuthCredential[]
   agentMemories AgentMemory[]
@@ -1361,6 +1364,7 @@ model WorkspaceAttachment {
 }
 
 model AgentChannelConnection {
+  workAlertBindings WorkAlertBinding[]
   a2aActorId String?
   a2aActor User? @relation("NativeChannelActor", fields: [a2aActorId], references: [id], onDelete: SetNull)
   id                 String    @id @default(cuid())
@@ -1525,6 +1529,37 @@ model AgentExternalSandbox {
   @@index([sandboxId])
 }
 
+model WorkInboxReceipt {
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  eventKey String
+  readAt DateTime?
+  snoozedUntil DateTime?
+
+  @@id([workspaceId, userId, eventKey])
+}
+
+// Only an admitted private sender can request a one-use link code. Linking
+// authorizes generic alerts, never approval decisions or reading a session.
+model WorkAlertBinding {
+  id String @id @default(cuid())
+  connectionId String
+  connection AgentChannelConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  platformUserId String
+  chatId String
+  challengeHash String? @unique
+  expiresAt DateTime?
+  userId String?
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  seen String[] @default([])
+  updatedAt DateTime @updatedAt
+
+  @@unique([connectionId, platformUserId])
+  @@index([userId])
+}
+
 model WorkSession {
   agentRevisionId String?
   agentRevision AgentRevision? @relation(fields: [agentId, agentRevisionId], references: [agentId, id], onDelete: Restrict, onUpdate: Restrict)
@@ -1555,6 +1590,8 @@ model WorkSession {
   startedAt          DateTime?
   completedAt        DateTime?
   cancelRequestedAt  DateTime?
+  turnStartedAt DateTime?
+  @@index([workspaceId, a2aActorId, status])
   // Web-only native Pi projection; never model context or permission authority.
   uiProjection Json @default("{}")
   uiLease String?
@@ -2186,6 +2223,8 @@ model AgentToolApproval {
   createdAt DateTime @default(now())
   @@unique([taskId, lease, toolCallId])
   @@index([taskId, lease, status, expiresAt])
+  @@index([workspaceId, status, expiresAt])
+  @@index([workspaceId, decidedAt])
   @@index([conversationId, status])
 }
 // File identity is stable; source contains only an encrypted transfer descriptor.
@@ -2728,6 +2767,7 @@ model McpGatewayApproval {
 
   @@index([workspaceId, status, expiresAt])
   @@index([deploymentId, status, createdAt])
+  @@index([workspaceId, decidedAt])
 }
 
 model McpAsyncTask {
