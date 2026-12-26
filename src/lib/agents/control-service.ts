@@ -25,6 +25,8 @@ import {
 import { deploymentLabel } from "@/lib/workspace/deployment-label";
 import { skillLabel } from "@/lib/workspace/skill-label";
 import type { ExecutableAgentRuntimeKind } from "@/lib/agents/runtime-kind";
+import type { AcpEngine } from "./acp-engine";
+import { agentCreationAuthorization } from "./action-access";
 import { McpPinningError } from "@/lib/process/mcp-pinning";
 
 export class AgentControlError extends Error {
@@ -45,6 +47,7 @@ export class AgentControlError extends Error {
 export type CreateAgentFromControlInput = {
   name: string;
   runtime: ExecutableAgentRuntimeKind;
+  acpEngine?: AcpEngine;
   systemPrompt?: string | null;
   providerId?: string | null;
   model?: string | null;
@@ -60,6 +63,7 @@ const AGENT_CONTROL_SELECT = {
   name: true,
   slug: true,
   runtimeKind: true,
+  acpEngine: true,
   retiredAt: true,
   currentRevisionVersion: true,
   systemPrompt: true,
@@ -172,6 +176,7 @@ async function toSafeAgent(agent: AgentControlRow, workspaceSlug: string) {
     name: agent.name,
     slug: agent.slug,
     runtime: { kind: agent.runtimeKind, status: null, image: null },
+    ...(agent.acpEngine ? { acpEngine: agent.acpEngine } : {}),
     configured,
     readOnly,
     ready: !readOnly && configured && agent.currentRevisionVersion > 0,
@@ -373,6 +378,7 @@ export async function listAgentControlAgents(workspaceId: string) {
       name: true,
       slug: true,
       runtimeKind: true,
+      acpEngine: true,
       retiredAt: true,
       currentRevisionVersion: true,
       providerId: true,
@@ -398,6 +404,7 @@ export async function listAgentControlAgents(workspaceId: string) {
       name: agent.name,
       slug: agent.slug,
       runtime: agent.runtimeKind,
+      ...(agent.acpEngine ? { acpEngine: agent.acpEngine } : {}),
       runtimeStatus: null,
       configured,
       readOnly,
@@ -483,10 +490,15 @@ export async function inspectAgentControlDeployment(
 }
 
 export async function createAgentFromControl(
-  workspaceId: string,
-  workspaceSlug: string,
+  scope: WorkspaceScope,
   input: CreateAgentFromControlInput,
 ) {
+  const { id: workspaceId, slug: workspaceSlug } = scope;
+  if (input.acpEngine && !scope.permissions.includes("agents"))
+    throw new AgentControlError(
+      "not_found",
+      "Agent management permission required.",
+    );
   if (input.runtime !== "pi-sdk") {
     throw new AgentControlError(
       "invalid_arguments",
@@ -517,7 +529,11 @@ export async function createAgentFromControl(
         toolkitIds: input.toolkitIds,
         externalSandboxes: input.externalSandboxes,
       },
-      { runtime: input.runtime },
+      {
+        runtime: input.runtime,
+        acpEngine: input.acpEngine,
+        authorize: agentCreationAuthorization(scope, input.acpEngine),
+      },
     );
   } catch (error) {
     if (error instanceof AgentQuotaExceededError) {

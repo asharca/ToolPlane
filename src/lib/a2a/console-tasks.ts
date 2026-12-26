@@ -4,7 +4,9 @@ import { createHash } from "node:crypto";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
 import { marketReleaseChecksum } from "@/lib/pi-packages/artifact";
 import { ORDINARY_AGENT_FILTER } from "@/lib/agents/queries";
-import { Task } from "@a2a-js/sdk";
+import { Task, TaskState } from "@a2a-js/sdk";
+import { Prisma } from "@prisma/client";
+import { isAcpEngine, type AcpEngine } from "@/lib/agents/acp-engine";
 import {
   TaskNotFoundError,
   UnsupportedOperationError,
@@ -57,6 +59,12 @@ export type ConsoleTaskTree = {
     resumeCount: number;
     updatedAt: string;
     executionBackend?: "pi-sdk" | "omp" | "pi-harness";
+    acpEngine?: AcpEngine;
+    acpEngineVersion?: string;
+    pendingApprovals?: number;
+    entry?: { kind: "work" | "chat"; sourceId: string };
+    canRespond?: boolean;
+    canHandoff?: boolean;
     nativeOperationId?: string | null;
     contextId?: string;
   }>;
@@ -346,6 +354,57 @@ export async function getConsoleMutationTaskTree(
   };
 }
 
+/** Resolve the latest entry from the console actor, never from an arbitrary root supplied by the client. */
+export async function getConsoleEntryTask(
+  ctx: ConsoleActor,
+  kind: "work" | "chat",
+  sourceId: string,
+) {
+  await assertLocalActor(db, ctx.workspaceId, ctx.actorId);
+  const binding = await db.a2AEntryBinding.findFirst({
+    where: {
+      kind,
+      sourceId,
+      context: {
+        workspaceId: ctx.workspaceId,
+        agentId: ctx.agentId,
+        targetKind: "local",
+        expiresAt: { gt: new Date() },
+      },
+      lastTask: {
+        parentTaskId: null,
+        grant: { path: ["actorId"], equals: ctx.actorId },
+      },
+    },
+    select: {
+      contextId: true,
+      lastTask: {
+        select: { id: true, contextId: true, grant: true, state: true },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  const grant = binding?.lastTask.grant as unknown as TaskGrant | undefined;
+  if (
+    !binding ||
+    binding.lastTask.contextId !== binding.contextId ||
+    !grant ||
+    !isLocalGrant(grant) ||
+    grant.workspaceId !== ctx.workspaceId ||
+    grant.agentId !== ctx.agentId ||
+    grant.actorId !== ctx.actorId ||
+    grant.entryPolicy?.kind !== kind ||
+    grant.entryPolicy.sourceId !== sourceId ||
+    grant.entryPolicy.externalAppId ||
+    grant.entryPolicy.scopedTokenId
+  )
+    throw new TaskNotFoundError();
+  await assertRetainedEntrySource(grant);
+  return {
+    taskId: binding.lastTask.id,
+    state: TaskState[binding.lastTask.state],
+  };
+}
 /** Retained entry ownership survives revision changes, not deletion or retargeting. */
 async function assertRetainedEntrySource(grant: LocalA2AGrant) {
   const entry = grant.entryPolicy;
@@ -444,6 +503,14 @@ export async function getConsoleTaskTree(
       context: { workspaceId: ctx.workspaceId, expiresAt: { gt: new Date() } },
     },
     include: {
+      toolApprovals: {
+        where: {
+          status: "pending",
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { lease: true },
+      },
       context: {
         include: {
           agent: { select: { id: true, workspaceId: true, name: true } },
@@ -576,6 +643,60 @@ export async function getConsoleTaskTree(
   }
   const selected = visible.get(selectedId);
   if (!visible.has(root.id) || !selected) throw new TaskNotFoundError();
+  const localIds = nodes
+    .filter((node) => node.executionBackend === "pi-sdk")
+    .map((node) => node.id);
+  // The context may have been upgraded. Read only display fields from the original task pin.
+  const pins = localIds.length
+    ? await db.$queryRaw<
+        Array<{ id: string; engine: string | null; version: string | null }>
+      >`
+    SELECT task.id, rev.config->>'acpEngine' AS engine, rev.config->>'acpEngineVersion' AS version
+    FROM "A2ATask" task
+    JOIN "A2AContext" ctx ON ctx.id = task."contextId"
+    JOIN "AgentRevision" rev ON rev.id = task."grant"->>'agentRevisionId' AND rev."agentId" = ctx."agentId"
+    WHERE ctx."workspaceId" = ${ctx.workspaceId} AND task.id IN (${Prisma.join(localIds)})
+  `
+    : [];
+  for (const node of nodes) {
+    const row = visible.get(node.id);
+    if (!row || node.executionBackend !== "pi-sdk") continue;
+    const grant = row.grant as unknown as TaskGrant;
+    if (!isLocalGrant(grant)) continue;
+    const pin = pins.find((item) => item.id === node.id);
+    if (pin && isAcpEngine(pin.engine)) {
+      node.acpEngine = pin.engine;
+      node.acpEngineVersion = pin.version ?? undefined;
+    }
+    if (
+      row.leaseToken &&
+      row.phase === "executing" &&
+      !row.cancelRequestedAt &&
+      row.deadlineAt > new Date()
+    )
+      node.pendingApprovals = row.toolApprovals.filter(
+        (approval) => approval.lease === row.leaseToken,
+      ).length;
+    const entry = grant.entryPolicy;
+    if (
+      grant.actorId !== ctx.actorId ||
+      entry?.externalAppId ||
+      entry?.scopedTokenId
+    )
+      continue;
+    if (entry) {
+      if (entry.kind !== "chat" && entry.kind !== "work") continue;
+      if (!row.parentTaskId)
+        node.entry = { kind: entry.kind, sourceId: entry.sourceId };
+    }
+    node.canRespond = !node.entry && row.state === TaskState.TASK_STATE_WORKING;
+    node.canHandoff =
+      row.state === TaskState.TASK_STATE_COMPLETED &&
+      row.deadlineAt > new Date() &&
+      row.depth < LOCAL_LIMITS.depth &&
+      !row.context.legacyRevisionUnresolved &&
+      row.context.agentRevisionId === grant.agentRevisionId;
+  }
   if (selected.id === root.id) {
     const grant = selected.grant as unknown as TaskGrant;
     if (isLocalGrant(grant) && grant.entryPolicy) {

@@ -396,7 +396,7 @@ export async function submitTaskInTransaction(
   tx: Tx,
   grant: TaskGrant,
   request: SendMessageRequest,
-  admission: { parentLeaseToken?: string } = {},
+  admission: { parentLeaseToken?: string; handoffActorId?: string } = {},
 ) {
   if (!isWorkspaceGrant(grant))
     throw new A2AHttpError(410, "PUBLISHED_EXECUTION_RETIRED");
@@ -411,6 +411,7 @@ export async function submitTaskInTransaction(
   if (
     isLocalGrant(grant) &&
     !grant.entryPolicy &&
+    !admission.handoffActorId &&
     !message.contextId &&
     !message.taskId
   ) {
@@ -461,13 +462,26 @@ export async function submitTaskInTransaction(
     });
     if (
       !parent ||
-      parent.state !== TaskState.TASK_STATE_WORKING ||
-      parent.phase !== "executing" ||
-      !parent.leaseToken ||
-      parent.leaseToken !== admission.parentLeaseToken ||
       parent.cancelRequestedAt ||
       parent.waitForTaskIds.length ||
       parent.pendingQuestion
+    )
+      throw notFound();
+    if (admission.handoffActorId) {
+      // Console handoff can only start an isolated child of a completed task.
+      if (
+        !isLocalGrant(grant) ||
+        grant.actorId !== admission.handoffActorId ||
+        parent.state !== TaskState.TASK_STATE_COMPLETED ||
+        message.contextId ||
+        message.taskId
+      )
+        throw notFound();
+    } else if (
+      parent.state !== TaskState.TASK_STATE_WORKING ||
+      parent.phase !== "executing" ||
+      !parent.leaseToken ||
+      parent.leaseToken !== admission.parentLeaseToken
     )
       throw notFound();
   }

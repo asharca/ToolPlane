@@ -52,7 +52,12 @@ async function handle(
           workspaceId: workspace.id,
           ...ORDINARY_AGENT_FILTER,
         },
-        select: { runtimeKind: true, retiredAt: true, streamRules: true },
+        select: {
+          runtimeKind: true,
+          acpEngine: true,
+          retiredAt: true,
+          streamRules: true,
+        },
       });
       if (!agent) return Response.json({ error: "notFound" }, { status: 404 });
       if (agent.runtimeKind !== "pi-sdk" || agent.retiredAt)
@@ -70,6 +75,11 @@ async function handle(
         return Response.json(
           { error: streamRuleValidationCode(rules.error) },
           { status: 400 },
+        );
+      if (agent.acpEngine && rules.data.length)
+        return Response.json(
+          { error: "ACP_PERMISSION_UNSUPPORTED" },
+          { status: 409 },
         );
       await db.agent.updateMany({
         where: { id: agentId, workspaceId: workspace.id },

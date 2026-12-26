@@ -1,7 +1,8 @@
 import "server-only";
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -277,6 +278,7 @@ export async function launchProcess(
   let workspaceTransport: Record<string, unknown> | undefined;
   let sandboxOciRuntime: "runsc" | undefined;
   let piRuntimeVolume: string | undefined;
+  let acpVolume: string | undefined;
   let lspRuntimeVolume: { volume: string; directory: string } | undefined;
   let sandboxLimits: SandboxResourceLimits | undefined;
   try {
@@ -307,8 +309,17 @@ export async function launchProcess(
             revision?.config &&
             typeof revision.config === "object" &&
             !Array.isArray(revision.config)
-              ? (revision.config as { optionalBuiltinTools?: unknown })
+              ? (revision.config as {
+                  optionalBuiltinTools?: unknown;
+                  acpEngine?: unknown;
+                })
               : null;
+          if (revisionConfig?.acpEngine) {
+            const versions = await readFile(
+              path.join(process.cwd(), "scripts/acp-versions.json"),
+            );
+            acpVolume = `toolplane-acp-${createHash("sha256").update(versions).digest("hex").slice(0, 32)}`;
+          }
           const needsLsp =
             Array.isArray(revisionConfig?.optionalBuiltinTools) &&
             revisionConfig.optionalBuiltinTools.includes("lsp");
@@ -541,6 +552,7 @@ export async function launchProcess(
               ...(sandboxOciRuntime
                 ? { SANDBOX_OCI_RUNTIME: sandboxOciRuntime }
                 : {}),
+              ...(acpVolume ? { SANDBOX_ACP_VOLUME: acpVolume } : {}),
               ...(piRuntimeVolume
                 ? {
                     SANDBOX_PI_RUNTIME_VOLUME: piRuntimeVolume,

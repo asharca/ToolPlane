@@ -1,4 +1,5 @@
 import "server-only";
+import { assertAcpEngineConfig } from "../acp-engine";
 import { StreamRuleTriggerSchema } from "../stream-rules";
 import { assistantTextStreamRules } from "@/lib/governance/evaluate";
 import { serializeSandboxStep } from "../sandbox-execution-gate";
@@ -385,8 +386,9 @@ export async function runPiSdk(
       }
     | undefined;
   if (revision) {
+    revisionConfig = AgentRevisionConfigSchema.parse(revision.config);
+    assertAcpEngineConfig(revisionConfig);
     try {
-      revisionConfig = AgentRevisionConfigSchema.parse(revision.config);
       const selected = revisionConfig.advisor;
       if (selected) {
         const [provider, advisorInput] = await Promise.all([
@@ -525,6 +527,12 @@ export async function runPiSdk(
             : undefined,
       }),
       model: sessionModel,
+      ...(revisionConfig?.runtimeKind === "pi-sdk" && revisionConfig.acpEngine
+        ? {
+            acpEngine: revisionConfig.acpEngine,
+            acpEngineVersion: revisionConfig.acpEngineVersion,
+          }
+        : {}),
       systemPrompt: options.systemPrompt?.trim() ?? "",
       contextFiles: options.contextFiles === true,
       excludeTools,

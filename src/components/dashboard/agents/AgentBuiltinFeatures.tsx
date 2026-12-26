@@ -131,6 +131,7 @@ export function AgentBuiltinFeatures({
   memoryManager,
   memoryManagerOpen = false,
   desktop,
+  desktopOnly = false,
 }: BuiltinToolSelection & {
   runtimeKind: string;
   onChange: (next: {
@@ -143,10 +144,22 @@ export function AgentBuiltinFeatures({
   memoryManagerOpen?: boolean;
   /** Shows the desktop browser row after web search. */
   desktop?: AgentDesktopFeature;
+  desktopOnly?: boolean;
 }) {
   const t = useTranslations("console.agents.builtinFeatures");
   const [managingMemory, setManagingMemory] = useState(memoryManagerOpen);
   if (!isExecutableAgentRuntimeKind(runtimeKind)) return null;
+  const desktopRow = desktop ? (
+    <FeatureRow
+      icon={AppWindow}
+      name={t("desktop.name")}
+      description={desktop.hint ?? t("desktop.description")}
+      checked={desktop.checked}
+      disabled={disabled || desktop.disabled === true}
+      onChange={desktop.onChange}
+    />
+  ) : null;
+  if (desktopOnly) return desktopRow;
   const defaults = new Set(agentRuntimeBuiltinTools(runtimeKind));
   const features = AGENT_BUILTIN_FEATURES.filter((feature) =>
     feature.tools.every(
@@ -171,7 +184,6 @@ export function AgentBuiltinFeatures({
     });
   }
 
-  const desktopName = t("desktop.name");
   return (
     <ul className="m-0 list-none divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 p-0">
       {features.map((feature) => {
@@ -207,17 +219,8 @@ export function AgentBuiltinFeatures({
                 <div className="border-t border-border/60">{memoryManager}</div>
               ) : null}
             </li>
-            {feature.id === "web" && desktop ? (
-              <li className="min-w-0">
-                <FeatureRow
-                  icon={AppWindow}
-                  name={desktopName}
-                  description={desktop.hint ?? t("desktop.description")}
-                  checked={desktop.checked}
-                  disabled={disabled || desktop.disabled === true}
-                  onChange={desktop.onChange}
-                />
-              </li>
+            {feature.id === "web" && desktopRow ? (
+              <li className="min-w-0">{desktopRow}</li>
             ) : null}
           </Fragment>
         );

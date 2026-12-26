@@ -1,4 +1,5 @@
 import type { AgentRevisionConfig } from "./revision-types";
+import { acpEngineLabel } from "./acp-engine";
 import {
   agentRuntimeBuiltinTools,
   HISTORICAL_OMP_BUILTIN_TOOLS,
@@ -22,6 +23,7 @@ export type AgentPermissionAddition = {
     | "knowledge"
     | "credential"
     | "environment"
+    | "acpEngine"
     | "delegation";
   resourceId: string;
   values: string[];
@@ -153,6 +155,16 @@ export function agentPermissionAdditions(
       ]);
     }
   }
+  if (
+    next.runtimeKind === "pi-sdk" &&
+    next.acpEngine &&
+    (previous?.runtimeKind !== "pi-sdk" ||
+      previous.acpEngine !== next.acpEngine ||
+      previous.acpEngineVersion !== next.acpEngineVersion)
+  )
+    add("acpEngine", next.acpEngine, [
+      acpEngineLabel(next.acpEngine, next.acpEngineVersion),
+    ]);
   const environmentChanges: string[] = [];
   const oldEnv = previous?.environment;
   const env = next.environment;

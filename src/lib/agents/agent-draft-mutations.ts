@@ -32,6 +32,10 @@ import {
 } from "./agent-mutation-guards";
 import type { ExecutableAgentRuntimeKind } from "./runtime-kind";
 import { lockProvider } from "./provider-mutations";
+import {
+  acpSupportsProvider,
+  hasUnsupportedAcpPermissions,
+} from "./acp-engine";
 
 /** Validated outside the write so a rejected selection never touches existing rows. */
 export async function validateExternalSandboxes(
@@ -118,6 +122,17 @@ export type AgentConfig = {
   piPackages?: Array<{ marketInstallId: string; releaseId?: string }>;
 };
 
+export function assertAcpDraftPermissions(
+  cfg: Partial<AgentConfig>,
+  packages = cfg.piPackages,
+) {
+  if (hasUnsupportedAcpPermissions({ ...cfg, packages }))
+    throw new AgentConfigurationError(
+      "ACP engines do not support Pi-specific tools, extensions or per-call policies.",
+      "ACP_PERMISSION_UNSUPPORTED",
+    );
+}
+
 export type ExternalSandboxSelection = {
   sandboxId: string;
   access: ExternalSandboxAccess;
@@ -154,10 +169,11 @@ export async function updateAgentOptionalBuiltinTools(
     db.$transaction(async (tx) => {
       const agent = await tx.agent.findFirst({
         where: { id: agentId, workspaceId },
-        select: { runtimeKind: true, retiredAt: true },
+        select: { runtimeKind: true, acpEngine: true, retiredAt: true },
       });
       if (!agent) return null;
       assertNativeAgent(agent.runtimeKind, agent.retiredAt);
+      if (agent.acpEngine) assertAcpDraftPermissions({ optionalBuiltinTools });
       return tx.agent.update({
         where: { id: agentId },
         data: { optionalBuiltinTools },
@@ -343,9 +359,10 @@ export async function setAgentPiPackages(
           publicRuntimeAllocation: null,
           workspace: { status: "active" },
         },
-        select: { id: true },
+        select: { id: true, acpEngine: true },
       });
       if (!agent) throw new AgentConfigurationError("pi_package_unavailable");
+      if (agent.acpEngine) assertAcpDraftPermissions({ piPackages });
       await validateAndWritePiPackages(
         tx,
         workspaceId,
@@ -448,8 +465,12 @@ export async function bindAgentWorkspaceResource(
 export function assertRuntimeProviderFormat(
   runtime: ExecutableAgentRuntimeKind,
   format: string,
+  acpEngine?: string | null,
 ) {
-  if (!agentRuntimeSupportsProviderFormat(runtime, format)) {
+  if (
+    !agentRuntimeSupportsProviderFormat(runtime, format) ||
+    !acpSupportsProvider(acpEngine, format)
+  ) {
     throw new AgentConfigurationError(
       `${agentRuntimeDisplayName(runtime)} does not support provider format "${format}".`,
       "AGENT_MODEL_UNAVAILABLE",
@@ -463,12 +484,13 @@ export async function validateNativeModelSelection(
   runtimeKind: ExecutableAgentRuntimeKind,
   selectedProviderId: string | null | undefined,
   model: string | null,
+  acpEngine?: string | null,
 ): Promise<string | null> {
   const selected = selectedProviderId
     ? await lockProvider(tx, workspaceId, selectedProviderId)
     : null;
   if (selected) {
-    assertRuntimeProviderFormat(runtimeKind, selected.format);
+    assertRuntimeProviderFormat(runtimeKind, selected.format, acpEngine);
     if (model && !selected.models.includes(model))
       throw new AgentConfigurationError(
         `Unknown or unavailable model: ${model}`,
@@ -507,11 +529,13 @@ export async function updateAgent(
         select: {
           id: true,
           runtimeKind: true,
+          acpEngine: true,
           retiredAt: true,
         },
       });
       if (!agent) return;
       assertNativeAgent(agent.runtimeKind, agent.retiredAt);
+      if (agent.acpEngine) assertAcpDraftPermissions(cfg);
 
       const providerId = await validateNativeModelSelection(
         tx,
@@ -519,6 +543,7 @@ export async function updateAgent(
         agent.runtimeKind,
         cfg.providerId,
         cfg.model,
+        agent.acpEngine,
       );
       await validateAdvisor(tx, workspaceId, cfg.advisor);
       let validatedGovernanceRules:
@@ -625,6 +650,7 @@ export async function updateAgentModelSelection(
       select: {
         id: true,
         runtimeKind: true,
+        acpEngine: true,
         retiredAt: true,
       },
     });
@@ -637,6 +663,7 @@ export async function updateAgentModelSelection(
       agent.runtimeKind,
       providerId,
       model,
+      agent.acpEngine,
     );
     await tx.agent.updateMany({
       where: { id: agentId, workspaceId },

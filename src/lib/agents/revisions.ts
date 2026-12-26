@@ -57,6 +57,12 @@ import { isExecutableAgentRuntimeKind } from "./runtime-kind";
 import { preparePiRuntime } from "./pi-runtime";
 import { resolveCapabilitySubagents } from "./subagents";
 import { resolveAgentModelOverride } from "./turn-model";
+import {
+  ACP_ENGINE_VERSIONS,
+  acpEngineConfigError,
+  acpSupportsProvider,
+  isAcpEngine,
+} from "./acp-engine";
 
 export class AgentRevisionError extends Error {
   constructor(public readonly code: string) {
@@ -64,10 +70,23 @@ export class AgentRevisionError extends Error {
     this.name = "AgentRevisionError";
   }
 }
+
+function assertEnginePin(engine: string | null, config: AgentRevisionConfig) {
+  if (
+    config.runtimeKind !== "pi-sdk" ||
+    config.acpEngine !== (engine ?? undefined)
+  )
+    throw new AgentRevisionError("ACP_ENGINE_INVALID");
+  const error = acpEngineConfigError(config);
+  if (error) throw new AgentRevisionError(error);
+}
+
 function parsePublicationConfig(value: unknown): AgentRevisionConfig {
   const parsed = AgentRevisionConfigSchema.safeParse(value);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
+    if (field === "acpEngine" || field === "acpEngineVersion")
+      throw new AgentRevisionError("ACP_ENGINE_INVALID");
     throw new AgentRevisionError(
       field === "fallbackModels"
         ? "AGENT_FALLBACK_MODELS_INVALID"
@@ -85,10 +104,29 @@ export async function requireAgentRevision(
   agentId: string,
   revisionId?: string | null,
 ) {
+  return loadAgentRevision(tx, agentId, revisionId, "execute");
+}
+
+/** A previous engine version remains inspectable as the source of an explicit upgrade. */
+export async function readUpgradeSourceRevision(
+  tx: Prisma.TransactionClient,
+  agentId: string,
+  revisionId: string,
+) {
+  return loadAgentRevision(tx, agentId, revisionId, "upgrade-source");
+}
+
+async function loadAgentRevision(
+  tx: Prisma.TransactionClient,
+  agentId: string,
+  revisionId: string | null | undefined,
+  purpose: "execute" | "upgrade-source",
+) {
   const agent = await tx.agent.findUnique({
     where: { id: agentId },
     select: {
       runtimeKind: true,
+      acpEngine: true,
       retiredAt: true,
       currentRevisionVersion: true,
       workspace: { select: { status: true } },
@@ -120,6 +158,9 @@ export async function requireAgentRevision(
     config.runtimeKind !== agent.runtimeKind
   )
     throw new AgentRevisionError("AGENT_RUNTIME_MISMATCH");
+  if (purpose === "execute") assertEnginePin(agent.acpEngine, config);
+  else if (config.acpEngine !== (agent.acpEngine ?? undefined))
+    throw new AgentRevisionError("ACP_ENGINE_INVALID");
   await assertMarketReleasesExecutable(
     tx,
     config.packages.map((pkg) => pkg.releaseId),
@@ -264,6 +305,8 @@ export async function captureAgentRevisionConfig(
       : null);
   if (!frozenEnvironment)
     throw new AgentRevisionError("AGENT_ENVIRONMENT_REQUIRED");
+  if (agent.acpEngine != null && !isAcpEngine(agent.acpEngine))
+    throw new AgentRevisionError("ACP_ENGINE_INVALID");
   const packages = resolveAgentPiPackages(agent);
   const advisor = agent.advisor
     ? AgentAdvisorSchema.parse(agent.advisor)
@@ -296,6 +339,12 @@ export async function captureAgentRevisionConfig(
   return AgentRevisionConfigSchema.parse({
     schemaVersion: 1,
     runtimeKind: agent.runtimeKind,
+    ...(agent.acpEngine
+      ? {
+          acpEngine: agent.acpEngine,
+          acpEngineVersion: ACP_ENGINE_VERSIONS[agent.acpEngine],
+        }
+      : {}),
     systemPrompt: agent.systemPrompt,
     contextFiles: agent.contextFiles,
     providerId: agent.providerId,
@@ -415,6 +464,21 @@ async function validateRevisionAuthorization(
     include: captureInclude,
   });
   if (!agent) throw new AgentRevisionError("AGENT_EXECUTION_RETIRED");
+  assertEnginePin(agent.acpEngine, config);
+  if (
+    agent.acpEngine &&
+    (!isDeepStrictEqual(
+      config.toolApproval ?? { mode: "off" },
+      agent.toolApproval ?? { mode: "off" },
+    ) ||
+      !isDeepStrictEqual(
+        config.governanceRules ?? [],
+        agent.governanceRules ?? [],
+      ) ||
+      !isDeepStrictEqual(config.streamRules ?? [], agent.streamRules ?? []) ||
+      agent.disabledBuiltinTools.length > 0)
+  )
+    throw new AgentRevisionError("AGENT_REVISION_CONFLICT");
   if (
     (config.optionalBuiltinTools ?? []).some(
       (name) => !agent.optionalBuiltinTools.includes(name),
@@ -433,6 +497,14 @@ async function validateRevisionAuthorization(
     throw new AgentRevisionError("SUBAGENT_POLICY_REVOKED");
   if (config.providerId && config.providerId !== agent.providerId)
     throw new AgentRevisionError("AGENT_PROVIDER_REVOKED");
+  if (agent.acpEngine && config.providerId) {
+    const provider = await tx.modelProvider.findFirst({
+      where: { id: config.providerId, workspaceId },
+      select: { format: true },
+    });
+    if (!provider || !acpSupportsProvider(agent.acpEngine, provider.format))
+      throw new AgentRevisionError("AGENT_MODEL_UNAVAILABLE");
+  }
   const targets = [
     ...(config.fallbackModels ?? []),
     ...Object.values(config.roleModels ?? {}).filter(
@@ -1159,6 +1231,8 @@ export async function resolvePinnedAgent<
       : null;
     if (config.providerId && !provider?.apiKey.trim())
       throw new AgentRevisionError("AGENT_PROVIDER_REVOKED");
+    if (provider && !acpSupportsProvider(config.acpEngine, provider.format))
+      throw new AgentRevisionError("AGENT_MODEL_UNAVAILABLE");
     const skillIds = new Set(
       live.skills
         .filter((entry) => entry.installedSkill.status === "published")

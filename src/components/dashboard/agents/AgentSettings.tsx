@@ -27,6 +27,7 @@ import type { AgentPluginCatalogOption } from "@/components/dashboard/agents/Age
 import type { PluginBindingDeployment } from "@/lib/plugins/binding-deployments";
 import type { AgentChannelConnectionClientView } from "@/lib/agents/channel-connection-client";
 import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
+import { type AcpEngine, acpSupportsProvider } from "@/lib/agents/acp-engine";
 import type { AgentComputer } from "@/lib/agents/computer-types";
 import type { QuotaView } from "@/lib/workspace/quota-contract";
 import {
@@ -49,6 +50,7 @@ type SettingsData = {
   name: string;
   description?: string;
   runtimeKind: string;
+  acpEngine?: AcpEngine;
   systemPrompt: string;
   contextFiles: boolean;
   disabledBuiltinTools?: string[];
@@ -176,8 +178,10 @@ export function AgentSettings({
   const formSection = isAgentSettingsSection(settingsTab) ? settingsTab : null;
   const runtimeKind = settings.runtimeKind;
   const compatibleProviders = isExecutableAgentRuntimeKind(runtimeKind)
-    ? settings.providers.filter((item) =>
-        agentRuntimeSupportsProviderFormat(runtimeKind, item.format),
+    ? settings.providers.filter(
+        (item) =>
+          agentRuntimeSupportsProviderFormat(runtimeKind, item.format) &&
+          acpSupportsProvider(settings.acpEngine, item.format),
       )
     : [];
 
@@ -312,6 +316,7 @@ export function AgentSettings({
                 computer={settings.computer}
                 desktop={settings.desktop}
                 runtimeKind={settings.runtimeKind}
+                acpEngine={settings.acpEngine}
                 publishedRevision={settings.publishedRevision}
                 canManageCredentials={settings.canManageCredentials}
                 canManageAgents={canManageAgents}

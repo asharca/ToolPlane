@@ -77,7 +77,11 @@ import {
   AgentMessageQueueView,
   useAgentMessageQueue,
 } from "@/components/dashboard/AgentMessageQueue";
-import { A2AContextView, useA2AContexts } from "./A2AContextView";
+import {
+  A2AContextView,
+  useA2AContexts,
+  WorkCollaboration,
+} from "./A2AContextView";
 import type { DeletedWorkSessions } from "./DeleteConversationDialog";
 import type { CleanedSessions, CleanupAction } from "./CleanupSessionsDialog";
 import {
@@ -1596,6 +1600,20 @@ export function WorkspaceWork({
                       notifyCompletion={notifyCompletion}
                       notifyInbox={notifyInbox}
                     />
+                    {!sessionReadOnly &&
+                    !channelConversation &&
+                    !externalConversation &&
+                    !conversation?.triggerId &&
+                    selectedAgent?.a2aEnabled &&
+                    (selected?.id || conversation?.id) ? (
+                      <WorkCollaboration
+                        key={panelSessionScope}
+                        slug={slug}
+                        agentId={activeAgentId}
+                        entryKind={selected ? "work" : "chat"}
+                        sourceId={selected?.id ?? conversation?.id ?? ""}
+                      />
+                    ) : null}
                     {completionNotificationControl}
                     <WorkspacePanelToggles
                       panels={panels}

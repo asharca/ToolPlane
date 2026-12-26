@@ -32,6 +32,10 @@ const OCI_RUNTIME = process.env.SANDBOX_OCI_RUNTIME;
 if (OCI_RUNTIME !== undefined && OCI_RUNTIME !== "runsc")
   throw new Error("Unsupported sandbox OCI runtime.");
 // Shared read-only Pi SDK and LSP tool trees, mounted only into newly created containers.
+const ACP_VOLUME = process.env.SANDBOX_ACP_VOLUME || "";
+if (ACP_VOLUME && !/^toolplane-acp-[a-f0-9]{32}$/.test(ACP_VOLUME))
+  throw new Error("Invalid ACP runtime volume");
+const ACP_DIRECTORY = "/opt/toolplane/acp";
 const PI_RUNTIME_VOLUME = process.env.SANDBOX_PI_RUNTIME_VOLUME || "";
 const PI_RUNTIME_DIRECTORY = process.env.SANDBOX_PI_RUNTIME_DIRECTORY || "";
 if (
@@ -456,6 +460,13 @@ function hasExpectedDockerSandboxConfig(info, runtime) {
   const expectedMount = (info?.Mounts ?? []).some(
     (mount) => mount?.Destination === mountTarget && mount?.Name === VOLUME,
   );
+  const acpMount = info?.Mounts?.find((m) => m.Destination === ACP_DIRECTORY);
+  if (
+    ACP_VOLUME
+      ? acpMount?.Name !== ACP_VOLUME || acpMount.RW !== false
+      : acpMount
+  )
+    return false;
   const env = new Set(info?.Config?.Env ?? []);
   const expectedEnv = Object.entries(EXPECTED_CONTAINER_ENV).every(
     ([key, value]) => env.has(`${key}=${value}`),
@@ -535,6 +546,12 @@ function dockerCreateArgs() {
     `${VOLUME}:/workspace`,
     ...piRuntime,
     ...lspRuntime,
+    ...(ACP_VOLUME
+      ? [
+          "--mount",
+          `type=volume,src=${ACP_VOLUME},dst=${ACP_DIRECTORY},readonly,volume-nocopy`,
+        ]
+      : []),
     IMAGE,
     "sleep",
     "infinity",

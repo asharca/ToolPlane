@@ -4,6 +4,10 @@ import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
 import { AgentRevisionConfigSchema } from "@/lib/agents/revision-types";
 import { emptyOmpConfig, OMP_VERSION } from "@/lib/agents/omp-config";
 import { PI_SDK_VERSION } from "@/lib/agents/pi-version";
+import {
+  ACP_ENGINE_VERSIONS,
+  assertAcpEngineConfig,
+} from "@/lib/agents/acp-engine";
 import { marketReleaseChecksum } from "@/lib/pi-packages/artifact";
 
 function config(): AgentRevisionConfig {
@@ -68,6 +72,65 @@ function config(): AgentRevisionConfig {
 }
 
 describe("settings permission additions", () => {
+  it("requires a reviewed, exact ACP pin without changing historical Pi revisions", () => {
+    const pi = config();
+    const acp = {
+      ...pi,
+      disabledBuiltinTools: [],
+      acpEngine: "codex" as const,
+      acpEngineVersion: ACP_ENGINE_VERSIONS.codex,
+    };
+    const parsed = AgentRevisionConfigSchema.parse(acp);
+    expect(agentPermissionAdditions(pi, parsed)).toContainEqual(
+      expect.objectContaining({ kind: "acpEngine", resourceId: "codex" }),
+    );
+    expect(agentPermissionAdditions(parsed, parsed)).toEqual([]);
+    const previous = AgentRevisionConfigSchema.parse({
+      ...acp,
+      acpEngineVersion: "0.0.0",
+    });
+    expect(agentPermissionAdditions(previous, parsed)).toContainEqual(
+      expect.objectContaining({ kind: "acpEngine", resourceId: "codex" }),
+    );
+    expect(() => assertAcpEngineConfig(previous)).toThrow(
+      "ACP_ENGINE_VERSION_MISMATCH",
+    );
+    for (const invalid of [
+      { ...pi, acpEngine: "omp" },
+      { ...pi, acpEngineVersion: "1.0.0" },
+      { ...acp, acpEngine: "custom" },
+      { ...acp, acpEngineVersion: "latest" },
+      { ...acp, command: "/bin/sh" },
+    ])
+      expect(AgentRevisionConfigSchema.safeParse(invalid).success).toBe(false);
+  });
+
+  it("refuses ACP execution when the native CLI cannot enforce the reviewed permissions", () => {
+    for (const policy of [
+      { disabledBuiltinTools: ["bash"] },
+      { optionalBuiltinTools: ["task"] },
+      { toolApproval: { mode: "write" } },
+      { toolApproval: { mode: "off", overrides: { bash: "deny" } } },
+      {
+        packages: [
+          { marketInstallId: "pkg", releaseId: "release", integrity: "digest" },
+        ],
+      },
+      { toolDiscoveryMode: "deferred" },
+    ]) {
+      const revision = AgentRevisionConfigSchema.parse({
+        ...config(),
+        acpEngine: "omp",
+        acpEngineVersion: ACP_ENGINE_VERSIONS.omp,
+        disabledBuiltinTools: [],
+        ...policy,
+      });
+      expect(() => assertAcpEngineConfig(revision)).toThrow(
+        "ACP_PERMISSION_UNSUPPORTED",
+      );
+    }
+  });
+
   it("keeps omitted secret obfuscation checksum-stable and accepts explicit revision opt-in or opt-out", () => {
     const historical = config();
     const parsed = AgentRevisionConfigSchema.parse(historical);
@@ -266,6 +329,13 @@ describe("settings permission additions", () => {
     expect(agentPermissionAdditions(before, structuredClone(before))).toEqual(
       [],
     );
+    expect(
+      AgentRevisionConfigSchema.safeParse({
+        ...before,
+        acpEngine: "omp",
+        acpEngineVersion: ACP_ENGINE_VERSIONS.omp,
+      }).success,
+    ).toBe(false);
     const changed = {
       ...ompConfig,
       files: [{ path: "APPEND_SYSTEM.md", content: "Reviewed instructions" }],

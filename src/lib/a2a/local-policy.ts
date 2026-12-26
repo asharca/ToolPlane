@@ -1,7 +1,7 @@
 import "server-only";
 import { workspaceAccessWhere } from "@/lib/workspace/scope";
 import { createHash } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import type { A2ATask, Prisma } from "@prisma/client";
 import { TaskState } from "@a2a-js/sdk";
 import {
   TaskNotFoundError,
@@ -172,6 +172,8 @@ export async function localTarget(
     name: agent.name,
     binding,
     agentRevisionId: revision.id,
+    acpEngine: config.acpEngine,
+    acpEngineVersion: config.acpEngineVersion,
     // The pinned revision's limit, or the system default.
     timeoutSeconds: config.taskTimeoutSeconds ?? A2A_LIMITS.deadlineSeconds,
     sandboxId: agent.sandboxes[0].sandboxId,
@@ -378,14 +380,20 @@ export async function childGrant(
     parent.cancelRequestedAt
   )
     throw missing();
+  return delegationGrant(db, parent, targetId);
+}
+
+/** Lease-backed runtime delegation and explicit console handoff share the same edge checks. */
+export async function delegationGrant(
+  tx: Database,
+  parent: Pick<A2ATask, "id" | "grant" | "rootTaskId" | "deadlineAt">,
+  targetId: string,
+): Promise<LocalA2AGrant> {
   const authority = parent.grant as unknown as TaskGrant;
   if (!isLocalGrant(authority)) throw missing();
-  await assertLocalGrant(authority);
-  const chain = [...authority.ancestorAgentIds, authority.agentId];
-  if (chain.includes(targetId) || chain.length > LOCAL_LIMITS.depth)
-    throw new UnsupportedOperationError("Delegation cycle or depth limit.");
+  await assertLocalGrant(authority, tx);
   const caller = await localTarget(
-    db,
+    tx,
     authority.workspaceId,
     authority.agentId,
     authority.ancestorTaskIds.length === 0
@@ -393,39 +401,26 @@ export async function childGrant(
       : "delegation",
     authority.agentRevisionId,
   );
-  if (!caller.targets.includes(targetId)) throw missing();
-  const policy = await collaborationPolicy(
-    db,
-    authority.workspaceId,
-    authority.agentId,
-    "local",
-    targetId,
+  const { chain, target, policy } = await delegationTarget(
+    tx,
     parent.id,
-  );
-  if (chain.length > policy.maxDepth)
-    throw new CollaborationApprovalRequiredError(
-      "Approved delegation depth exceeded.",
-    );
-  const target = await localTarget(
-    db,
-    authority.workspaceId,
+    authority,
+    caller.targets,
     targetId,
-    "delegation",
   );
-  const capabilities = [...new Set(target.capabilityIds)];
-  if (capabilities.some((id) => !policy.capabilityIds.includes(id)))
-    throw new CollaborationApprovalRequiredError(
-      "Target capabilities exceed the approved policy.",
-    );
   return {
     ...authority,
     modelOverride: undefined,
     agentId: targetId,
     agentRevisionId: target.agentRevisionId,
-    timeoutSeconds: Math.min(authority.timeoutSeconds, policy.timeoutSeconds),
+    timeoutSeconds: Math.min(
+      authority.timeoutSeconds,
+      target.timeoutSeconds,
+      policy.timeoutSeconds,
+    ),
     maxConcurrent: Math.min(authority.maxConcurrent, policy.maxConcurrent),
     targetBinding: target.binding,
-    parentTaskId: parentId,
+    parentTaskId: parent.id,
     rootTaskId: parent.rootTaskId ?? parent.id,
     ancestorTaskIds: [...authority.ancestorTaskIds, parent.id],
     ancestorAgentIds: chain,
@@ -437,4 +432,40 @@ export async function childGrant(
     ),
     expiresAt: Math.min(authority.expiresAt, parent.deadlineAt.getTime()),
   };
+}
+
+export async function delegationTarget(
+  tx: Database,
+  parentId: string,
+  authority: LocalA2AGrant,
+  targets: readonly string[],
+  targetId: string,
+) {
+  const chain = [...authority.ancestorAgentIds, authority.agentId];
+  if (chain.includes(targetId) || chain.length > LOCAL_LIMITS.depth)
+    throw new UnsupportedOperationError("Delegation cycle or depth limit.");
+  if (!targets.includes(targetId)) throw missing();
+  const policy = await collaborationPolicy(
+    tx,
+    authority.workspaceId,
+    authority.agentId,
+    "local",
+    targetId,
+    parentId,
+  );
+  if (chain.length > policy.maxDepth)
+    throw new CollaborationApprovalRequiredError(
+      "Approved delegation depth exceeded.",
+    );
+  const target = await localTarget(
+    tx,
+    authority.workspaceId,
+    targetId,
+    "delegation",
+  );
+  if (target.capabilityIds.some((id) => !policy.capabilityIds.includes(id)))
+    throw new CollaborationApprovalRequiredError(
+      "Target capabilities exceed the approved policy.",
+    );
+  return { chain, target, policy };
 }

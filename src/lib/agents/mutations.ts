@@ -19,6 +19,7 @@ import { prepareSessionMcpDefinition } from "@/lib/process/mcp-definition";
 import { catalogToolNames } from "@/lib/process/mcp-grant-sync";
 import { isExecutableAgentRuntimeKind } from "./runtime-kind";
 import { preparePiRuntime } from "./pi-runtime";
+import { type AcpEngine, isAcpEngine } from "./acp-engine";
 import { parseOmpConfigSnapshot } from "./omp-config-server";
 import { isOmpInstructionPath } from "./omp-config";
 import {
@@ -27,6 +28,7 @@ import {
   type AgentToolSelection,
   assertExactResources,
   assertRuntimeProviderFormat,
+  assertAcpDraftPermissions,
   validateExternalSandboxes,
   validateAdvisor,
   validatedOptionalBuiltinTools,
@@ -73,6 +75,7 @@ async function uniqueAgentSlug(
 
 export type CreateAgentOptions = {
   runtime?: ExecutableAgentRuntimeKind;
+  acpEngine?: AcpEngine;
   piPackages?: AgentConfig["piPackages"];
   /** Template image for the Agent sandbox; defaults to the desktop sandbox image. */
   sandboxImage?: string;
@@ -158,12 +161,20 @@ export async function createAgentRecords(
   if (!isExecutableAgentRuntimeKind(runtime)) {
     throw new AgentConfigurationError("Only native Pi Agents can be created.");
   }
+  if (options.acpEngine !== undefined && !isAcpEngine(options.acpEngine))
+    throw new AgentConfigurationError(
+      "Invalid ACP engine.",
+      "ACP_ENGINE_INVALID",
+    );
+  if (options.acpEngine && options.piPackages?.length)
+    assertAcpDraftPermissions({ piPackages: options.piPackages });
   const agent = await tx.agent.create({
     data: {
       workspaceId,
       name,
       slug,
       runtimeKind: runtime,
+      acpEngine: options.acpEngine,
       optionalBuiltinTools: [],
       contextFiles: true,
       secretObfuscation: true,
@@ -256,6 +267,7 @@ export async function cloneAgent(
           description: true,
           systemPrompt: true,
           runtimeKind: true,
+          acpEngine: true,
           ompConfig: true,
           disabledBuiltinTools: true,
           maxSteps: true,
@@ -282,6 +294,9 @@ export async function cloneAgent(
       const name = requestedName?.trim() || `${source.name} copy`;
       const slug = await uniqueAgentSlug(tx, workspaceId, slugify(name));
       const cloned = await createAgentRecords(tx, workspaceId, name, slug, {
+        ...(source.runtimeKind === "pi-sdk" && isAcpEngine(source.acpEngine)
+          ? { acpEngine: source.acpEngine }
+          : {}),
         sandboxImage: source.sandboxes[0]?.sandbox.image ?? undefined,
       });
       await tx.agent.update({
@@ -494,6 +509,8 @@ export async function createConfiguredAgent(
   if (!isExecutableAgentRuntimeKind(runtime)) {
     throw new AgentConfigurationError("Only native Pi Agents can be created.");
   }
+  if (options.acpEngine)
+    assertAcpDraftPermissions(cfg, options.piPackages ?? cfg.piPackages);
   const cleanName = cfg.name.trim() || "New agent";
   const deploymentIds = uniqueIds(tools.deploymentIds);
   const installedSkillIds = uniqueIds(tools.installedSkillIds);
@@ -542,7 +559,11 @@ export async function createConfiguredAgent(
             `Unknown model provider: ${cfg.providerId}`,
             "AGENT_MODEL_UNAVAILABLE",
           );
-        assertRuntimeProviderFormat(runtime, provider.format);
+        assertRuntimeProviderFormat(
+          runtime,
+          provider.format,
+          options.acpEngine,
+        );
         if (cfg.model && !provider.models.includes(cfg.model)) {
           throw new AgentConfigurationError(
             `Unknown or unavailable model: ${cfg.model}`,

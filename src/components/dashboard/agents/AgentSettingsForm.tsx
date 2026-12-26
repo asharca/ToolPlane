@@ -49,6 +49,13 @@ import {
   updateAgentAction,
 } from "@/lib/agents/config-actions";
 import type { AgentRevisionConfig } from "@/lib/agents/revision-types";
+import {
+  type AcpEngine,
+  ACP_ENGINE_VERSIONS,
+  acpEngineLabel,
+  acpSupportsProvider,
+} from "@/lib/agents/acp-engine";
+import { useRuntimeErrorText } from "../useRuntimeErrorText";
 import { buildAgentRevisionDiff } from "@/lib/revisions/config-diff";
 import {
   AGENT_MCP_TOOL_TIMEOUT_BOUNDS,
@@ -64,6 +71,7 @@ import { agentPermissionAdditions } from "@/lib/agents/permission-additions";
 import {
   isExecutableAgentRuntimeKind,
   agentRuntimeSupportsProviderFormat,
+  agentRuntimeDisplayName,
 } from "@/lib/agents/runtime-kind";
 import {
   SubagentResources,
@@ -166,6 +174,7 @@ type Props = {
   workspaceId?: string;
   agentId: string;
   runtimeKind: string;
+  acpEngine?: AcpEngine;
   name: string;
   description?: string;
   systemPrompt: string;
@@ -225,6 +234,7 @@ export function AgentSettingsForm(props: Props) {
     agentId,
     workspaceId = "",
     runtimeKind,
+    acpEngine,
     providers,
     deployments,
     skills,
@@ -241,10 +251,11 @@ export function AgentSettingsForm(props: Props) {
   } = props;
   const t = useTranslations("console.agents");
   const r = useTranslations("console.agents.revisions");
+  const runtimeErrorText = useRuntimeErrorText();
   const streamRules = useStreamRulesDraft(
     slug,
     agentId,
-    runtimeKind === "pi-sdk",
+    runtimeKind === "pi-sdk" && !acpEngine,
   );
   const diffT = useTranslations("console.revisionDiff");
   const router = useRouter();
@@ -276,8 +287,10 @@ export function AgentSettingsForm(props: Props) {
     publishedRevision?.config.roleModels ?? {},
   );
   const compatibleProviders = isExecutableAgentRuntimeKind(runtimeKind)
-    ? providers.filter((item) =>
-        agentRuntimeSupportsProviderFormat(runtimeKind, item.format),
+    ? providers.filter(
+        (item) =>
+          agentRuntimeSupportsProviderFormat(runtimeKind, item.format) &&
+          acpSupportsProvider(acpEngine, item.format),
       )
     : [];
   const primaryModelUnavailable = Boolean(
@@ -519,6 +532,9 @@ export function AgentSettingsForm(props: Props) {
   // Emphasize saving while independently loaded settings are unknown.
   const savedDraftDiffers =
     !appliedConfig ||
+    (acpEngine &&
+      appliedConfig.runtimeKind === "pi-sdk" &&
+      appliedConfig.acpEngineVersion !== ACP_ENGINE_VERSIONS[acpEngine]) ||
     props.systemPrompt !== (appliedConfig.systemPrompt ?? "") ||
     props.contextFiles !== (appliedConfig.contextFiles ?? true) ||
     props.providerId !== appliedConfig.providerId ||
@@ -581,6 +597,7 @@ export function AgentSettingsForm(props: Props) {
       ),
     ) ||
     (runtimeKind === "pi-sdk" &&
+      !acpEngine &&
       (streamRules.rules === null ||
         JSON.stringify(streamRules.rules) !==
           JSON.stringify(appliedConfig.streamRules ?? []))) ||
@@ -691,7 +708,7 @@ export function AgentSettingsForm(props: Props) {
                 ? r(`credentialErrors.${code}`)
                 : t.has(code)
                   ? t(code)
-                  : code;
+                  : (runtimeErrorText(code)?.text ?? code);
       if (code === "AGENT_REVISION_CONFLICT") setReview(null);
       setError(text);
       notify(text, { severity: "error" });
@@ -861,6 +878,7 @@ export function AgentSettingsForm(props: Props) {
                 title={t("builtinFeatures.title")}
               >
                 <AgentBuiltinFeatures
+                  desktopOnly={Boolean(acpEngine)}
                   runtimeKind={runtimeKind}
                   disabledTools={disabledTools}
                   enabledOptionalTools={enabledOptionalTools}
@@ -1006,7 +1024,28 @@ export function AgentSettingsForm(props: Props) {
                   </DialogField>
                   <div className="space-y-4">
                     <DialogField
+                      label={t("executionEngine")}
+                      description={acpEngine ? t("acpEngineHint") : undefined}
+                      layout="row"
+                    >
+                      <span className="text-sm">
+                        {acpEngine
+                          ? acpEngineLabel(
+                              acpEngine,
+                              appliedConfig?.runtimeKind === "pi-sdk"
+                                ? appliedConfig.acpEngineVersion
+                                : undefined,
+                            )
+                          : agentRuntimeDisplayName(runtimeKind)}
+                      </span>
+                    </DialogField>
+                    <DialogField
                       label={t("model")}
+                      description={
+                        acpEngine
+                          ? t(`acpProviderHint.${acpEngine}`)
+                          : undefined
+                      }
                       dirty={fieldDirty.model}
                       layout="row"
                     >
@@ -1213,7 +1252,7 @@ export function AgentSettingsForm(props: Props) {
                               id={`${formId}-tool-discovery-mode`}
                               label={t("toolDiscoveryMode")}
                               value={toolDiscoveryMode}
-                              disabled={pending}
+                              disabled={pending || Boolean(acpEngine)}
                               options={[
                                 {
                                   value: "eager",
@@ -1256,28 +1295,36 @@ export function AgentSettingsForm(props: Props) {
                     />
                   </div>
                   <div hidden={!showSection("piPackages")}>
-                    <AgentPluginsPanel
-                      title={t("piPackages")}
-                      slug={slug}
-                      agentId={agentId}
-                      runtimeKind={runtimeKind}
-                      options={piPackages}
-                      catalog={pluginCatalog}
-                      deployments={pluginDeployments}
-                      packages={packages}
-                      applied={appliedConfig?.packages ?? []}
-                      canManage={canApprovePluginSync}
-                      locked={dirty || pending}
-                      flowContext={pluginFlow.context}
-                      flowResult={pluginFlow.result}
-                      clearFlowResult={pluginFlow.clearResult}
-                      onAdd={(listingId) => selectPlugin(listingId, piPackages)}
-                      onInstalled={pluginFlow.add}
-                      onChange={(next) => {
-                        setPackages(next);
-                        changed();
-                      }}
-                    />
+                    {acpEngine ? (
+                      <p className="text-sm text-muted-foreground">
+                        {t("acpEngineHint")}
+                      </p>
+                    ) : (
+                      <AgentPluginsPanel
+                        title={t("piPackages")}
+                        slug={slug}
+                        agentId={agentId}
+                        runtimeKind={runtimeKind}
+                        options={piPackages}
+                        catalog={pluginCatalog}
+                        deployments={pluginDeployments}
+                        packages={packages}
+                        applied={appliedConfig?.packages ?? []}
+                        canManage={canApprovePluginSync}
+                        locked={dirty || pending}
+                        flowContext={pluginFlow.context}
+                        flowResult={pluginFlow.result}
+                        clearFlowResult={pluginFlow.clearResult}
+                        onAdd={(listingId) =>
+                          selectPlugin(listingId, piPackages)
+                        }
+                        onInstalled={pluginFlow.add}
+                        onChange={(next) => {
+                          setPackages(next);
+                          changed();
+                        }}
+                      />
+                    )}
                   </div>
                   {/* Subagents save through their own request, not the form. */}
                   <div
@@ -1310,18 +1357,22 @@ export function AgentSettingsForm(props: Props) {
                     }
                   >
                     <p className="text-xs text-muted-foreground">
-                      {t("toolGovernance.description")}
+                      {acpEngine
+                        ? t("acpEngineHint")
+                        : t("toolGovernance.description")}
                     </p>
-                    <ToolApprovalSettings
-                      value={toolApproval}
-                      disabled={pending}
-                      dirty={fieldDirty.toolApproval}
-                      onChange={(value) => {
-                        setToolApproval(value);
-                        changed();
-                      }}
-                    />
-                    {runtimeKind === "pi-sdk" ? (
+                    {!acpEngine && (
+                      <ToolApprovalSettings
+                        value={toolApproval}
+                        disabled={pending}
+                        dirty={fieldDirty.toolApproval}
+                        onChange={(value) => {
+                          setToolApproval(value);
+                          changed();
+                        }}
+                      />
+                    )}
+                    {runtimeKind === "pi-sdk" && !acpEngine ? (
                       <div className="space-y-4 border-t border-border pt-5">
                         <h4 className="text-sm font-medium text-foreground">
                           {t("streamRules.title")}

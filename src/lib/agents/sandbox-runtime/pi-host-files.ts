@@ -11,6 +11,8 @@ export const PI_HOST_FILES = [
   "pi-sdk-ui.mjs",
   "pi-desktop-tools.mjs",
   "pi-sdk-context.mjs",
+  "acp-session.mjs",
+  "acp-mcp.mjs",
   "native-session-paths.mjs",
   "pi-sdk-native-resources.mjs",
   "pi-sdk-advisor.mjs",

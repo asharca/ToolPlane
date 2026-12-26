@@ -58,10 +58,14 @@ import {
 } from "./resource-apply";
 import type { AgentResourceReview } from "./resource-apply";
 import type { ActionState } from "./action-state";
-import { isManageableAgent } from "./action-access";
+import { agentCreationAuthorization, isManageableAgent } from "./action-access";
 import { parseRuntimeFailure } from "./runtime-failure";
+import { isAcpEngine } from "./acp-engine";
 
 const resourceReviewPublicErrors: Record<string, true> = {
+  ACP_ENGINE_INVALID: true,
+  ACP_ENGINE_VERSION_MISMATCH: true,
+  ACP_PERMISSION_UNSUPPORTED: true,
   resourceChanged: true,
   reviewRequired: true,
   reviewExpired: true,
@@ -299,13 +303,19 @@ export async function createAgentAction(
 ): Promise<ActionState> {
   const slug = String(formData.get("workspace") ?? "");
   const name = String(formData.get("name") ?? "").trim() || "New agent";
-  const ctx = await actionScope({ slug });
+  const acpEngine = formData.get("acpEngine") || undefined;
+  if (acpEngine !== undefined && !isAcpEngine(acpEngine))
+    return { error: "ACP_ENGINE_INVALID" };
+  const ctx = await actionScope({
+    slug,
+    capability: acpEngine ? "agents" : "read",
+  });
   if (!ctx) return { error: "resource_binding_unavailable" };
   let agentId: string;
   try {
     const rawRuntime = formData.get("runtime");
     if (rawRuntime && rawRuntime !== "pi-sdk")
-      throw new Error("Only native Pi Agents are available for creation.");
+      return { error: "ACP_ENGINE_INVALID" };
     const runtime = "pi-sdk";
     const providerId = String(formData.get("providerId") ?? "").trim() || null;
     const model = String(formData.get("model") ?? "") || null;
@@ -357,7 +367,9 @@ export async function createAgentAction(
       },
       {
         runtime,
+        acpEngine,
         enable: true,
+        authorize: agentCreationAuthorization(ctx.ws, acpEngine),
         ...(formData.get("desktop") === "off"
           ? { sandboxImage: getDefaultSandboxImage() }
           : formData.get("desktop") === "on"
@@ -389,7 +401,7 @@ export async function deleteAgentAction(
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: "not_authorized" };
-  if (!agentId || !(await isManageableAgent(ctx.ws.id, agentId)))
+  if (!agentId || !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
     return { error: "agent_not_found" };
   let deleted: boolean;
   try {
@@ -419,7 +431,8 @@ export async function pinAgentAction(formData: FormData) {
   const value = formData.get("pinned");
   if (!agentId || (value !== "true" && value !== "false")) return;
   const ctx = await actionScope({ slug });
-  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId))) return;
+  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
+    return;
   const updated = await db.agent.updateMany({
     where: { id: agentId, workspaceId: ctx.ws.id },
     data: { pinned: value === "true" },
@@ -442,7 +455,10 @@ export async function cloneAgentAction(
       .slice(0, 60) || undefined;
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: "Not authorized." };
-  if (!sourceAgentId || !(await isManageableAgent(ctx.ws.id, sourceAgentId)))
+  if (
+    !sourceAgentId ||
+    !(await isManageableAgent(ctx.ws.id, sourceAgentId, ctx.user.id))
+  )
     return { error: "Agent not found." };
 
   let cloned: Awaited<ReturnType<typeof cloneAgent>>;
@@ -480,7 +496,7 @@ export async function approveAgentPluginSyncAction(formData: FormData) {
     !agentId ||
     !installId ||
     !targetReleaseId ||
-    !(await isManageableAgent(ctx.ws.id, agentId))
+    !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id))
   )
     throw new Error("Not authorized.");
   const binding = await approveAgentPluginSync(
@@ -516,7 +532,7 @@ export async function previewAgentResourceAction(
     !agentId ||
     !resourceId ||
     resourceKind !== "skill" ||
-    !(await isManageableAgent(ctx.ws.id, agentId))
+    !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id))
   )
     return { error: "resource_binding_unavailable" };
   try {
@@ -546,7 +562,7 @@ export async function enableAgentResourceAction(
     !agentId ||
     !resourceId ||
     resourceKind !== "skill" ||
-    !(await isManageableAgent(ctx.ws.id, agentId))
+    !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id))
   )
     return { error: "resource_binding_unavailable" };
   if (formData.get("confirm") !== "yes")
@@ -586,7 +602,7 @@ export async function updateAgentAction(
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: "Not authorized." };
-  if (!(await isManageableAgent(ctx.ws.id, agentId)))
+  if (!(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
     return { error: "Agent not found." };
 
   const providerId = String(formData.get("providerId") ?? "").trim() || null;
@@ -682,7 +698,7 @@ export async function updateAgentModelAction(
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
   if (!ctx) return { error: "Not authorized." };
-  if (!(await isManageableAgent(ctx.ws.id, agentId)))
+  if (!(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
     return { error: "Agent not found." };
 
   try {
@@ -707,7 +723,7 @@ export async function prepareAgentRevisionAction(formData: FormData) {
   const slug = String(formData.get("workspace") ?? "");
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId)))
+  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
     throw new Error("Agent not found.");
   const rawEnvironment = formData.get("environment");
   const environment =
@@ -770,7 +786,7 @@ export async function publishAgentRevisionAction(formData: FormData) {
   const slug = String(formData.get("workspace") ?? "");
   const agentId = String(formData.get("agentId") ?? "");
   const ctx = await actionScope({ slug });
-  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId)))
+  if (!ctx || !(await isManageableAgent(ctx.ws.id, agentId, ctx.user.id)))
     throw new Error("Agent not found.");
   if (!formData.has("expectedRevisionId"))
     throw new Error("Prepare the Agent configuration before applying it.");
@@ -786,6 +802,9 @@ export async function publishAgentRevisionAction(formData: FormData) {
       return { error: error.code, conflict: null };
     if (error instanceof AgentRevisionError) {
       switch (error.code) {
+        case "ACP_ENGINE_INVALID":
+        case "ACP_ENGINE_VERSION_MISMATCH":
+        case "ACP_PERMISSION_UNSUPPORTED":
         case "AGENT_FALLBACK_MODELS_INVALID":
         case "AGENT_ROLE_MODELS_INVALID":
         case "AGENT_MODEL_UNAVAILABLE":
