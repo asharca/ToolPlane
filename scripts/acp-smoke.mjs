@@ -1,7 +1,7 @@
 // Run inside a disposable, offline runsc container with the pinned tools volume.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { runAcpSession } from "./acp-session.mjs";
 import versions from "./acp-versions.json" with { type: "json" };
@@ -235,6 +235,16 @@ const run = () =>
 try {
   if (engine === "antigravity") {
     await assert.rejects(run(), { code: "PI_ACP_AUTH_REQUIRED" });
+    phase = "resume";
+    writeFileSync(
+      "/workspace/.toolplane/antigravity/acp-session.json",
+      JSON.stringify({ sessionId: "signed-out" }),
+      { flag: "wx", mode: 0o600 },
+    );
+    await assert.rejects(run(), { code: "PI_ACP_AUTH_REQUIRED" });
+    assert.equal(calls.length, 0);
+    assert.equal(results.length, 0);
+    assert.equal(events.length, 0);
   } else {
     assert.equal((await run()).text, "completed");
     if (engine === "omp") {

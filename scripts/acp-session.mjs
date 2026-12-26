@@ -472,7 +472,7 @@ async function openSession(options, rpc, gateway, home) {
     clientInfo: { name: "ToolPlane", version: "1" },
   });
   if (init.protocolVersion !== 1) throw protocolError();
-  if (engine !== "antigravity" && init.agentInfo?.version !== options.version)
+  if (init.agentInfo?.version !== options.version)
     throw failure("PI_ACP_UNAVAILABLE");
   const caps = init.agentCapabilities ?? {};
   const sessionCaps = caps.sessionCapabilities ?? {};
