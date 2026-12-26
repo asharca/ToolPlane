@@ -127,6 +127,8 @@ services:
       # Admin-controlled exact hosts, wildcard suffixes, or private IPs allowed
       # for Remote MCP, SSH and A2A files. Loopback and link-local stay blocked.
       TOOLPLANE_PRIVATE_HOSTS: ${TOOLPLANE_PRIVATE_HOSTS:-}
+      TOOLPLANE_SUB2API_URL: ${TOOLPLANE_SUB2API_URL:-}
+      TOOLPLANE_SUB2API_NAME: ${TOOLPLANE_SUB2API_NAME:-}
       TOOLPLANE_RUNTIME_ROOT: /app
 
 volumes:

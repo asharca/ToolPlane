@@ -1431,6 +1431,20 @@
         "prompt_not_active": "This sign-in step is no longer waiting for input. Start sign-in again.",
         "oauth_failed": "Browser sign-in could not be completed. Try again, or use an API key instead."
       },
+      "accountLink": {
+        "summary": "Sign in to {name} and approve access. The models your account can use are added to this workspace; every member can use them, and usage is charged to your {name} account.",
+        "permission": "On the approval page, set Permissions to “Allow changes” so ToolPlane can create keys. Access is revoked as soon as linking finishes.",
+        "start": "Link {name} account",
+        "linked": "Account linked. {count, plural, one {# provider is} other {# providers are}} ready to use.",
+        "errors": {
+          "link_unavailable": "Account linking is not available right now. Try again later.",
+          "link_denied": "Access was not approved, so the account was not linked.",
+          "link_expired": "The approval expired. Link the account again.",
+          "link_read_only": "Read-only access was approved, so keys could not be created. Link again and choose “Allow changes”.",
+          "link_no_models": "This account has no models it can use.",
+          "link_failed": "The account could not be linked. Try again later."
+        }
+      },
       "enterpriseDomain": "GitHub Enterprise domain",
       "enterpriseDomainPlaceholder": "Leave blank for github.com (e.g. company.ghe.com)",
       "protocolFormat": "API protocol",

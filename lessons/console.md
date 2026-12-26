@@ -312,3 +312,12 @@
 - **下次怎么验证**：带空状态的列表页，分别用“从零创建第一个”和“已有数据时再创建一个”走一遍完整流程。
 - **约束层（文字）**：现有写法见 [`ProviderDialogs.tsx`](../src/components/dashboard/agents/ProviderDialogs.tsx)。
 - **确认日期**：2026-12-23。
+
+### TP-L087：整页跳转回来的结果提示会早于 `Toaster` 挂载，共享 `notify()` 必须先排队
+
+**规则**：页面在挂载 effect 里根据 URL 参数提示结果时，直接调用 `notify()`，不要自己加延时。提示能否送达由 `notify()` 保证。
+
+- **错误与原因（2026-12-26，关联模型账号的浏览器验收）**：授权回调整页跳回提供商页，地址参数已被清除，提示却没有出现。子组件的 effect 先于 `DashboardChrome` 末尾的 `Toaster` 执行，此时没有监听者，`notify()` 直接丢弃了提示。MCP OAuth 回调使用同样的写法。
+- **下次怎么验证**：从外部站点跳回页面（不是站内导航），确认成功和失败提示都出现。
+- **约束层（结构）**：[`Toaster.tsx`](../src/components/dashboard/Toaster.tsx) 的 `notify()` 在没有监听者时写入待显示队列，由 `Toaster` 挂载后显示。
+- **确认日期**：2026-12-26。

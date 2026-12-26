@@ -51,10 +51,11 @@ function toToastInput(title: string, options?: NotifyOptions): ToastInput {
 
 /**
  * Shows a transient console notification. With `afterReload`, the toast is
- * queued in sessionStorage and shown after a full navigation.
+ * queued in sessionStorage and shown after a full navigation. Page effects can
+ * run before the Toaster mounts on a full load, so those are queued as well.
  */
-export function notify(title: string, options?: NotifyOptions) {
-  if (options?.afterReload) {
+export function notify(title: string, options: NotifyOptions = {}) {
+  if (options.afterReload || !listeners.size) {
     const pending: PendingToast = {
       title,
       ...(options.severity ? { severity: options.severity } : {}),

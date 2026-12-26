@@ -39,7 +39,14 @@ export async function lockProvider(
 
 export async function createProvider(
   scope: WorkspaceScope,
-  data: { name: string; format: string; baseUrl: string; apiKey: string },
+  data: {
+    name: string;
+    format: string;
+    baseUrl: string;
+    apiKey: string;
+    linkKey?: string;
+    linkedKeyId?: string;
+  },
 ) {
   const { id: workspaceId, actorUserId: actorId } = scope;
   return db.$transaction(async (tx) => {
@@ -73,7 +80,13 @@ export async function createProvider(
 export async function updateProvider(
   scope: WorkspaceScope,
   providerId: string,
-  data: { name: string; format: string; baseUrl: string; apiKey?: string },
+  data: {
+    name: string;
+    format: string;
+    baseUrl: string;
+    apiKey?: string;
+    linkedKeyId?: string;
+  },
 ) {
   const { id: workspaceId, actorUserId: actorId } = scope;
   await db.$transaction(async (tx) => {

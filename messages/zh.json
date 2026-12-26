@@ -1431,6 +1431,20 @@
         "prompt_not_active": "当前登录步骤已不再等待输入，请重新开始登录。",
         "oauth_failed": "浏览器登录未能完成，请重试，或改用 API 密钥。"
       },
+      "accountLink": {
+        "summary": "登录{name}并同意授权后，你的账号可用的模型会加入本工作区。所有成员都能使用，费用计入你的{name}账号。",
+        "permission": "授权页的“操作权限”请选“允许修改”，ToolPlane 才能创建密钥。关联完成后授权会立即撤销。",
+        "start": "关联{name}账号",
+        "linked": "已关联账号，{count} 个提供商可以使用。",
+        "errors": {
+          "link_unavailable": "暂时无法关联账号，请稍后重试。",
+          "link_denied": "未同意授权，账号没有关联。",
+          "link_expired": "授权已过期，请重新关联。",
+          "link_read_only": "授权时选择了只读，无法创建密钥。请重新关联并选择“允许修改”。",
+          "link_no_models": "这个账号没有可用的模型。",
+          "link_failed": "账号关联失败，请稍后重试。"
+        }
+      },
       "enterpriseDomain": "GitHub Enterprise 域名",
       "enterpriseDomainPlaceholder": "留空使用 github.com（例如 company.ghe.com）",
       "protocolFormat": "接口协议",
