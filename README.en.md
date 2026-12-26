@@ -46,6 +46,10 @@ Open `http://localhost:10030`, sign up, follow the workspace welcome steps to ad
 - Before exposing it publicly, set up HTTPS, port access control, and backups.
 - ToolPlane needs a single long-running application process. It does not fit serverless platforms, and multiple instances must not operate the same runtime domain.
 
+## Versions and upgrades
+
+Releases after `v0.x` use UTC calendar versions (`YYYY.MM.MICRO`). The month has no leading zero and the counter starts at zero each month, for example `v2026.12.0` → `v2026.12.1` → `v2027.1.0`. Git tags and GitHub Releases include `v`. Pin container images by the full numeric version, for example `ghcr.io/asharca/toolplane:2027.1.0`. Historical tags and artifacts remain available. Version numbers do not indicate compatibility. Check the [release notes](https://github.com/asharca/ToolPlane/releases) for breaking changes and migration steps before upgrading.
+
 ## Development
 
 Requires Node.js **≥26.12.1**, pnpm, and Docker. Use local addresses in `.env`:

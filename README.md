@@ -48,6 +48,10 @@ docker compose up -d
 - 公网部署前配置 HTTPS、端口访问控制与备份。镜像、沙箱与升级恢复见[运行与维护](https://asharca.github.io/toolplane-docs/docs/zh/developers/docs/RUNTIME_OPERATIONS)。
 - ToolPlane 需要单个持续运行的应用进程，不适合 Serverless，也不要让多个实例同时操作同一运行域。
 
+## 版本与升级
+
+从 `v0.x` 之后的首个版本起，发布采用 UTC 日历版本 `YYYY.MM.MICRO`。月份不补零，每月从 0 开始，例如 `v2026.12.0` → `v2026.12.1` → `v2027.1.0`。Git 标签和 GitHub Release 带 `v`，固定容器镜像时使用 `ghcr.io/asharca/toolplane:2027.1.0` 这样的完整数字版本。历史标签和制品保留。升级前请阅读[发布说明](https://github.com/asharca/ToolPlane/releases)中的不兼容变更和迁移步骤，不能从版本号判断兼容性。
+
 ## 参与开发
 
 需要 Node.js **≥26.12.1**、pnpm 和 Docker。`.env` 中使用本地地址：
