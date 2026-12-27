@@ -193,10 +193,11 @@ export async function waitForSystemUpdateReady(
 export function SystemUpdateButton({
   canInstall,
   compact = false,
+  tooltipSide = "right",
 }: {
   canInstall: boolean;
-  /** Icon-only trigger for the collapsed sidebar rail. */
   compact?: boolean;
+  tooltipSide?: "top" | "right" | false;
 }) {
   const t = useTranslations("console.systemUpdate");
   const settingsT = useTranslations("console.settings");
@@ -422,8 +423,8 @@ export function SystemUpdateButton({
       >
         <Tooltip
           content={triggerLabel}
-          open={compact ? undefined : false}
-          side="right"
+          disabled={!compact || !tooltipSide}
+          side={tooltipSide || "right"}
         >
           {/* MorphPopoverTrigger takes no ref, so the tooltip needs its own element. */}
           <div>

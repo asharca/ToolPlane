@@ -21,6 +21,7 @@ import {
   TraceWaterfall,
   type TraceWaterfallLabels,
 } from "@/components/agents/agent-traces";
+import { ToolPlaneMark } from "@/components/layout/Logo";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { ButtonLink } from "@/components/motion/button";
 import {
@@ -54,20 +55,6 @@ const ROUTE_ICONS: Record<string, typeof Server> = {
   "docker-remote": Globe,
   "device-bridge": Cpu,
 };
-
-function BrandHubMark() {
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      fill="currentColor"
-      aria-hidden="true"
-      className="size-7 text-primary"
-    >
-      <path d="M12 14h30v9H31v27H21V23h-9z" />
-      <path d="m34 27 20 9-20 9 4-7H29v-4h9z" />
-    </svg>
-  );
-}
 
 export function LandingHero({ home, locale }: LandingHeroProps) {
   const reduce = useReducedMotion();
@@ -414,7 +401,7 @@ export function LandingHero({ home, locale }: LandingHeroProps) {
                 <ConnectedHub
                   variant={4}
                   hubLabel={heroPreview.gatewayHubLabel}
-                  hubIcon={<BrandHubMark />}
+                  hubIcon={<ToolPlaneMark />}
                   label={heroPreview.gatewayAriaLabel}
                   nodes={hubNodes}
                   value={selectedRouteId}

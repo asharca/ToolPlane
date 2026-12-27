@@ -31,6 +31,7 @@ export function FeedbackCaptureTrigger({
   slug,
   active,
   compact,
+  tooltipSide = "right",
   label,
   icon,
   onBeforeCapture,
@@ -38,6 +39,7 @@ export function FeedbackCaptureTrigger({
   slug: string;
   active: boolean;
   compact: boolean;
+  tooltipSide?: "top" | "right" | false;
   label: string;
   icon: ReactNode;
   onBeforeCapture?: () => void;
@@ -49,7 +51,11 @@ export function FeedbackCaptureTrigger({
   }`;
 
   return (
-    <Tooltip content={label} open={compact ? undefined : false} side="right">
+    <Tooltip
+      content={label}
+      disabled={!compact || !tooltipSide}
+      side={tooltipSide || "right"}
+    >
       {active ? (
         <Link
           href={href}
@@ -63,9 +69,7 @@ export function FeedbackCaptureTrigger({
           >
             {icon}
           </span>
-          <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
-            {label}
-          </span>
+          {!compact && <span className="truncate">{label}</span>}
         </Link>
       ) : (
         <button
@@ -88,9 +92,7 @@ export function FeedbackCaptureTrigger({
           >
             {icon}
           </span>
-          <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
-            {label}
-          </span>
+          {!compact && <span className="truncate">{label}</span>}
         </button>
       )}
     </Tooltip>

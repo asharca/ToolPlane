@@ -26,6 +26,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SharedLayoutBg } from "@/components/motion/shared-layout-bg";
+import { Tooltip } from "@/components/motion/tooltip";
 import { EASE_DRAWER, EASE_OUT, SPRING_LAYOUT, SPRING_PRESS } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
@@ -1106,7 +1107,7 @@ export function AnimatedSidebarMenuButton({
     className,
   );
 
-  return href ? (
+  const trigger = href ? (
     <motion.a
       href={href}
       target={target}
@@ -1115,7 +1116,6 @@ export function AnimatedSidebarMenuButton({
       aria-expanded={ariaExpanded}
       aria-disabled={disabled || undefined}
       aria-label={panel.collapsed ? textLabel : undefined}
-      title={panel.collapsed ? textLabel : undefined}
       tabIndex={disabled ? -1 : undefined}
       onClick={select}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
@@ -1131,7 +1131,6 @@ export function AnimatedSidebarMenuButton({
       aria-current={isActive ? "page" : undefined}
       aria-expanded={ariaExpanded}
       aria-label={panel.collapsed ? textLabel : undefined}
-      title={panel.collapsed ? textLabel : undefined}
       onClick={select}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
       transition={SPRING_PRESS}
@@ -1139,5 +1138,14 @@ export function AnimatedSidebarMenuButton({
     >
       {content}
     </motion.button>
+  );
+  return (
+    <Tooltip
+      content={textLabel}
+      disabled={!panel.collapsed}
+      side={panel.side === "left" ? "right" : "left"}
+    >
+      {trigger}
+    </Tooltip>
   );
 }

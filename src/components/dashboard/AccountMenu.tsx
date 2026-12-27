@@ -31,12 +31,14 @@ export function AccountMenu({
   workspaceSlug,
   returnTo,
   compact = false,
+  tooltipSide = "right",
   isAdmin = false,
 }: {
   userLabel: string;
   workspaceSlug?: string;
   returnTo?: string;
   compact?: boolean;
+  tooltipSide?: "top" | "right" | false;
   isAdmin?: boolean;
 }) {
   const router = useRouter();
@@ -60,8 +62,10 @@ export function AccountMenu({
     <DropdownMenu>
       <Tooltip
         content={`${t("account")}: ${userLabel}`}
-        open={compact ? undefined : false}
-        side="right"
+        disabled={!compact || !tooltipSide}
+        side={tooltipSide || "right"}
+        align={tooltipSide === "top" ? "start" : "center"}
+        className="max-w-56 truncate"
       >
         {/* DropdownMenuTrigger takes no ref, so the tooltip needs its own element. */}
         <div>
@@ -69,9 +73,11 @@ export function AccountMenu({
             <button
               type="button"
               aria-label={sidebar("accountMenu")}
-              className="flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg px-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+              className={`flex h-9 w-full items-center gap-2 overflow-hidden rounded-lg text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring ${compact ? "justify-center" : "px-2"}`}
             >
-              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
+              <span
+                className={`grid shrink-0 place-items-center rounded-full bg-primary/15 font-semibold text-primary ${compact ? "size-7 text-[11px]" : "size-5 text-[10px]"}`}
+              >
                 {workspaceInitials(userLabel)}
               </span>
               {!compact && (

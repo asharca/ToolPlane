@@ -3,6 +3,7 @@
 
 import { motion, useReducedMotion } from "motion/react";
 import { PanelLeft, X } from "lucide-react";
+import { Tooltip, TooltipProvider } from "@/components/motion/tooltip";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   AnimatedSidebar,
@@ -193,124 +194,133 @@ export function WorkspaceSidebar({
         opacity: { type: "tween" as const, duration: 0.14, ease: EASE_OUT },
       };
   return (
-    <AnimatedSidebar
-      ariaLabel={navLabel}
-      variant="inset"
-      className={cn(!isMobile && "h-full", className)}
-      panelClassName="static m-0 h-full rounded-none bg-transparent"
-    >
-      <AnimatedSidebarHeader className="px-3.5 pt-2 pb-0">
-        <motion.div
-          initial={false}
-          animate={{ height: compact ? 36 : 64 }}
-          transition={transition}
-          onMouseEnter={() => setHovered(true)}
-          onMouseLeave={() => setHovered(false)}
-          onFocusCapture={(event) =>
-            setFocused(event.target.matches(":focus-visible"))
-          }
-          onBlurCapture={() => setFocused(false)}
-          className="relative flex w-full flex-row items-center"
-        >
-          {isMobile ? (
-            <>
-              <span className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold">
-                {logo && (
-                  <span className="grid size-7 shrink-0 place-items-center">
-                    {logo}
-                  </span>
-                )}
-                <span className="truncate">{title}</span>
-              </span>
-              <AnimatedSidebarClose
-                aria-label={closeLabel}
-                className="size-9 shrink-0"
-              >
-                <X className="size-4" />
-              </AnimatedSidebarClose>
-            </>
-          ) : (
-            <>
-              {logo && (
-                <motion.span
-                  initial={false}
-                  animate={{
-                    y: compact && showToggle && !reduced ? 20 : 0,
-                    opacity: compact && showToggle ? 0 : 1,
-                  }}
-                  transition={transition}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-0 grid size-9 place-items-center"
-                >
-                  <span className="grid size-7 place-items-center">{logo}</span>
-                </motion.span>
-              )}
-              {/* The reveal edge and trigger share the sidebar's actual width.
-                No measured-width spring chasing the sidebar's own spring. */}
-              <div
-                aria-hidden={compact}
-                className="pointer-events-none absolute inset-y-0 left-0 right-9 overflow-hidden"
-              >
-                <motion.span
-                  initial={false}
-                  animate={{ x: compact && !reduced ? -8 : 0 }}
-                  transition={transition}
-                  className={cn(
-                    "flex h-full items-center whitespace-nowrap text-xs font-semibold",
-                    logo ? "pl-11" : "pl-2",
-                  )}
-                >
-                  {title}
-                </motion.span>
-              </div>
-              <AnimatedSidebarTrigger
-                ref={toggleRef}
-                aria-label={compact ? expandLabel : collapseLabel}
-                className="absolute right-0 z-10 size-9 overflow-hidden rounded-lg focus-visible:ring-inset"
-              >
-                <motion.span
-                  initial={false}
-                  animate={{
-                    x: showToggle || reduced ? 0 : 36,
-                    opacity: showToggle ? 1 : 0,
-                  }}
-                  transition={transition}
-                  className="grid size-9 shrink-0 place-items-center"
-                >
-                  <PanelLeft className="size-[18px]" />
-                </motion.span>
-              </AnimatedSidebarTrigger>
-            </>
-          )}
-        </motion.div>
-      </AnimatedSidebarHeader>
-      <AnimatedSidebarContent className="gap-1 px-3.5 py-3 [scrollbar-width:none]">
-        {groups.map((group) => (
-          <AnimatedSidebarGroup
-            key={group.id}
-            role="group"
-            aria-label={group.title}
-            className="px-0 py-0"
+    <TooltipProvider delay={280} skipDelay={0}>
+      <AnimatedSidebar
+        ariaLabel={navLabel}
+        variant="inset"
+        className={cn(!isMobile && "h-full", className)}
+        panelClassName="static m-0 h-full rounded-none bg-transparent"
+      >
+        <AnimatedSidebarHeader className="px-3.5 pt-2 pb-0">
+          <motion.div
+            initial={false}
+            animate={{ height: compact ? 36 : 64 }}
+            transition={transition}
+            onMouseEnter={() => setHovered(true)}
+            onMouseLeave={() => setHovered(false)}
+            onFocusCapture={(event) =>
+              setFocused(event.target.matches(":focus-visible"))
+            }
+            onBlurCapture={() => setFocused(false)}
+            className="relative flex w-full flex-row items-center"
           >
-            <AnimatedSidebarMenu className="gap-1">
-              {group.items.map((item) => (
-                <WorkspaceNavigationItem
-                  key={item.id}
-                  item={item}
-                  activeId={activeId}
-                  onSelect={onSelect}
-                  compact={compact}
-                />
-              ))}
-            </AnimatedSidebarMenu>
-          </AnimatedSidebarGroup>
-        ))}
-      </AnimatedSidebarContent>
-      {footer && (
-        <AnimatedSidebarFooter className="mx-3.5 w-auto border-t border-border/60 px-0 pt-3 pb-3">
-          {footer}
-        </AnimatedSidebarFooter>
-      )}
-    </AnimatedSidebar>
+            {isMobile ? (
+              <>
+                <span className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold">
+                  {logo && (
+                    <span className="grid size-7 shrink-0 place-items-center">
+                      {logo}
+                    </span>
+                  )}
+                  <span className="truncate">{title}</span>
+                </span>
+                <AnimatedSidebarClose
+                  aria-label={closeLabel}
+                  className="size-9 shrink-0"
+                >
+                  <X className="size-4" />
+                </AnimatedSidebarClose>
+              </>
+            ) : (
+              <>
+                {logo && (
+                  <motion.span
+                    initial={false}
+                    animate={{
+                      y: compact && showToggle && !reduced ? 20 : 0,
+                      opacity: compact && showToggle ? 0 : 1,
+                    }}
+                    transition={transition}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 grid size-9 place-items-center"
+                  >
+                    <span className="grid size-7 place-items-center">
+                      {logo}
+                    </span>
+                  </motion.span>
+                )}
+                {/* The reveal edge and trigger share the sidebar's actual width.
+                No measured-width spring chasing the sidebar's own spring. */}
+                <div
+                  aria-hidden={compact}
+                  className="pointer-events-none absolute inset-y-0 left-0 right-9 overflow-hidden"
+                >
+                  <motion.span
+                    initial={false}
+                    animate={{ x: compact && !reduced ? -8 : 0 }}
+                    transition={transition}
+                    className={cn(
+                      "flex h-full items-center whitespace-nowrap text-xs font-semibold",
+                      logo ? "pl-11" : "pl-2",
+                    )}
+                  >
+                    {title}
+                  </motion.span>
+                </div>
+                <Tooltip
+                  content={compact ? expandLabel : collapseLabel}
+                  side="right"
+                >
+                  <AnimatedSidebarTrigger
+                    ref={toggleRef}
+                    aria-label={compact ? expandLabel : collapseLabel}
+                    className="absolute right-0 z-10 size-9 overflow-hidden rounded-lg focus-visible:ring-inset"
+                  >
+                    <motion.span
+                      initial={false}
+                      animate={{
+                        x: showToggle || reduced ? 0 : 36,
+                        opacity: showToggle ? 1 : 0,
+                      }}
+                      transition={transition}
+                      className="grid size-9 shrink-0 place-items-center"
+                    >
+                      <PanelLeft className="size-[18px]" />
+                    </motion.span>
+                  </AnimatedSidebarTrigger>
+                </Tooltip>
+              </>
+            )}
+          </motion.div>
+        </AnimatedSidebarHeader>
+        <AnimatedSidebarContent className="gap-1 px-3.5 py-3 [scrollbar-width:none]">
+          {groups.map((group) => (
+            <AnimatedSidebarGroup
+              key={group.id}
+              role="group"
+              aria-label={group.title}
+              className="px-0 py-0"
+            >
+              <AnimatedSidebarMenu className="gap-1">
+                {group.items.map((item) => (
+                  <WorkspaceNavigationItem
+                    key={item.id}
+                    item={item}
+                    activeId={activeId}
+                    onSelect={onSelect}
+                    compact={compact}
+                  />
+                ))}
+              </AnimatedSidebarMenu>
+            </AnimatedSidebarGroup>
+          ))}
+        </AnimatedSidebarContent>
+        {footer && (
+          <AnimatedSidebarFooter className="mx-3.5 w-auto border-t border-border/60 px-0 pt-3 pb-3">
+            {footer}
+          </AnimatedSidebarFooter>
+        )}
+      </AnimatedSidebar>
+    </TooltipProvider>
   );
 }
