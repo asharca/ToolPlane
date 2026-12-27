@@ -10,9 +10,11 @@ import { cn } from "@/lib/utils";
 
 export function NotificationBell({
   compact = false,
+  tooltipSide = "right",
   workspaceSlug,
 }: {
   compact?: boolean;
+  tooltipSide?: "top" | "right" | false;
   workspaceSlug?: string;
 }) {
   const t = useTranslations("console.notifications");
@@ -108,8 +110,8 @@ export function NotificationBell({
     <>
       <Tooltip
         content={tooltipLabel}
-        open={compact ? undefined : false}
-        side="right"
+        disabled={!compact || !tooltipSide}
+        side={tooltipSide || "right"}
       >
         {trigger}
       </Tooltip>

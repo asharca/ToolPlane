@@ -1,4 +1,5 @@
 import { ImageResponse } from "next/og";
+import { ToolPlaneMark } from "@/components/layout/Logo";
 
 export const alt = "ToolPlane — self-hosted agent control plane";
 export const size = { width: 1200, height: 630 };
@@ -32,11 +33,7 @@ export default function OpenGraphImage() {
             border: "1px solid rgba(255, 255, 255, 0.12)",
           }}
         >
-          <svg width="46" height="46" viewBox="0 0 64 64">
-            <title>ToolPlane</title>
-            <path d="M12 14h30v9H31v27H21V23h-9z" fill="#f5f5f5" />
-            <path d="m34 27 20 9-20 9 4-7H29v-4h9z" fill="#0285f7" />
-          </svg>
+          <ToolPlaneMark size={52} />
         </div>
         <div
           style={{

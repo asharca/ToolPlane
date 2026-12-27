@@ -4,6 +4,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Search } from "lucide-react";
+import { ToolPlaneMark } from "@/components/layout/Logo";
 import { useAnimatedSidebar } from "@/components/motion/animated-sidebar";
 import { WorkspaceSidebar } from "@/components/workspace/workspace-sidebar";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -56,6 +57,10 @@ export function DashboardSidebar({
         ? "work"
         : activeSegment;
   const compact = !open && !isMobile;
+  const footerIcons = {
+    compact: true,
+    tooltipSide: isMobile ? false : compact ? "right" : "top",
+  } as const;
   const [updateCount, setUpdateCount] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: navigation refreshes the update count.
   useEffect(() => {
@@ -126,6 +131,8 @@ export function DashboardSidebar({
     <div className="contents" onClickCapture={navigate}>
       <WorkspaceSidebar
         title="ToolPlane"
+        logo={<ToolPlaneMark size={32} />}
+        className="[&_[data-slot=sidebar-header]>div]:max-h-12 [&_[data-slot=sidebar-header]_.font-semibold]:text-base [&_[data-slot=sidebar-header]_.font-semibold]:tracking-tight [&_[data-slot=sidebar-header]_button]:text-muted-foreground [&_[data-slot=sidebar-content]]:py-1.5 [&_[data-slot=sidebar-footer]]:py-2"
         activeId={activeId}
         labels={{
           navigation: t("navigation"),
@@ -161,21 +168,7 @@ export function DashboardSidebar({
           })),
         ]}
         footer={
-          <div className="flex flex-col gap-0.5">
-            <FeedbackCaptureTrigger
-              slug={slug}
-              active={activeId === FEEDBACK_NAV_ITEM.segment}
-              compact={compact}
-              label={t("feedback")}
-              icon={<FeedbackIcon className="size-[18px] shrink-0" />}
-              onBeforeCapture={() => {
-                if (isMobile) setOpenMobile(false);
-              }}
-            />
-            {isAdmin ? (
-              <SystemUpdateButton canInstall compact={compact} />
-            ) : null}
-            <NotificationBell workspaceSlug={slug} compact={compact} />
+          <div className="flex flex-col gap-1.5">
             <WorkspaceSwitcher
               slug={slug}
               workspaceName={workspaceName}
@@ -184,13 +177,45 @@ export function DashboardSidebar({
               quota={quota}
               compact={compact}
             />
-            <AccountMenu
-              userLabel={userLabel}
-              workspaceSlug={slug}
-              returnTo={pathname}
-              isAdmin={isAdmin}
-              compact={compact}
-            />
+            <div
+              className={
+                compact
+                  ? "flex flex-col items-center gap-1"
+                  : "flex items-center justify-between"
+              }
+            >
+              <div className="w-9">
+                <AccountMenu
+                  userLabel={userLabel}
+                  workspaceSlug={slug}
+                  returnTo={pathname}
+                  isAdmin={isAdmin}
+                  {...footerIcons}
+                />
+              </div>
+              <div
+                className={`flex items-center gap-1 [&_svg]:text-muted-foreground [&_:is(a,button):hover_svg]:text-foreground ${compact ? "flex-col" : ""}`}
+              >
+                <div className="w-9">
+                  <FeedbackCaptureTrigger
+                    slug={slug}
+                    active={activeId === FEEDBACK_NAV_ITEM.segment}
+                    {...footerIcons}
+                    label={t("feedback")}
+                    icon={<FeedbackIcon className="size-[18px] shrink-0" />}
+                    onBeforeCapture={() => {
+                      if (isMobile) setOpenMobile(false);
+                    }}
+                  />
+                </div>
+                {isAdmin && (
+                  <div className="w-9">
+                    <SystemUpdateButton canInstall {...footerIcons} />
+                  </div>
+                )}
+                <NotificationBell workspaceSlug={slug} {...footerIcons} />
+              </div>
+            </div>
           </div>
         }
       />
