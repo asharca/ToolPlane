@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.1](https://github.com/asharca/ToolPlane/compare/v2026.12.0...v2026.12.1) (2026-12-27)
+
+
+### Features
+
+* **ui:** 更新 ToolPlane 标志并统一侧栏布局与图标提示 ([#480](https://github.com/asharca/ToolPlane/issues/480)) ([83a7fca](https://github.com/asharca/ToolPlane/commit/83a7fca23e50495d0c415ae799f02dcd2daa6ba0))
+
 ## [2026.12.0](https://github.com/asharca/ToolPlane/compare/v0.49.0...v2026.12.0) (2026-12-27)
 
 
