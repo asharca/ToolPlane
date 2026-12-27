@@ -1,5 +1,49 @@
 # Changelog
 
+## [2026.12.0](https://github.com/asharca/ToolPlane/compare/v0.49.0...v2026.12.0) (2026-12-27)
+
+
+### Features
+
+* **agents:** 接入沙箱 ACP 内核并按内核审核插件资源 ([#477](https://github.com/asharca/ToolPlane/issues/477)) ([2441021](https://github.com/asharca/ToolPlane/commit/24410217974757d4e87238eb8dde8132973c4ed9))
+* **connector:** 在设备端授权并运行本机 ACP 任务 ([#476](https://github.com/asharca/ToolPlane/issues/476)) ([53155c7](https://github.com/asharca/ToolPlane/commit/53155c79258ffd924f1a391ec812c33390472fcb))
+* **external-apps:** 支持按 server_url 匹配凭据并按需跳过未授权 MCP ([#399](https://github.com/asharca/ToolPlane/issues/399)) ([9b6c8d0](https://github.com/asharca/ToolPlane/commit/9b6c8d026a9c2d7495cb943044a4f0d970abe4d0))
+* **external-apps:** 支持控制台只读观测外部应用会话及助手默认联网搜索 ([#400](https://github.com/asharca/ToolPlane/issues/400)) ([c028d39](https://github.com/asharca/ToolPlane/commit/c028d391b30a140c89fbbf51421e8c08607afea5))
+* **external-apps:** 支持零后端脚本嵌入公开网页悬浮助手 ([#397](https://github.com/asharca/ToolPlane/issues/397)) ([af1c492](https://github.com/asharca/ToolPlane/commit/af1c492acea272a8b442c15239d284e473e94e8f))
+* **providers:** 支持关联 Sub2API 账号并直接使用其模型 ([#453](https://github.com/asharca/ToolPlane/issues/453)) ([9a754c7](https://github.com/asharca/ToolPlane/commit/9a754c775671f3e2170147c3b4ca65c230715128))
+* **ui:** 同步 beUI 组件并统一控制台交互 ([#396](https://github.com/asharca/ToolPlane/issues/396)) ([4e22af2](https://github.com/asharca/ToolPlane/commit/4e22af253ae8c38d56974de942c2a5ebc98f58e1))
+* **work:** 集中处理跨会话审批并同步待办提醒 ([#475](https://github.com/asharca/ToolPlane/issues/475)) ([66d1142](https://github.com/asharca/ToolPlane/commit/66d11424bc45a03df29e46ed436d8e0b9b73734b))
+* 完善工具治理网关、长任务发现、控制执行解耦与控制台密钥收敛 ([#451](https://github.com/asharca/ToolPlane/issues/451)) ([7a256a9](https://github.com/asharca/ToolPlane/commit/7a256a990d20e999ed1f47fa7a6b203886b7d848))
+
+
+### Bug Fixes
+
+* **agents:** 创建失败时说明镜像拉取原因并记录日志 ([#412](https://github.com/asharca/ToolPlane/issues/412)) ([6087b5e](https://github.com/asharca/ToolPlane/commit/6087b5e37ebe3ddd4429784093edf851fe41c435))
+* **agents:** 校验 Antigravity 握手版本并拒绝未登录恢复 ([#478](https://github.com/asharca/ToolPlane/issues/478)) ([6d32ab6](https://github.com/asharca/ToolPlane/commit/6d32ab6ec7c1986f5e548a8de8d4ac68512899a3))
+* **auth:** 切换语言后保留密码重置表单 ([#435](https://github.com/asharca/ToolPlane/issues/435)) ([7b4b60c](https://github.com/asharca/ToolPlane/commit/7b4b60ca1261ae7d1c76fcb5d57bc32a342355f1))
+* **chat:** 标明未完成和空的助手回复 ([#422](https://github.com/asharca/ToolPlane/issues/422)) ([043f48d](https://github.com/asharca/ToolPlane/commit/043f48d5020ed3edeee3c9db3eb1de6ad840bc7d))
+* **composer:** 附件部分上传失败时保留成功的文件并翻译错误 ([#430](https://github.com/asharca/ToolPlane/issues/430)) ([9404d4a](https://github.com/asharca/ToolPlane/commit/9404d4a709a11f028609fdac0fe172b342fb00db))
+* **console:** 修复弹窗名称输入框丢失开头字符 ([#420](https://github.com/asharca/ToolPlane/issues/420)) ([1b744aa](https://github.com/asharca/ToolPlane/commit/1b744aa983a6e7026e3681a03221233bfef6f998))
+* **console:** 修复英文界面标签截断 ([#436](https://github.com/asharca/ToolPlane/issues/436)) ([eaa5a8b](https://github.com/asharca/ToolPlane/commit/eaa5a8bb3f8b5042ddd748948b81ce39284b756e))
+* **console:** 取消侧栏与设置面板的默认折叠 ([#452](https://github.com/asharca/ToolPlane/issues/452)) ([70550e4](https://github.com/asharca/ToolPlane/commit/70550e45c79cefac2d4eb04e59ce0304ca74d6d9))
+* **console:** 客户端日期按账户时区显示 ([#432](https://github.com/asharca/ToolPlane/issues/432)) ([6ce0d63](https://github.com/asharca/ToolPlane/commit/6ce0d63adfc48ccedddb20b44a7f93c3ab0d9571))
+* **console:** 恢复侧栏收起后的按钮提示 ([#418](https://github.com/asharca/ToolPlane/issues/418)) ([bfe3489](https://github.com/asharca/ToolPlane/commit/bfe34894a702f75394941c011bff040aed6722cd))
+* **console:** 提示无效的邀请邮箱并统一取消按钮文案 ([#444](https://github.com/asharca/ToolPlane/issues/444)) ([3214533](https://github.com/asharca/ToolPlane/commit/321453382b94d4aa5d92e290b10d4f98faa5630c))
+* **console:** 补齐智能体创建入口并修正移动端侧栏 ([#413](https://github.com/asharca/ToolPlane/issues/413)) ([69163d8](https://github.com/asharca/ToolPlane/commit/69163d8d038cde1243366eb8db346f342a7ac03b))
+* **conversation:** 限制用户消息气泡宽度，避免长文件名撑出屏幕 ([#442](https://github.com/asharca/ToolPlane/issues/442)) ([48d71d0](https://github.com/asharca/ToolPlane/commit/48d71d0e8c9d8668946925fe10a23b152f98f26d))
+* **external-apps:** 撤销刚创建的密钥后收起明文 ([#438](https://github.com/asharca/ToolPlane/issues/438)) ([eb343b1](https://github.com/asharca/ToolPlane/commit/eb343b18a902fd7b30ded42d76953e2dc5c33976))
+* **external-apps:** 组件设置保存失败时指出填错的字段 ([#440](https://github.com/asharca/ToolPlane/issues/440)) ([efd958a](https://github.com/asharca/ToolPlane/commit/efd958a93231a831a26af211d4fad211c6d1d95b))
+* **mcp:** 不再把内置工具和外挂沙箱的失败归为 MCP 服务故障 ([#448](https://github.com/asharca/ToolPlane/issues/448)) ([70913fe](https://github.com/asharca/ToolPlane/commit/70913fe2edc435fba96c75494b77c314102763a9))
+* **mcp:** 工具测试拦截缺失的必填参数并区分错误结果 ([#449](https://github.com/asharca/ToolPlane/issues/449)) ([71d3633](https://github.com/asharca/ToolPlane/commit/71d36331b5aef37a487713ce35ddb76597cbddf1))
+* **mcp:** 远程地址有响应但不是 MCP 端点时单独提示 ([#450](https://github.com/asharca/ToolPlane/issues/450)) ([d13320b](https://github.com/asharca/ToolPlane/commit/d13320bc0e3da9226e43d3a5d2bda98b0d490f9f))
+* **providers:** 首个提供商自动获取模型并改进表单校验 ([#411](https://github.com/asharca/ToolPlane/issues/411)) ([3d7512c](https://github.com/asharca/ToolPlane/commit/3d7512caf75689a84c95a48126f2f7a197eaeb5b))
+* **skills:** 保存 SKILL.md 时同步技能说明 ([#428](https://github.com/asharca/ToolPlane/issues/428)) ([6a686ec](https://github.com/asharca/ToolPlane/commit/6a686ecb925422274990e12372450e1dedc608d4))
+* **skills:** 保证同一工作区内技能 slug 唯一 ([#427](https://github.com/asharca/ToolPlane/issues/427)) ([00b2913](https://github.com/asharca/ToolPlane/commit/00b291348df0833b8320fe0aa6369cd4e73a9da9))
+* **skills:** 区分 GitHub 导入失败原因 ([#429](https://github.com/asharca/ToolPlane/issues/429)) ([76ab3e6](https://github.com/asharca/ToolPlane/commit/76ab3e6e393e3bc0a90272ab14f2e8b43dd44ccf))
+* **work:** 保留中断轮次的正文并移除重试残段 ([#410](https://github.com/asharca/ToolPlane/issues/410)) ([8074024](https://github.com/asharca/ToolPlane/commit/80740240b7ffb78f1ca3b65f8ac5ca59577990c9))
+* **work:** 保留每一轮的失败原因 ([#417](https://github.com/asharca/ToolPlane/issues/417)) ([334fbe6](https://github.com/asharca/ToolPlane/commit/334fbe62744b4186b9286edd04a66b42b0410cd0))
+* 在压缩、断线和执行中断后保留当前会话进度 ([#474](https://github.com/asharca/ToolPlane/issues/474)) ([8dd7f54](https://github.com/asharca/ToolPlane/commit/8dd7f54babe3c2a41d5142b5ea09a887057f4db6))
+
 ## [0.49.0](https://github.com/asharca/ToolPlane/compare/v0.48.1...v0.49.0) (2026-12-23)
 
 
